@@ -4,7 +4,12 @@ This note records what is reproducible today and what remains ineligible for a
 normative OST 134-1044-2007 release.  A successful numerical calculation is not
 by itself evidence that an input table is release eligible.
 
-Latest implementation checkpoint (2026-12-01): [separate CATIMA runtime
+Latest validation checkpoint (2026-12-01): [native HZE matrix and true
+source-grid checks](stage4_native_matrix_source_grid.md) exercise canonical
+LEO/GEO/HEO inputs and re-evaluate the source formulae at new nodes. They do not
+refine the stopping or orbit grids simultaneously or remove release blockers.
+
+Previous implementation checkpoint (2026-12-01): [separate CATIMA runtime
 integration](catima_runtime_integration.md) exposes the complete declared
 0.01--100000 MeV/source-A stopping domain in ordinary SEP/GCR calculations.
 It is a whole-domain alternative, never a continuation or normalization of

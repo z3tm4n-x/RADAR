@@ -1,5 +1,11 @@
 # Stage 4 spectrum acceptance harness
 
+Latest checkpoint (2026-12-01): the [native HZE matrix and true source-grid
+protocol](stage4_native_matrix_source_grid.md) uses the explicit CATIMA runtime
+and canonical Kp=3 inputs. It separates source-energy refinement from stopping
+and orbit-grid refinement; historical acceptance records below are not silently
+relabelled as results of this updated calculation.
+
 The automated harness fixes the six required input cases: LEO, GEO and HEO,
 each in `PEAK` and `CUMULATIVE` mode, with launch year 2026, five mission years,
 SEP exceedance probability 0.1 and aluminium depths 0.01, 0.1, 1, 3 and

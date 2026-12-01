@@ -2,8 +2,8 @@
 
 The generated report contains calculated numbers, but it is deliberately not
 a numerical gold baseline.  Its purpose is to preserve inputs, contracts,
-completeness and release blockers until an independently traceable COSRAD
-baseline is available.
+completeness and release blockers during independent formula/data, numerical
+and physical qualification. COSRAD is a cross-code comparison, not a truth oracle.
 """
 
 from __future__ import annotations
@@ -11,11 +11,13 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
+import hashlib
 import json
 from math import isclose
 from pathlib import Path
+import sys
 from typing import cast
 
 from radar.core.products import SpectrumProduct, select_products_for_assessment_mode
@@ -66,9 +68,16 @@ from radar.sep.pipeline_shielding import (
 )
 from radar.sep.model import ost_sep_required_hze_ions
 from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
+from radar.shielding.hze_policy import (
+    CatimaHzeTransportOptions, HzeProductPipelineResult, HzeTransportOptions,
+    SrimHzeTransportOptions, resolve_hze_transport,
+)
+from radar.pipelines.catima_hze import CatimaHzePipelineResult
+from radar.pipelines.srim_hze import SrimHzePipelineResult
+from radar.validation.report_io import write_new_json_report
 from radar.version import __version__
 
-STAGE4_REFERENCE_REPORT_SCHEMA = "radar.stage4.spectrum-reference.v4"
+STAGE4_REFERENCE_REPORT_SCHEMA = "radar.stage4.spectrum-reference.v5"
 STAGE4_REFERENCE_SHIELD_THICKNESSES_G_CM2 = (0.01, 0.1, 1.0, 3.0, 10.0)
 STAGE4_REFERENCE_MODES = (AssessmentMode.PEAK, AssessmentMode.CUMULATIVE)
 _SOURCE_ORDER = (RadiationSource.SEP, RadiationSource.GCR, RadiationSource.ERB)
@@ -191,6 +200,7 @@ class Stage4ShieldExecution:
     thickness_g_cm2: float
     products: tuple[SpectrumProduct, ...]
     incomplete_reasons: tuple[str, ...] = ()
+    hze_transport_result: HzeProductPipelineResult | None = None
 
 
 @dataclass(frozen=True)
@@ -199,6 +209,7 @@ class Stage4ZeroShieldExecution:
 
     products: tuple[SpectrumProduct, ...]
     incomplete_reasons: tuple[str, ...] = ()
+    hze_transport_result: HzeProductPipelineResult | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +296,7 @@ def _positive_sep_shields(
             thickness_g_cm2=item.thickness_g_cm2,
             products=_selected_products(item.products, mode),
             incomplete_reasons=item.incomplete_reasons,
+            hze_transport_result=item.hze_transport_result or item.srim_hze_result,
         )
         for item in result.shielding_let_by_thickness
     )
@@ -299,6 +311,7 @@ def _positive_gcr_shields(
             thickness_g_cm2=item.thickness_g_cm2,
             products=_selected_products(item.products, mode),
             incomplete_reasons=item.incomplete_reasons,
+            hze_transport_result=item.hze_transport_result or item.srim_hze_result,
         )
         for item in result.shielding_let_by_thickness
     )
@@ -327,30 +340,42 @@ def _positive_erb_shields(
 def _zero_sep_shield(
     products: tuple[SpectrumProduct, ...],
     tables: ShieldingNormativeTables,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> Stage4ZeroShieldExecution:
-    result = calculate_sep_shielding_let_products_for_thickness(
-        products=products,
-        tables=tables,
-        thickness_g_cm2=0.0,
+    result = (
+        calculate_sep_shielding_let_products_for_thickness(
+            products=products, tables=tables, thickness_g_cm2=0.0,
+        ) if hze_transport is None else
+        calculate_sep_shielding_let_products_for_thickness(
+            products=products, tables=tables, thickness_g_cm2=0.0,
+            hze_transport=hze_transport,
+        )
     )
     return Stage4ZeroShieldExecution(
         products=result.shielded_products,
         incomplete_reasons=result.incomplete_reasons,
+        hze_transport_result=result.hze_transport_result or result.srim_hze_result,
     )
 
 
 def _zero_gcr_shield(
     products: tuple[SpectrumProduct, ...],
     tables: ShieldingNormativeTables,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> Stage4ZeroShieldExecution:
-    result = calculate_gcr_shielding_let_products_for_thickness(
-        products=products,
-        tables=tables,
-        thickness_g_cm2=0.0,
+    result = (
+        calculate_gcr_shielding_let_products_for_thickness(
+            products=products, tables=tables, thickness_g_cm2=0.0,
+        ) if hze_transport is None else
+        calculate_gcr_shielding_let_products_for_thickness(
+            products=products, tables=tables, thickness_g_cm2=0.0,
+            hze_transport=hze_transport,
+        )
     )
     return Stage4ZeroShieldExecution(
         products=result.shielded_products,
         incomplete_reasons=result.incomplete_reasons,
+        hze_transport_result=result.hze_transport_result or result.srim_hze_result,
     )
 
 
@@ -378,18 +403,30 @@ def _zero_erb_shield(
     return Stage4ZeroShieldExecution(products=tuple(shielded))
 
 
-def execute_stage4_reference_case(config: CalculationConfig) -> Stage4CaseExecution:
+def execute_stage4_reference_case(
+    config: CalculationConfig, *, hze_transport: HzeTransportOptions | None = None,
+) -> Stage4CaseExecution:
     """Run the three real OST source/orbit/shielding pipelines for one case."""
 
     if config.methodology.profile is not MethodologyProfile.OST_134_1044_2007:
         msg = "Stage-4 reference execution requires the OST 134-1044-2007 profile."
         raise ValueError(msg)
 
+    resolve_hze_transport(hze_transport=hze_transport)
     models = build_pipeline_source_models(config)
-    sep_result = calculate_sep_pipeline(config=config, sep_model=models.sep_model)
-    gcr_result = calculate_gcr_pipeline(config=config, gcr_model=models.gcr_model)
+    if hze_transport is None:
+        sep_result = calculate_sep_pipeline(config=config, sep_model=models.sep_model)
+        gcr_result = calculate_gcr_pipeline(config=config, gcr_model=models.gcr_model)
+        tables = load_normative_shielding_tables()
+    else:
+        sep_result = calculate_sep_pipeline(
+            config=config, sep_model=models.sep_model, hze_transport=hze_transport,
+        )
+        gcr_result = calculate_gcr_pipeline(
+            config=config, gcr_model=models.gcr_model, hze_transport=hze_transport,
+        )
+        tables = load_normative_shielding_tables(include_hze=False)
     erb_result = calculate_erb_pipeline(config=config, erb_model=models.erb_model)
-    tables = load_normative_shielding_tables()
 
     sep_on_orbit = _selected_products(sep_result.on_orbit_products, config.assessment_mode)
     gcr_on_orbit = _selected_products(gcr_result.on_orbit_products, config.assessment_mode)
@@ -407,7 +444,7 @@ def execute_stage4_reference_case(config: CalculationConfig) -> Stage4CaseExecut
                     sep_result,
                     config.assessment_mode,
                 ),
-                zero_shield=_zero_sep_shield(sep_on_orbit, tables),
+                zero_shield=_zero_sep_shield(sep_on_orbit, tables, hze_transport),
                 release_blockers=_release_blocker(sep_result.production_release_products),
             ),
             Stage4SourceExecution(
@@ -420,7 +457,7 @@ def execute_stage4_reference_case(config: CalculationConfig) -> Stage4CaseExecut
                     gcr_result,
                     config.assessment_mode,
                 ),
-                zero_shield=_zero_gcr_shield(gcr_on_orbit, tables),
+                zero_shield=_zero_gcr_shield(gcr_on_orbit, tables, hze_transport),
                 release_blockers=_release_blocker(gcr_result.production_release_products),
             ),
             Stage4SourceExecution(
@@ -585,10 +622,13 @@ def _spectrum_summary(product: SpectrumProduct) -> dict[str, object]:
     model_reference = spectrum.model_reference
     return {
         "product_kind": product.kind.value,
+        "model": spectrum.model,
         "quantity": spectrum.quantity.value,
         "particle": spectrum.particle.value,
         "let_role": None if spectrum.let_role is None else spectrum.let_role.value,
         "ordinate_basis": spectrum.ordinate_basis.value,
+        "x": list(spectrum.x),
+        "y": list(spectrum.y),
         "bin_edges": None if spectrum.bin_edges is None else list(spectrum.bin_edges),
         "source": spectrum.source.value,
         "species": (
@@ -769,6 +809,7 @@ def _stage_summary(
     behind_shield: bool,
     thickness_g_cm2: float | None = None,
     incomplete_reasons: tuple[str, ...] = (),
+    allow_native_al_alias: bool = False,
 ) -> dict[str, object]:
     required_signatures = _required_product_signatures(
         source,
@@ -813,7 +854,9 @@ def _stage_summary(
             shield = spectrum.shielding
             if (
                 shield is None
-                or shield.material.casefold() != "aluminium"
+                or shield.material.casefold() not in (
+                    ("aluminium", "al") if allow_native_al_alias else ("aluminium",)
+                )
                 or shield.areal_density_unit is not Unit.THICKNESS
                 or shield.areal_density_g_cm2 != thickness_g_cm2
             ):
@@ -1170,6 +1213,108 @@ def _positive_shield_thickness_summary(
     }
 
 
+def _native_transport_summary(
+    result: HzeProductPipelineResult | None, *, source: RadiationSource,
+    mode: AssessmentMode, thickness: float,
+) -> dict[str, object] | None:
+    """Export all native cases, without adding species LET to an aggregate twice."""
+    if result is None:
+        return None
+    if not isinstance(result, (SrimHzePipelineResult, CatimaHzePipelineResult)):
+        raise ValueError("An explicit typed native HZE result is required.")
+    if (result.assessment_mode is not mode or not result.cases
+            or any(case.source is not source or case.thickness_g_cm2 != thickness
+                   for case in result.cases)
+            or len({(case.z, case.source_kind) for case in result.cases}) != len(result.cases)):
+        raise ValueError("Native HZE cases must uniquely match their source, mode and shield.")
+    cases: list[dict[str, object]] = []
+    for case in result.cases:
+        transport = case.transport
+        let = case.let_result
+        cases.append({
+            "z": case.z, "source_kind": case.source_kind.value,
+            "energy_product_available": case.energy_product is not None,
+            "let_product_available": case.let_product is not None,
+            "primary_ledger": None if transport is None else asdict(transport.ledger),
+            "let_ledger": None if let is None else asdict(let.ledger),
+            "dataset_ref": None if transport is None else transport.table.dataset_ref,
+            "incomplete_reasons": list(case.incomplete_reasons),
+            "status": case.completeness.value, "normative_export_allowed": False,
+        })
+    return {
+        "backend": ("srim_observed_bounded" if isinstance(result, SrimHzePipelineResult)
+                    else "catima_bounded"),
+        "assessment_mode": mode.value, "source": source.value,
+        "thickness_g_cm2": thickness,
+        "integral_unit": (Unit.INTEGRAL_FLUX.value if mode is AssessmentMode.PEAK
+                          else Unit.INTEGRAL_FLUENCE.value),
+        "time_factor": "none", "source_tails_known": False,
+        "stopped_particle_classification_established": False,
+        "normative_export_allowed": False,
+        "cases": cases,
+        "individual_hze_let": [_spectrum_summary(case.let_product)
+                               for case in result.cases if case.let_product is not None],
+        "individual_hze_let_is_additional_assessment_contribution": False,
+    }
+
+
+def _native_zero_numeric_identity_summary(
+    execution: Stage4SourceExecution, mode: AssessmentMode,
+) -> dict[str, object] | None:
+    """Keep the old strict identity gate; separately measure native zero physics.
+
+    Diagnostic provenance changes do not constitute an energy change. They are
+    recorded explicitly rather than discarded or allowed through the old gate.
+    """
+    if execution.zero_shield.hze_transport_result is None:
+        return None
+    before = execution.on_orbit_products
+    after = execution.zero_shield.products
+    left = Counter(_identity_key(product) for product in before)
+    right = Counter(_identity_key(product) for product in after)
+    unique_match = bool(left) and left == right and all(n == 1 for n in left.values())
+    fields = ("x", "y", "bin_edges", "ordinate_basis", "x_unit", "y_unit", "quantity",
+              "particle", "source", "axis_kind", "angular_basis", "temporal_basis",
+              "species", "assessment_mode", "mission_duration_s", "let_role")
+    metadata_fields = ("model", "model_reference", "completeness", "incomplete_reasons",
+                       "transformation_chain", "location", "shielding")
+    checks: list[dict[str, object]] = []
+    for product in sorted(before, key=_product_sort_key):
+        key = _identity_key(product)
+        matches = [item for item in after if _identity_key(item) == key]
+        entry: dict[str, object] = {"identity": _identity_key_summary(key), "passed": False}
+        if len(matches) == 1:
+            target = matches[0]
+            a, b = product.spectrum, target.spectrum
+            preserved = {name: getattr(a, name) == getattr(b, name) for name in fields}
+            shield = b.shielding
+            source_valid = (
+                a.source is execution.source and a.assessment_mode is mode
+                and a.location is SpectrumLocation.ON_ORBIT and a.shielding is None
+                and not tuple(v for v in product.production_contract_violations()
+                              if v != "incomplete spectra cannot be released as production results")
+            )
+            zero_aluminium = (
+                b.location is SpectrumLocation.BEHIND_SHIELD and shield is not None
+                and shield.material.casefold() in ("al", "aluminium")
+                and shield.areal_density_g_cm2 == 0. and shield.areal_density_unit is Unit.THICKNESS
+            )
+            a_summary, b_summary = _spectrum_summary(product), _spectrum_summary(target)
+            changes = {name: {"before": a_summary[name], "after": b_summary[name]}
+                       for name in metadata_fields if a_summary[name] != b_summary[name]}
+            entry.update(passed=unique_match and source_valid and zero_aluminium and all(preserved.values()),
+                         preserved=preserved, source_contract_valid=source_valid,
+                         behind_zero_aluminium=zero_aluminium, metadata_changes=changes)
+        checks.append(entry)
+    return {
+        "scope": "exact_energy_arrays_and_typed_physical_contract_not_provenance_identity",
+        "product_multiset_exact_and_unique": unique_match,
+        "identity_passed": unique_match and all(bool(item["passed"]) for item in checks),
+        "normative_export_allowed": False, "strict_metadata_identity_gate_unchanged": True,
+        "products": checks,
+    }
+
+
 def _source_summary(
     execution: Stage4SourceExecution,
     config: CalculationConfig,
@@ -1180,6 +1325,10 @@ def _source_summary(
         products=execution.on_orbit_products,
         behind_shield=False,
     )
+    native_shields = [_native_transport_summary(
+        item.hze_transport_result, source=execution.source, mode=config.assessment_mode,
+        thickness=item.thickness_g_cm2,
+    ) for item in execution.shielded_by_thickness]
     shields = [
         {
             "thickness_g_cm2": item.thickness_g_cm2,
@@ -1190,15 +1339,21 @@ def _source_summary(
                 behind_shield=True,
                 thickness_g_cm2=item.thickness_g_cm2,
                 incomplete_reasons=item.incomplete_reasons,
+                allow_native_al_alias=native is not None,
             ),
+            "native_hze_transport": native,
         }
-        for item in execution.shielded_by_thickness
+        for item, native in zip(execution.shielded_by_thickness, native_shields, strict=True)
     ]
     positive_shield_thicknesses = _positive_shield_thickness_summary(
         execution,
         config,
     )
     zero_identity = _zero_identity_summary(execution, config.assessment_mode)
+    zero_native = _native_transport_summary(
+        execution.zero_shield.hze_transport_result, source=execution.source,
+        mode=config.assessment_mode, thickness=0.,
+    )
     complete = (
         bool(on_orbit["complete"])
         and bool(positive_shield_thicknesses["complete"])
@@ -1215,6 +1370,10 @@ def _source_summary(
         "positive_shield_thicknesses": positive_shield_thicknesses,
         "behind_aluminium_shield": shields,
         "zero_shield_identity": zero_identity,
+        "native_zero_numeric_identity": _native_zero_numeric_identity_summary(
+            execution, config.assessment_mode,
+        ),
+        "zero_shield_native_hze_transport": zero_native,
         "complete": complete,
         "release_blockers": list(execution.release_blockers),
     }
@@ -1262,17 +1421,33 @@ def _default_audit_provider() -> DataAuditReport:
     )
 
 
+def _runtime_input_hashes() -> dict[str, str]:
+    """Pin current calculation code and packaged normative data, not machine paths."""
+    root = Path(__file__).resolve().parents[1]
+    paths = set(root.rglob("*.py"))
+    paths.update(path for path in (root / "data" / "normative").rglob("*")
+                 if path.is_file() and "__pycache__" not in path.parts)
+    return {f"radar/{path.relative_to(root).as_posix()}": hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(paths)}
+
+
 def run_stage4_reference_validation(
     *,
     scenarios: Sequence[Stage4ReferenceScenario] = STAGE4_REFERENCE_SCENARIOS,
     modes: Sequence[AssessmentMode] = STAGE4_REFERENCE_MODES,
-    case_executor: Stage4CaseExecutor = execute_stage4_reference_case,
+    case_executor: Stage4CaseExecutor | None = None,
     audit_provider: Stage4AuditProvider = _default_audit_provider,
+    hze_transport: HzeTransportOptions | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
     """Run a selectable matrix and return a deterministic JSON-ready report."""
 
     if not scenarios or not modes:
         raise ValueError("Stage-4 reference validation requires at least one scenario and mode.")
+    resolve_hze_transport(hze_transport=hze_transport)
+    if hze_transport is not None and case_executor is not None:
+        raise ValueError("A selected native HZE provider requires the real Stage-4 executor.")
+    runtime_hashes = _runtime_input_hashes() if hze_transport is not None else None
 
     audit = audit_provider()
     cases: list[dict[str, object]] = []
@@ -1281,8 +1456,9 @@ def run_stage4_reference_validation(
             "scope": "report",
             "code": "diagnostic_not_numerical_gold",
             "message": (
-                "This calculated report is diagnostic and has no independently "
-                "traceable COSRAD numerical gold baseline."
+                "This calculated report is diagnostic, not independently qualified "
+                "physical truth. Formula/data verification, numerical convergence, "
+                "physical qualification and COSRAD cross-code comparison remain distinct."
             ),
         }
     ]
@@ -1300,12 +1476,18 @@ def run_stage4_reference_validation(
     for scenario in scenarios:
         for mode in modes:
             config = build_stage4_reference_config(scenario, mode)
-            execution = case_executor(config)
+            case_id = f"{scenario.name.lower()}_{mode.value}"
+            if progress is not None:
+                progress(f"Starting {case_id}")
+            execution = (
+                (case_executor or execute_stage4_reference_case)(config)
+                if hze_transport is None else
+                execute_stage4_reference_case(config, hze_transport=hze_transport)
+            )
             source_summaries = [
                 _source_summary(source_execution, config)
                 for source_execution in execution.sources
             ]
-            case_id = f"{scenario.name.lower()}_{mode.value}"
             case_complete = all(bool(item["complete"]) for item in source_summaries)
             zero_identities_pass = all(
                 bool(
@@ -1469,7 +1651,10 @@ def run_stage4_reference_validation(
                             "case_id": case_id,
                             "source": source,
                             "code": "zero_shield_identity_failed",
-                            "message": "The low-level zero-shield energy identity did not pass.",
+                            "message": (
+                                "The strict zero-shield identity, including provenance "
+                                "metadata, did not pass."
+                            ),
                         }
                     )
                 if not bool(zero_identity["release_ready"]):
@@ -1498,6 +1683,14 @@ def run_stage4_reference_validation(
                     "sources": source_summaries,
                 }
             )
+            if hze_transport is not None:
+                cases[-1]["native_zero_numeric_identities_pass"] = all(
+                    bool(cast(dict[str, object],
+                              item["native_zero_numeric_identity"] or item["zero_shield_identity"])
+                         ["identity_passed"]) for item in source_summaries
+                )
+            if progress is not None:
+                progress(f"Completed {case_id}")
 
     unique_blockers = list(
         {
@@ -1519,9 +1712,19 @@ def run_stage4_reference_validation(
         tuple(scenarios) == STAGE4_REFERENCE_SCENARIOS
         and tuple(modes) == STAGE4_REFERENCE_MODES
     )
+    if runtime_hashes is not None and runtime_hashes != _runtime_input_hashes():
+        raise ValueError("Stage-4 calculation code or packaged inputs changed during execution.")
     return {
         "schema": STAGE4_REFERENCE_REPORT_SCHEMA,
         "program_version": __version__,
+        "hze_transport": (None if hze_transport is None else {
+            "backend": hze_transport.backend_id,
+            "dataset_sha256": hze_transport.dataset.sha256,
+            "normative_export_allowed": False,
+            "legacy_hze_fallback": False,
+            "stopping_table_selection_changes_source_models": False,
+        }),
+        "implementation_and_input_sha256": runtime_hashes,
         "report_kind": "stage4_spectrum_reference_diagnostic",
         "intended_use": {
             "diagnostic_only": True,
@@ -1605,17 +1808,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Return exit code 1 when the diagnostic report contains release blockers.",
     )
+    parser.add_argument("--srim-hze-bundle", type=Path)
+    parser.add_argument("--srim-hze-sha256")
+    parser.add_argument("--catima-hze-bundle", type=Path)
+    parser.add_argument("--catima-hze-sha256")
     arguments = parser.parse_args(argv)
+    if arguments.output is not None and arguments.output.exists():
+        raise FileExistsError("Stage-4 output must be a new path; existing reports are preserved.")
+    if ((arguments.srim_hze_bundle is None) != (arguments.srim_hze_sha256 is None)
+            or (arguments.catima_hze_bundle is None) != (arguments.catima_hze_sha256 is None)):
+        raise ValueError("Each native HZE bundle requires its expected SHA256 and vice versa.")
+    if arguments.srim_hze_bundle is not None and arguments.catima_hze_bundle is not None:
+        raise ValueError("Select one HZE provider: SRIM or CATIMA, never both.")
+    hze_transport: HzeTransportOptions | None = None
+    if arguments.srim_hze_bundle is not None:
+        hze_transport = SrimHzeTransportOptions.from_bundle(
+            arguments.srim_hze_bundle, expected_sha256=arguments.srim_hze_sha256,
+        )
+    elif arguments.catima_hze_bundle is not None:
+        hze_transport = CatimaHzeTransportOptions.from_bundle(
+            arguments.catima_hze_bundle, expected_sha256=arguments.catima_hze_sha256,
+        )
     report = run_stage4_reference_validation(
         scenarios=_selected_scenarios(arguments.scenario),
         modes=_selected_modes(arguments.mode),
+        hze_transport=hze_transport,
+        progress=(None if arguments.output is None else
+                  lambda message: print(message, file=sys.stderr, flush=True)),
     )
-    rendered = stage4_reference_validation_json(report)
     if arguments.output is None:
-        print(rendered)
+        print(stage4_reference_validation_json(report))
     else:
-        arguments.output.parent.mkdir(parents=True, exist_ok=True)
-        arguments.output.write_text(f"{rendered}\n", encoding="utf-8")
+        write_new_json_report(arguments.output, report)
     release_gate = cast(dict[str, object], report["release_gate"])
     if arguments.fail_on_release_blockers and release_gate["blockers"]:
         return 1

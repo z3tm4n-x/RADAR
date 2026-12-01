@@ -31,6 +31,11 @@ RADAR — Radiation Analysis and Design Assessment Resource.
 Это не продолжение SRIM и не новый вариант по умолчанию. Подробнее:
 [подключение CATIMA и границы применимости](docs/validation/catima_runtime_integration.md).
 
+Контрольные расчёты LEO/GEO/HEO и независимое сгущение исходной спектральной
+сетки описаны в [протоколе матрицы этапа 4](docs/validation/stage4_native_matrix_source_grid.md).
+Сходимость сетки, физическая точность и разрешение нормативного экспорта
+проверяются раздельно.
+
 ## Установка для разработки
 
 ```powershell

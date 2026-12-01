@@ -1,0 +1,558 @@
+"""True OST source-grid refinement at fixed orbit policy and CATIMA stopping grid.
+
+This diagnostic re-evaluates the source formulae at new nodes. It is not a
+physical qualification, orbit-sampling convergence or a proton/ERB transport
+acceptance test. All release restrictions and missing ion cases are retained.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import asdict
+import hashlib
+import json
+from math import ceil, fsum, isfinite, pi, sqrt, ulp
+from pathlib import Path
+from typing import Any
+
+from radar.core.constants import (
+    DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
+    DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
+    DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV,
+)
+from radar.core.products import SpectrumProduct
+from radar.core.project import CalculationConfig
+from radar.core.types import AssessmentMode, Particle, RadiationSource, SpectrumQuantity
+from radar.gcr.model import GcrModelInput
+from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
+from radar.geomagnetic.ost import EARTH_RADIUS_KM
+from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2
+from radar.model_registry import source_model_instances_for_pipeline_config
+from radar.pipelines.catima_hze import CATIMA_ELECTRONIC_LET_PROVENANCE
+from radar.pipelines.gcr import _apply_normative_source_domain_contract
+from radar.pipelines.sep_source_products import apply_ost_geomagnetic_penetration_to_sep_products
+from radar.pipelines.srim_hze import _mass
+from radar.sep.model import SepModelInput, ost_sep_required_hze_ions
+from radar.shielding.catima_dataset import CatimaHzeDataset, load_catima_hze_dataset
+from radar.shielding.catima_hze import transport_catima_primary
+from radar.shielding.primary_let import convert_primary_electronic_let
+from radar.solar_activity.model import build_calculation_solar_activity
+from radar.validation.candidate_transport import _source_integral, _source_support
+from radar.validation.report_io import write_new_json_report
+from radar.validation.stage4_spectra import (
+    STAGE4_REFERENCE_SCENARIOS, Stage4ReferenceScenario, build_stage4_reference_config,
+)
+
+SCHEMA = "radar.stage4.source-grid-matrix.v1"
+SHIELDS = (0., .01, .1, 1., 3., 10.)
+LET_THRESHOLDS = (1., 5., 10., 20., 40., 60., 100.)
+ORBIT_NESTING_MAX_ULP = 8
+ROOT = Path(__file__).resolve().parents[3]
+_QUANTITIES = (SpectrumQuantity.DIFFERENTIAL_FLUENCE,
+               SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX,
+               SpectrumQuantity.PEAK_DIFFERENTIAL_FLUX)
+_FLAGS = {"status": "INCOMPLETE", "normative_export_allowed": False,
+          "physical_accuracy_verified": False, "orbit_sampling_convergence_verified": False,
+          "proton_transport_convergence_verified": False, "erb_convergence_verified": False,
+          "stage4_complete": False, "production_defaults_changed": False}
+
+
+def refine_grid(nodes: tuple[float, ...], factor: int) -> tuple[float, ...]:
+    if type(factor) is not int or factor not in (1, 2, 4):
+        raise ValueError("Only fixed source factors 1, 2 and 4 are supported.")
+    if (len(nodes) < 2 or any(not isfinite(x) or x <= 0 for x in nodes)
+            or any(a >= b for a, b in zip(nodes, nodes[1:]))):
+        raise ValueError("Source nodes must be finite, positive and strictly increasing.")
+    result = nodes
+    for _ in range({1: 0, 2: 1, 4: 2}[factor]):
+        old = result
+        result = tuple(v for a, b in zip(old, old[1:]) for v in (a, sqrt(a*b))) + (old[-1],)
+        if result[::2] != old or any(a >= b for a, b in zip(result, result[1:])):
+            raise ValueError("Geometric midpoint refinement is not representable.")
+    return result
+
+
+def _scenarios(names: tuple[str, ...]) -> tuple[Stage4ReferenceScenario, ...]:
+    canonical = {s.name for s in STAGE4_REFERENCE_SCENARIOS}
+    if not names or len(set(names)) != len(names) or not set(names) <= canonical:
+        raise ValueError("Select unique canonical LEO/GEO/HEO scenarios.")
+    return tuple(s for s in STAGE4_REFERENCE_SCENARIOS if s.name in names)
+
+
+def preflight(
+    scenario_names: tuple[str, ...] = ("LEO", "GEO", "HEO"), *, max_level: int = 2,
+    max_transport_cases: int = 10000,
+) -> dict[str, Any]:
+    """Bound the fixed matrix before loading sources, native data or orbit samples."""
+    scenarios = _scenarios(scenario_names)
+    if type(max_level) is not int or max_level not in (2, 4):
+        raise ValueError("The fixed refinement ceiling must be 2 or 4.")
+    if type(max_transport_cases) is not int or max_transport_cases < 1:
+        raise ValueError("A positive integer transport-case budget is required.")
+    levels = (1, 2) if max_level == 2 else (1, 2, 4)
+    count = len(scenarios) * len(levels) * 2 * len(SHIELDS) * (91 + 24)
+    if count > max_transport_cases:
+        raise ValueError(f"Requested {count} HZE cases exceed budget {max_transport_cases}.")
+    orbit_rows = []
+    for scenario in scenarios:
+        a = .5 * ((EARTH_RADIUS_KM + scenario.orbit.apogee_altitude_km)
+                  + (EARTH_RADIUS_KM + scenario.orbit.perigee_altitude_km))
+        # Match production arithmetic, including its whole-cell upward rounding.
+        period = 2*pi / sqrt(OST_GRAVITATIONAL_PARAMETER_KM3_S2 / a**3)
+        samples = max(600, ceil(16*86400 / (period/60)))
+        if samples > 400000:
+            raise ValueError("Production orbit sample budget would be exceeded.")
+        orbit_rows.append({"scenario": scenario.name, "sample_count_per_build": samples,
+                           "orbit_mlt_states_per_build": samples*24,
+                           "actual_step_s": period/60, "window_s": samples*(period/60),
+                           "source_builds_per_level": 2})
+    return {"levels": list(levels), "scenario_names": [s.name for s in scenarios],
+            "requested_hze_case_count": count, "max_transport_cases": max_transport_cases,
+            "predicted_missing_hze_case_count": len(scenarios)*len(levels)*2*len(SHIELDS)*7,
+            "source_nodes": {str(n): {
+                "gcr": len(refine_grid(DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON, n)),
+                "sep_hze": len(refine_grid(DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON, n)),
+                "sep_proton": len(refine_grid(DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV, n)),
+            } for n in levels},
+            "finite_point_source_domains": {
+                name: [nodes[0], nodes[-1]] for name, nodes in (
+                    ("gcr_mev_per_source_a", DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON),
+                    ("sep_hze_mev_per_source_a", DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON),
+                    ("sep_proton_mev", DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV))},
+            "orbits": orbit_rows,
+            "orbit_policy": {"min_days": 16., "min_orbits": 10, "steps_per_orbit": 60,
+                             "max_samples": 400000, "mlt_sample_count": 24, "raan_deg": 0.,
+                             "start_sample_index": 0, "kp": 3, "apply_disturbance": True},
+            "assessment_modes": ["peak", "cumulative"],
+            "stopping_points_per_decade": 100, "stopping_grid_refined": False}
+
+
+def _pins() -> dict[str, str]:
+    files = set((ROOT / "src/radar").rglob("*.py"))
+    files.update(p for p in (ROOT / "src/radar/data/normative").rglob("*")
+                 if p.is_file() and "__pycache__" not in p.parts)
+    return {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(files)}
+
+
+def _source_products(level: int) -> tuple[SpectrumProduct, ...]:
+    config = build_stage4_reference_config(STAGE4_REFERENCE_SCENARIOS[0], AssessmentMode.PEAK)
+    sep, gcr, _ = source_model_instances_for_pipeline_config(
+        config,
+        sep_energy_grid_mev=refine_grid(DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV, level),
+        sep_hze_energy_grid_mev_per_nucleon=refine_grid(
+            DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON, level),
+        gcr_energy_grid_mev_per_nucleon=refine_grid(
+            DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON, level),
+    )
+    solar = build_calculation_solar_activity(config)
+    gcr_result = gcr.calculate(GcrModelInput(config.mission, solar))
+    gcr_result, _ = _apply_normative_source_domain_contract(
+        gcr_result, model_family=gcr.metadata.model_family)
+    sep_result = sep.calculate(SepModelInput(config.mission))
+    return (*gcr_result.products, *sep_result.products)
+
+
+def _selected(products: tuple[SpectrumProduct, ...]) -> tuple[SpectrumProduct, ...]:
+    return tuple(p for p in products if p.spectrum.quantity in _QUANTITIES
+                 and p.spectrum.assessment_mode in (AssessmentMode.PEAK, AssessmentMode.CUMULATIVE)
+                 and p.spectrum.particle in (Particle.HZE, Particle.PROTON))
+
+
+def _key(product: SpectrumProduct) -> str:
+    s = product.spectrum
+    if s.species is None or s.species.is_aggregate or s.species.atomic_number is None or s.assessment_mode is None:
+        raise ValueError("Individual explicit source identities are required.")
+    return f"{s.source.value}:{s.assessment_mode.value}:{s.species.atomic_number}"
+
+
+def _index(products: tuple[SpectrumProduct, ...]) -> dict[str, SpectrumProduct]:
+    result = {_key(p): p for p in products}
+    if len(result) != len(products):
+        raise ValueError("Duplicate source product identity.")
+    return result
+
+
+def _assert_roster(products: tuple[SpectrumProduct, ...]) -> None:
+    expected_sep = {1, *(z for z, _ in ost_sep_required_hze_ions())}
+    if len(products) != 2 * (92 + len(expected_sep)):
+        raise ValueError("The complete GCR/SEP two-mode roster is required without extra products.")
+    for source, expected in ((RadiationSource.GCR, set(range(1, 93))),
+                             (RadiationSource.SEP, expected_sep)):
+        for mode in (AssessmentMode.PEAK, AssessmentMode.CUMULATIVE):
+            subset = [p for p in products if p.spectrum.source is source and p.spectrum.assessment_mode is mode]
+            present = {p.spectrum.species.atomic_number for p in subset if p.spectrum.species is not None}
+            if present != expected or len(subset) != len(expected):
+                raise ValueError(f"Incomplete or duplicated {source.value}/{mode.value} source roster.")
+    _index(products)
+    for p in products:
+        violations = tuple(v for v in p.production_contract_violations()
+                           if v != "incomplete spectra cannot be released as production results")
+        if violations:
+            raise ValueError(f"Invalid source contract: {violations}")
+
+
+def _on_orbit(
+    products: tuple[SpectrumProduct, ...], config: CalculationConfig,
+) -> tuple[tuple[SpectrumProduct, ...], dict[str, Any]]:
+    output: list[SpectrumProduct] = []
+    traces = {}
+    for source, apply in (
+        (RadiationSource.GCR, apply_ost_geomagnetic_penetration_to_gcr_products),
+        (RadiationSource.SEP, apply_ost_geomagnetic_penetration_to_sep_products),
+    ):
+        selected = tuple(p for p in products if p.spectrum.source is source)
+        result = apply(config=config, products=selected)
+        output.extend(_selected(result.products))
+        traces[source.value] = asdict(result.penetration)
+    return tuple(output), traces
+
+
+def nesting_check(
+    previous: tuple[SpectrumProduct, ...], refined: tuple[SpectrumProduct, ...], *, orbital: bool,
+) -> dict[str, Any]:
+    if not previous or not refined:
+        raise ValueError("Source nesting requires nonempty inventories.")
+    a, b = _index(previous), _index(refined)
+    if a.keys() != b.keys():
+        raise ValueError("Source identities changed during refinement.")
+    max_ulp = max_abs = max_rel = 0.
+    checked = 0
+    for key in a:
+        if a[key].kind is not b[key].kind:
+            raise ValueError("Product kind changed during source refinement.")
+        old, new = a[key].spectrum, b[key].spectrum
+        if new.x[::2] != old.x or len(new.x) != 2*len(old.x)-1:
+            raise ValueError("Refined energy nodes do not exactly retain their predecessors.")
+        for field in ("x_unit", "y_unit", "quantity", "particle", "source", "axis_kind",
+                      "angular_basis", "temporal_basis", "species", "assessment_mode",
+                      "mission_duration_s", "location", "model_reference"):
+            if getattr(old, field) != getattr(new, field):
+                raise ValueError(f"Physical source metadata changed: {field}.")
+        if old.particle is Particle.HZE and _mass(old) != _mass(new):
+            raise ValueError("Literal source A changed during refinement.")
+        for x, y in zip(old.y, new.y[::2], strict=True):
+            delta = abs(x-y)
+            units = delta / max(ulp(x), ulp(y))
+            if delta and (not orbital or units > ORBIT_NESTING_MAX_ULP):
+                raise ValueError(f"Old source ordinate changed at {key}: {units:g} ULP (orbital={orbital}).")
+            max_ulp, max_abs = max(max_ulp, units), max(max_abs, delta)
+            if x > 0:
+                max_rel = max(max_rel, delta/x)
+            checked += 1
+    return {"old_nodes_checked": checked, "max_ulp_difference": max_ulp,
+            "max_absolute_difference": max_abs, "max_relative_to_positive_old": max_rel,
+            "allowed_ulp": ORBIT_NESTING_MAX_ULP if orbital else 0,
+            "exact_ordinate_identity": max_abs == 0.}
+
+
+def _expected_orbit_parameters(row: dict[str, Any]) -> dict[str, str]:
+    return {"requested_steps_per_orbit": "60", "minimum_sampling_days": "16",
+            "minimum_orbits": "10", "mlt_sample_count": "24", "initial_raan_deg": "0",
+            "orbit_start_sample_index": "0", "orbit_sample_limit": "400000",
+            "orbit_sample_count": str(row["sample_count_per_build"]),
+            "actual_step_s": f"{row['actual_step_s']:.17g}",
+            "orbit_window_s": f"{row['window_s']:.17g}",
+            "orbit_sampling_capped": "false", "mlt_policy": "uniform_ensemble",
+            "sample_weight_policy": "equal_samples", "cutoff_condition": "R>Rc_star"}
+
+
+def _assert_orbit_policy(
+    traces: dict[str, Any], row: dict[str, Any], previous: dict[str, Any] | None,
+) -> None:
+    if set(traces) != {"gcr", "sep"}:
+        raise ValueError("Both production orbit operator traces are required.")
+    for source, trace in traces.items():
+        parameters = dict(trace["parameters"])
+        if trace["kp"] != 3 or any(parameters.get(k) != v for k, v in _expected_orbit_parameters(row).items()):
+            raise ValueError("Actual orbit sampling policy differs from the fixed preflight.")
+        if previous is not None:
+            old = previous[source]
+            if (dict(old["parameters"]) != parameters or any(old[key] != trace[key] for key in
+                    ("model", "model_version", "kp", "incomplete_reasons"))):
+                raise ValueError("Orbit sampling/model policy changed during source refinement.")
+
+
+def _integral(product: SpectrumProduct) -> float:
+    return _source_integral(product.spectrum, *_source_support(product.spectrum))
+
+
+def _source_rows(products: tuple[SpectrumProduct, ...]) -> list[dict[str, Any]]:
+    return [{"key": _key(p), "integral": _integral(p),
+             "integral_unit": "cm^-2 s^-1" if p.spectrum.assessment_mode is AssessmentMode.PEAK else "cm^-2",
+             "product": asdict(p)}
+            for p in sorted(products, key=_key)]
+
+
+def compare_value(old: float, new: float, previous_input: float) -> dict[str, Any]:
+    if any(not isfinite(v) or v < 0 for v in (old, new, previous_input)):
+        raise ValueError("Convergence values and denominator must be finite and nonnegative.")
+    absolute = abs(new-old)
+    relative = absolute / old if old > 0 else None
+    status = ("positive_to_zero" if old > 0 and new == 0 else
+              "zero_to_positive" if old == 0 and new > 0 else
+              "both_zero" if old == new == 0 else "positive_reference")
+    return {"previous_value": old, "refined_value": new, "signed_difference": new-old,
+            "absolute_relative_to_previous_positive": relative,
+            "absolute_relative_to_previous_input": absolute/previous_input if previous_input > 0 else None,
+            "zero_status": status,
+            "strictly_below_one_percent": relative < .01 if relative is not None else None}
+
+
+def _hze_metrics(product: SpectrumProduct, dataset: CatimaHzeDataset, shield: float) -> dict[str, Any]:
+    s = product.spectrum
+    assert s.species is not None and s.species.atomic_number is not None
+    table = dataset.tables_by_z.get(s.species.atomic_number)
+    if table is None:
+        return {"status": "INCOMPLETE", "missing_pair": True, "values": None,
+                "source_integral": _integral(product), "source_exactly_zero_on_declared_grid": not any(s.y),
+                "reasons": [*s.incomplete_reasons, "Missing CATIMA Al/Si pair; no zero fill or fallback."]}
+    transport = transport_catima_primary(s, table, shield, source_mass_parameter_u=_mass(s))
+    upper = 2 * max(100., max(table.si_electronic_let))
+    edges = (0., *LET_THRESHOLDS, upper)
+    let = convert_primary_electronic_let(transport, let_edges=edges,
+                                         provenance=CATIMA_ELECTRONIC_LET_PROVENANCE)
+    counts = tuple(y*(b-a) for y, a, b in zip(let.spectrum.y, edges, edges[1:]))
+    metrics = {name: getattr(transport.ledger, name) for name in (
+        "source_integral", "supported_exit_integral", "represented_integral",
+        "outside_al_domain_integral", "unresolved_low_residual_integral",
+        "below_output_window_integral", "above_output_window_integral")}
+    metrics.update(mapped_let_integral=let.ledger.mapped_integral,
+                   outside_si_domain_integral=let.ledger.outside_si_domain_integral)
+    metrics.update({f"let_ge_{t:g}": fsum(counts[i+1:]) for i, t in enumerate(LET_THRESHOLDS)})
+    if shield == 0 and (transport.spectrum.x != s.x or transport.spectrum.y != s.y
+                        or transport.spectrum.bin_edges != s.bin_edges):
+        raise ValueError("Zero-shield energy identity failed.")
+    return {"status": "INCOMPLETE", "missing_pair": False, "values": metrics,
+            "energy_balance_residual": transport.ledger.balance_residual,
+            "let_balance_residual": let.ledger.balance_residual,
+            "zero_energy_identity": True if shield == 0 else None,
+            "source_mass_parameter_u": _mass(s), "dataset_ref": table.dataset_ref,
+            "reasons": list(dict.fromkeys((*transport.spectrum.incomplete_reasons,
+                                           *let.spectrum.incomplete_reasons)))}
+
+
+def _comparisons(
+    coarse: list[dict[str, Any]], fine: list[dict[str, Any]], identity_fields: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    def key(row: dict[str, Any]) -> tuple[Any, ...]:
+        return tuple(row[name] for name in identity_fields)
+    a, b = {key(r): r for r in coarse}, {key(r): r for r in fine}
+    if len(a) != len(coarse) or len(b) != len(fine) or a.keys() != b.keys():
+        raise ValueError("Comparison inventories must match exactly without duplicates.")
+    rows = []
+    for identity, old in a.items():
+        new = b[identity]
+        if old["values"] is None or new["values"] is None:
+            if (old["values"] is None) != (new["values"] is None):
+                raise ValueError("Transport data availability changed during source refinement.")
+            comparisons = None
+        else:
+            if old["values"].keys() != new["values"].keys():
+                raise ValueError("Compared metric inventory changed.")
+            denominator = old["values"]["source_integral"]
+            comparisons = {name: compare_value(value, new["values"][name], denominator)
+                           for name, value in old["values"].items()}
+        rows.append({**dict(zip(identity_fields, identity, strict=True)), "metrics": comparisons})
+    return rows
+
+
+def _aggregates(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for mode in ("peak", "cumulative"):
+        for source in ("gcr", "sep", "gcr_plus_sep"):
+            for shield in SHIELDS:
+                group = [c for c in cases if c["mode"] == mode and c["shield_g_cm2"] == shield
+                         and (source == "gcr_plus_sep" or c["source"] == source)]
+                supported = [c for c in group if c["values"] is not None]
+                values = ({name: fsum(c["values"][name] for c in supported)
+                           for name in supported[0]["values"]} if supported else None)
+                missing_input = fsum(c["source_integral"] for c in group if c["values"] is None)
+                full_input = missing_input + fsum(c["values"]["source_integral"] for c in supported)
+                if values is not None:
+                    values["source_integral"] = full_input
+                    values["missing_pair_input_integral"] = missing_input
+                rows.append({"mode": mode, "source": source, "shield_g_cm2": shield,
+                             "values": values, "requested_ion_count": len(group),
+                             "supported_ion_count": len(supported),
+                             "missing_ions": [c["z"] for c in group if c["values"] is None],
+                             "input_integral_all_requested": full_input,
+                             "source_integral_scope": "all_requested_ions",
+                             "transport_metric_scope": "available_pairs_only",
+                             "integral_unit": "cm^-2 s^-1" if mode == "peak" else "cm^-2",
+                             "status": "INCOMPLETE"})
+    return rows
+
+
+def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    defined, worst = [], None
+    transitions: Counter[str] = Counter()
+    for row in rows:
+        if row["metrics"] is None:
+            continue
+        for quantity, metric in row["metrics"].items():
+            transitions[metric["zero_status"]] += 1
+            value = metric["absolute_relative_to_previous_positive"]
+            if value is not None:
+                defined.append(value)
+                if worst is None or value > worst["absolute_relative_to_previous_positive"]:
+                    worst = {**{k: v for k, v in row.items() if k != "metrics"},
+                             "quantity": quantity, **metric}
+    return {"defined_metric_count": len(defined), "at_or_above_one_percent": sum(v >= .01 for v in defined),
+            "zero_status_counts": dict(transitions), "worst_previous_positive": worst,
+            "all_defined_metrics_strictly_below_one_percent": bool(defined) and all(v < .01 for v in defined),
+            "all_comparable_nonzero_metrics_pass": (bool(defined) and all(v < .01 for v in defined)
+                                                     and transitions["zero_to_positive"] == 0),
+            "missing_case_count": sum(r["metrics"] is None for r in rows),
+            "normative_export_allowed": False}
+
+
+def _group_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    groups = {
+        "source_input_integral": {"source_integral"},
+        "supported_primary_exit_integral": {"supported_exit_integral"},
+        "represented_energy_and_let_integrals": {"represented_integral", "mapped_let_integral"},
+        "let_threshold_integrals": {f"let_ge_{t:g}" for t in LET_THRESHOLDS},
+        "unresolved_and_support_bookkeeping": {
+            "outside_al_domain_integral", "unresolved_low_residual_integral",
+            "below_output_window_integral", "above_output_window_integral", "outside_si_domain_integral",
+            "missing_pair_input_integral"},
+    }
+    return {name: _summary([{**row, "metrics": None if row["metrics"] is None else
+                            {k: v for k, v in row["metrics"].items() if k in selected}}
+                           for row in rows]) for name, selected in groups.items()}
+
+
+def run_source_grid_matrix(
+    bundle: Path, expected_sha256: str, *, scenario_names: tuple[str, ...] = ("LEO", "GEO", "HEO"),
+    max_level: int = 2, max_transport_cases: int = 10000,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    plan = preflight(scenario_names, max_level=max_level, max_transport_cases=max_transport_cases)
+    say = progress or (lambda _: None)
+    before = _pins()
+    dataset = load_catima_hze_dataset(bundle, expected_sha256=expected_sha256)
+    if dataset.manifest.get("points_per_decade") != 100:
+        raise ValueError("Source refinement must hold the declared 100-point stopping grid fixed.")
+    sources: dict[int, tuple[SpectrumProduct, ...]] = {}
+    selected: dict[int, tuple[SpectrumProduct, ...]] = {}
+    external = []
+    previous = None
+    for level in plan["levels"]:
+        say(f"Re-evaluating actual OST sources at factor {level}")
+        sources[level] = _source_products(level)
+        selected[level] = _selected(sources[level])
+        _assert_roster(selected[level])
+        check: dict[str, Any] | None = (None if previous is None else
+                                       nesting_check(selected[previous], selected[level], orbital=False))
+        external.append({"level": level, "nesting": check, "sources": _source_rows(selected[level])})
+        previous = level
+    scenarios = []
+    all_comparisons: list[dict[str, Any]] = []
+    for scenario in _scenarios(scenario_names):
+        config = build_stage4_reference_config(scenario, AssessmentMode.PEAK)
+        levels: list[dict[str, Any]] = []
+        previous_orbit = None
+        previous_trace = None
+        orbit_plan = next(row for row in plan["orbits"] if row["scenario"] == scenario.name)
+        orbit_states: list[tuple[int, tuple[SpectrumProduct, ...], dict[str, Any], dict[str, Any] | None]] = []
+        for level in plan["levels"]:
+            say(f"{scenario.name}: source factor {level}, production orbit access")
+            products, trace = _on_orbit(sources[level], config)
+            _assert_orbit_policy(trace, orbit_plan, previous_trace)
+            previous_trace = trace
+            _assert_roster(products)
+            check = None if previous_orbit is None else nesting_check(previous_orbit, products, orbital=True)
+            previous_orbit = products
+            orbit_states.append((level, products, trace, check))
+        # Validate all common orbit nodes before any shield/LET work for this orbit.
+        for level, products, trace, check in orbit_states:
+            cases = []
+            for shield in SHIELDS:
+                say(f"{scenario.name}: source factor {level}, Al {shield:g} g/cm2")
+                for p in products:
+                    if p.spectrum.particle is not Particle.HZE:
+                        continue
+                    assert p.spectrum.assessment_mode is not None and p.spectrum.species is not None
+                    cases.append({"key": _key(p), "mode": p.spectrum.assessment_mode.value,
+                                  "source": p.spectrum.source.value, "z": p.spectrum.species.atomic_number,
+                                  "integral_unit": "cm^-2 s^-1" if p.spectrum.assessment_mode is AssessmentMode.PEAK else "cm^-2",
+                                  "shield_g_cm2": shield, **_hze_metrics(p, dataset, shield)})
+            levels.append({"level": level, "on_orbit_sources": _source_rows(products),
+                           "orbit_operators": trace, "nesting": check, "hze_cases": cases,
+                           "hze_aggregates": _aggregates(cases)})
+        comparisons = []
+        for low, high in zip(levels, levels[1:]):
+            source_changes: list[dict[str, Any]] = []
+            for stage, a, b in (
+                ("external", external[plan["levels"].index(low["level"])]["sources"],
+                 external[plan["levels"].index(high["level"])]["sources"]),
+                ("on_orbit", low["on_orbit_sources"], high["on_orbit_sources"]),
+            ):
+                left = [{"key": r["key"], "values": {"source_integral": r["integral"]}} for r in a]
+                right = [{"key": r["key"], "values": {"source_integral": r["integral"]}} for r in b]
+                source_changes.extend({"stage": stage, **row} for row in _comparisons(left, right, ("key",)))
+            ion_changes = _comparisons(low["hze_cases"], high["hze_cases"], ("key", "shield_g_cm2"))
+            aggregates = _comparisons(low["hze_aggregates"], high["hze_aggregates"],
+                                      ("mode", "source", "shield_g_cm2"))
+            comparisons.append({"from_level": low["level"], "to_level": high["level"],
+                                "source_integrals": source_changes, "hze_ions": ion_changes,
+                                "hze_aggregates": aggregates,
+                                "source_summary": _summary(source_changes),
+                                "source_stage_summaries": {
+                                    stage: _summary([r for r in source_changes if r["stage"] == stage])
+                                    for stage in ("external", "on_orbit")},
+                                "hze_ion_summary": _summary(ion_changes),
+                                "hze_aggregate_summary": _summary(aggregates),
+                                "hze_ion_metric_groups": _group_summaries(ion_changes),
+                                "hze_aggregate_metric_groups": _group_summaries(aggregates)})
+            all_comparisons.extend({"scenario": scenario.name, "from_level": low["level"],
+                                    "to_level": high["level"], **row} for row in ion_changes)
+        scenarios.append({"scenario": scenario.name, "config": asdict(config),
+                          "config_role": "shared_orbit_and_mission_template_both_source_modes_retained",
+                          "levels": levels, "comparisons": comparisons})
+    if before != _pins() or hashlib.sha256(bundle.read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError("Code, source data or stopping bundle changed during calculation.")
+    return {"schema_version": SCHEMA, **_FLAGS, "preflight": plan,
+            "bundle_sha256": expected_sha256, "stopping_points_per_decade": 100,
+            "implementation_and_input_sha256": before,
+            "external_source_states": external, "scenarios": scenarios,
+            "hze_comparison_summary": _summary(all_comparisons),
+            "hze_metric_group_summaries": _group_summaries(all_comparisons),
+            "let_thresholds_mev_cm2_mg": list(LET_THRESHOLDS),
+            "source_measure": "piecewise_linear_point_density_on_declared_finite_interval",
+            "refinement_method": "actual_OST_re_evaluation_at_nested_geometric_midpoints",
+            "orbit_policy_held_fixed": True, "time_multiplier": "none",
+            "limits": ["No physical-accuracy or stopping-model qualification.",
+                       "No proton-shielding/secondary or ERB convergence claim.",
+                       "Finite-window mean access is not a qualified mission mean or instantaneous peak.",
+                       "Selected integral checks are not a bound for every narrow LET bin.",
+                       "Missing pairs and below-anchor residuals remain INCOMPLETE."]}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--scenario", action="append", choices=("LEO", "GEO", "HEO"))
+    parser.add_argument("--max-level", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--max-transport-cases", type=int, default=10000)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.output.exists():
+        raise FileExistsError(args.output)
+    names = tuple(args.scenario or ("LEO", "GEO", "HEO"))
+    plan = preflight(names, max_level=args.max_level, max_transport_cases=args.max_transport_cases)
+    print(json.dumps({"preflight": plan}), flush=True)
+    report = run_source_grid_matrix(args.bundle, args.sha256, scenario_names=names,
+        max_level=args.max_level, max_transport_cases=args.max_transport_cases,
+        progress=lambda message: print(message, flush=True))
+    write_new_json_report(args.output, report)
+    print(json.dumps({"sha256": hashlib.sha256(args.output.read_bytes()).hexdigest(),
+                      "summary": report["hze_comparison_summary"], "normative_export_allowed": False}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
