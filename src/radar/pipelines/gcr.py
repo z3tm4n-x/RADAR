@@ -12,6 +12,7 @@ from radar.core.products import (
     select_products_for_assessment_mode,
 )
 from radar.core.profiles import (
+    MethodologyProfile,
     SourceModelFamily,
     profile_uses_ost_134_1044_2007,
     validate_source_model_metadata_for_profile,
@@ -49,6 +50,8 @@ from radar.gcr.pipeline_shielding import (
 )
 from radar.gcr.source_spectra import GcrSourceSpectra
 from radar.output_tables import OutputTable
+from radar.pipelines.hze_output import srim_shielding_output_tables
+from radar.shielding.hze_policy import SrimHzeTransportOptions
 from radar.shielding.resources import load_normative_shielding_tables
 from radar.solar_activity.model import build_calculation_solar_activity
 
@@ -113,6 +116,10 @@ def _selected_shielding_stage_incomplete_reasons(
             reason
             for result in results
             if select_products_for_assessment_mode(result.products, assessment_mode)
+            or (
+                result.srim_hze_result is not None
+                and result.srim_hze_result.assessment_mode is assessment_mode
+            )
             for reason in result.incomplete_reasons
         )
     )
@@ -497,8 +504,16 @@ class GcrPipelineResult:
 def calculate_gcr_pipeline(
     config: CalculationConfig,
     gcr_model: GcrModelProtocol,
+    *,
+    srim_hze: SrimHzeTransportOptions | None = None,
 ) -> GcrPipelineResult:
     """Calculate GCR spectra and register calculation metadata."""
+
+    if srim_hze is not None:
+        if not isinstance(srim_hze, SrimHzeTransportOptions):
+            raise ValueError("Explicit SrimHzeTransportOptions are required.")
+        if config.methodology.profile is not MethodologyProfile.OST_134_1044_2007:
+            raise ValueError("Native SRIM HZE transport is available only in the OST profile.")
 
     calculation_result = CalculationResult(config=config)
 
@@ -648,7 +663,7 @@ def calculate_gcr_pipeline(
                 "penetration_model": penetration_output.penetration.model,
                 "penetration_version": GCR_GEOMAGNETIC_PENETRATION_MODEL_VERSION,
                 "rigidity_grid_points": str(len(penetration_output.rigidity_grid.values_gv)),
-                "qualification_reasons": "; ".join(on_orbit_incomplete_reasons),
+                "qualification_reasons": "; ".join(on_orbit_incomplete_reasons) or "none",
             },
         )
 
@@ -680,17 +695,30 @@ def calculate_gcr_pipeline(
             },
         )
 
-        tables = load_normative_shielding_tables()
+        tables = (
+            load_normative_shielding_tables()
+            if srim_hze is None
+            else load_normative_shielding_tables(include_hze=False)
+        )
         shielding_input_products = select_products_for_assessment_mode(
             on_orbit_products,
             config.assessment_mode,
         )
-        shielding_let_by_thickness = calculate_gcr_shielding_let_products(
-            products=shielding_input_products,
-            tables=tables,
-            thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
-            include_mixed_let_diagnostic=config.methodology.include_mixed_let_diagnostic,
-        )
+        if srim_hze is None:
+            shielding_let_by_thickness = calculate_gcr_shielding_let_products(
+                products=shielding_input_products,
+                tables=tables,
+                thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
+                include_mixed_let_diagnostic=config.methodology.include_mixed_let_diagnostic,
+            )
+        else:
+            shielding_let_by_thickness = calculate_gcr_shielding_let_products(
+                products=shielding_input_products,
+                tables=tables,
+                thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
+                include_mixed_let_diagnostic=config.methodology.include_mixed_let_diagnostic,
+                srim_hze=srim_hze,
+            )
         shielded_products = tuple(
             product for result in shielding_let_by_thickness for product in result.shielded_products
         )
@@ -738,19 +766,40 @@ def calculate_gcr_pipeline(
         calculation_result = calculation_result.set_model_info(
             ModelInfo(
                 name=GCR_SHIELDING_MODEL,
-                version=GCR_SHIELDING_MODEL_VERSION,
-                status="calculated",
-                source=GCR_SHIELDING_DOCUMENT,
+                version=(GCR_SHIELDING_MODEL_VERSION if srim_hze is None
+                         else "legacy_protons_native_srim_hze_v1"),
+                status="calculated" if srim_hze is None else "diagnostic",
+                source=(GCR_SHIELDING_DOCUMENT if srim_hze is None else
+                        "RADAR proton aluminium/TENDL tables; native SRIM HZE stopping "
+                        f"sha256:{srim_hze.dataset.sha256}"),
             )
         )
         calculation_result = calculation_result.set_model_info(
             ModelInfo(
                 name=GCR_LET_MODEL,
-                version=GCR_LET_MODEL_VERSION,
-                status="calculated",
-                source=GCR_LET_DOCUMENT,
+                version=(GCR_LET_MODEL_VERSION if srim_hze is None
+                         else "native_srim_electronic_hze_v1"),
+                status="calculated" if srim_hze is None else "diagnostic",
+                source=(GCR_LET_DOCUMENT if srim_hze is None else
+                        "Native SRIM electronic HZE LET; proton direct-ionization LET excluded; "
+                        f"sha256:{srim_hze.dataset.sha256}"),
             )
         )
+        if srim_hze is not None:
+            calculation_result = calculation_result.set_model_info(ModelInfo(
+                name="gcr_srim_hze", version="bounded_native_al_csda_si_electronic_v1",
+                status="diagnostic", source=f"SRIM HZE dataset sha256:{srim_hze.dataset.sha256}",
+            ))
+            calculation_result = calculation_result.add_log_entry(
+                level=LogLevel.WARNING, stage=GCR_SHIELDING_COMPONENT,
+                message=("Native SRIM HZE transport selected; no legacy HZE fallback or release approval. "
+                         "Proton/mixed LET diagnostics are not generated on this path."),
+                details={"dataset_sha256": srim_hze.dataset.sha256,
+                         "normative_export_allowed": "false",
+                         "mixed_let_diagnostic": "not_generated_with_native_hze",
+                         "mixed_let_diagnostic_requested": str(
+                             config.methodology.include_mixed_let_diagnostic).lower()},
+            )
         calculation_result = calculation_result.set_component_status(
             component=GCR_SHIELDING_COMPONENT,
             status=(
@@ -785,6 +834,16 @@ def calculate_gcr_pipeline(
         assessment_mode=config.assessment_mode,
         include_let_diagnostics=config.methodology.include_mixed_let_diagnostic,
     )
+    for shielding_result in shielding_let_by_thickness:
+        if shielding_result.srim_hze_result is not None:
+            output_tables += srim_shielding_output_tables(
+                source=RadiationSource.GCR,
+                native_result=shielding_result.srim_hze_result,
+                shielded_products=select_products_for_assessment_mode(
+                    shielding_result.shielded_products, config.assessment_mode),
+                let_products=select_products_for_assessment_mode(
+                    shielding_result.let_products, config.assessment_mode),
+            )
 
     if output_tables:
         calculation_result = calculation_result.set_component_status(

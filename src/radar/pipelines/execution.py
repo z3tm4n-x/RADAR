@@ -16,6 +16,7 @@ from radar.pipelines.erb import ErbPipelineResult, calculate_erb_pipeline
 from radar.pipelines.gcr import GcrPipelineResult, calculate_gcr_pipeline
 from radar.pipelines.sep import SepPipelineResult, calculate_sep_pipeline
 from radar.sep.model import SepModelProtocol
+from radar.shielding.hze_policy import SrimHzeTransportOptions
 
 
 @dataclass(frozen=True)
@@ -61,8 +62,12 @@ def calculate_sep_pipeline_for_config(
     sep_hze_energy_grid_mev_per_nucleon: tuple[float, ...] | None = (
         DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
     ),
+    srim_hze: SrimHzeTransportOptions | None = None,
 ) -> SepPipelineResult:
     """Calculate the configured SEP pipeline."""
+
+    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
+        raise ValueError("srim_hze must be SrimHzeTransportOptions or None.")
 
     models = build_pipeline_source_models(
         config,
@@ -70,16 +75,35 @@ def calculate_sep_pipeline_for_config(
         sep_hze_energy_grid_mev_per_nucleon=sep_hze_energy_grid_mev_per_nucleon,
     )
 
+    if srim_hze is not None:
+        return calculate_sep_pipeline(
+            config=config,
+            sep_model=models.sep_model,
+            srim_hze=srim_hze,
+        )
     return calculate_sep_pipeline(
         config=config,
         sep_model=models.sep_model,
     )
 
 
-def calculate_gcr_pipeline_for_config(config: CalculationConfig) -> GcrPipelineResult:
+def calculate_gcr_pipeline_for_config(
+    config: CalculationConfig,
+    *,
+    srim_hze: SrimHzeTransportOptions | None = None,
+) -> GcrPipelineResult:
     """Calculate the configured GCR pipeline."""
 
+    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
+        raise ValueError("srim_hze must be SrimHzeTransportOptions or None.")
+
     models = build_pipeline_source_models(config)
+    if srim_hze is not None:
+        return calculate_gcr_pipeline(
+            config=config,
+            gcr_model=models.gcr_model,
+            srim_hze=srim_hze,
+        )
     return calculate_gcr_pipeline(
         config=config,
         gcr_model=models.gcr_model,

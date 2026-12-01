@@ -4,7 +4,13 @@ This note records what is reproducible today and what remains ineligible for a
 normative OST 134-1044-2007 release.  A successful numerical calculation is not
 by itself evidence that an input table is release eligible.
 
-Latest bounded checkpoint (2026-12-01): the [U/Si threshold model
+Latest implementation checkpoint (2026-12-01): [explicit SRIM runtime
+integration](srim_runtime_integration.md) connects the observed Al/Si bundle to
+ordinary SEP/GCR calculations and saved output, without legacy HZE fallback.
+The selected route remains bounded and diagnostic; no default table or OST
+release finding has been silently replaced or closed.
+
+Previous bounded checkpoint (2026-12-01): the [U/Si threshold model
 decision](si_threshold_model_decision.md) separates native CATIMA interpolation
 from the LS model contribution at 400--1000 MeV/A. The subsequent
 [charge/original-ATIMA check](si_charge_atima_comparison.md) tests charge

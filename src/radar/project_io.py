@@ -10,6 +10,7 @@ from radar.calculation import execute_calculation
 from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
+from radar.shielding.hze_policy import SrimHzeTransportOptions
 
 ProjectPath = str | PathLike[str]
 
@@ -37,10 +38,18 @@ def calculate_and_save_project_file(
     calculation_config: CalculationConfig,
     *,
     created_at: datetime | None = None,
+    srim_hze: SrimHzeTransportOptions | None = None,
 ) -> ProjectFile:
     """Execute calculation and save a RADAR project file with the result."""
 
-    calculation_result = execute_calculation(calculation_config)
+    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
+        raise ValueError("srim_hze must be SrimHzeTransportOptions or None.")
+
+    calculation_result = (
+        execute_calculation(calculation_config)
+        if srim_hze is None
+        else execute_calculation(calculation_config, srim_hze=srim_hze)
+    )
 
     return save_project_file(
         path=path,
@@ -55,8 +64,12 @@ def calculate_project_file(
     *,
     output_path: ProjectPath | None = None,
     created_at: datetime | None = None,
+    srim_hze: SrimHzeTransportOptions | None = None,
 ) -> ProjectFile:
     """Read a RADAR project file, execute calculation and save the result."""
+
+    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
+        raise ValueError("srim_hze must be SrimHzeTransportOptions or None.")
 
     source_project_file = read_project_file(input_path)
     timestamp = created_at
@@ -64,6 +77,13 @@ def calculate_project_file(
     if timestamp is None:
         timestamp = datetime.fromisoformat(source_project_file.created_at)
 
+    if srim_hze is not None:
+        return calculate_and_save_project_file(
+            path=output_path or input_path,
+            calculation_config=source_project_file.calculation_config,
+            created_at=timestamp,
+            srim_hze=srim_hze,
+        )
     return calculate_and_save_project_file(
         path=output_path or input_path,
         calculation_config=source_project_file.calculation_config,

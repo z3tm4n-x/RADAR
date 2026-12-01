@@ -28,6 +28,7 @@ from radar.pipelines.execution import (
 )
 from radar.pipelines.gcr import GCR_PIPELINE_COMPONENT, GcrPipelineResult
 from radar.pipelines.sep import SEP_PIPELINE_COMPONENT, SepPipelineResult
+from radar.shielding.hze_policy import SrimHzeTransportOptions
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.output_tables import (
     OutputTable,
@@ -137,10 +138,16 @@ def _merge_calculation_result(
 def _set_sep_pipeline_source_state(
     result: CalculationResult,
     config: CalculationConfig,
+    *,
+    srim_hze: SrimHzeTransportOptions | None = None,
 ) -> tuple[CalculationResult, SepPipelineResult]:
     """Run the configured SEP pipeline and register it as the SEP source state."""
 
-    pipeline_result = calculate_sep_pipeline_for_config(config)
+    pipeline_result = (
+        calculate_sep_pipeline_for_config(config)
+        if srim_hze is None
+        else calculate_sep_pipeline_for_config(config, srim_hze=srim_hze)
+    )
 
     result = _merge_calculation_result(
         result=result,
@@ -173,10 +180,16 @@ def _set_sep_pipeline_source_state(
 def _set_gcr_pipeline_source_state(
     result: CalculationResult,
     config: CalculationConfig,
+    *,
+    srim_hze: SrimHzeTransportOptions | None = None,
 ) -> tuple[CalculationResult, GcrPipelineResult]:
     """Run the configured GCR pipeline and register it as the GCR source state."""
 
-    pipeline_result = calculate_gcr_pipeline_for_config(config)
+    pipeline_result = (
+        calculate_gcr_pipeline_for_config(config)
+        if srim_hze is None
+        else calculate_gcr_pipeline_for_config(config, srim_hze=srim_hze)
+    )
 
     result = _merge_calculation_result(
         result=result,
@@ -739,13 +752,22 @@ def _set_normative_release_state(
     )
 
 
-def execute_calculation(config: CalculationConfig) -> CalculationResult:
+def execute_calculation(
+    config: CalculationConfig,
+    *,
+    srim_hze: SrimHzeTransportOptions | None = None,
+) -> CalculationResult:
     """Execute RADAR calculation plumbing.
 
     SEP, GCR and ERB source pipelines are calculated through configured
     pipeline execution. Dose output tables are calculated from the source
-    pipeline products. SEE remains explicitly deferred.
+    pipeline products. SEE remains explicitly deferred. An explicit SRIM option
+    selects diagnostic bounded HZE transport for this run only, not a normative
+    release or a change to the persisted source-model configuration.
     """
+
+    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
+        raise ValueError("srim_hze must be SrimHzeTransportOptions or None.")
 
     result = CalculationResult(config=config)
     result = result.add_log_entry(
@@ -768,16 +790,18 @@ def execute_calculation(config: CalculationConfig) -> CalculationResult:
 
     for registration in bundle.registrations:
         if registration.source is RadiationSource.SEP:
-            result, sep_pipeline_result = _set_sep_pipeline_source_state(
-                result,
-                config,
+            result, sep_pipeline_result = (
+                _set_sep_pipeline_source_state(result, config)
+                if srim_hze is None
+                else _set_sep_pipeline_source_state(result, config, srim_hze=srim_hze)
             )
             continue
 
         if registration.source is RadiationSource.GCR:
-            result, gcr_pipeline_result = _set_gcr_pipeline_source_state(
-                result,
-                config,
+            result, gcr_pipeline_result = (
+                _set_gcr_pipeline_source_state(result, config)
+                if srim_hze is None
+                else _set_gcr_pipeline_source_state(result, config, srim_hze=srim_hze)
             )
             continue
 

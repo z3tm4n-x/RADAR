@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import exp, log
+from math import exp, fsum, log
 from typing import Iterable
 
 from radar.core.spectra import ParticleSpecies, Spectrum1D, TransformationStep
@@ -195,14 +195,24 @@ def combine_let_spectra(
                 raise ValueError(msg)
 
     output_centers = let_centers or first.x
-    _ = _log_edges_from_centers(output_centers)
-
-    rebinned = tuple(
-        rebin_let_spectrum_to_grid(spectrum=spectrum, let_centers=output_centers)
+    # Native pushforwards already share exact explicit edges, possibly starting
+    # at zero. Reconstructing logarithmic edges from their arithmetic centers
+    # moves boundaries and loses particle measure. No rebinning is needed here.
+    exact_common_bins = let_centers is None and all(
+        spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE
+        and spectrum.x == first.x and spectrum.bin_edges == first.bin_edges
         for spectrum in spectra_tuple
     )
+    if exact_common_bins:
+        rebinned = spectra_tuple
+    else:
+        _ = _log_edges_from_centers(output_centers)
+        rebinned = tuple(
+            rebin_let_spectrum_to_grid(spectrum=spectrum, let_centers=output_centers)
+            for spectrum in spectra_tuple
+        )
     total_values = tuple(
-        sum(spectrum.y[index] for spectrum in rebinned)
+        fsum(spectrum.y[index] for spectrum in rebinned)
         for index in range(len(output_centers))
     )
 

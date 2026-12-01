@@ -6,6 +6,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from zipfile import BadZipFile
 
 from radar.core.constants import DEFAULT_SEP_EXCEEDANCE_PROBABILITY
 from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig, ShieldingConfig
@@ -14,6 +15,7 @@ from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, SolarActiv
 from radar.core.units import Unit
 from radar.project_file import ProjectFile
 from radar.project_io import calculate_project_file, read_project_file, save_project_file
+from radar.shielding.hze_policy import SrimHzeTransportOptions
 
 _GEO_ALTITUDE_KM = 35786.0
 
@@ -189,6 +191,17 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         default=None,
         help="выходной файл проекта RADAR; по умолчанию перезаписывается входной файл",
     )
+    run_parser.add_argument(
+        "--srim-hze-bundle",
+        type=Path,
+        default=None,
+        help="явно выбранный архив SRIM для диагностического переноса ТЗЧ; нужен SHA256",
+    )
+    run_parser.add_argument(
+        "--srim-hze-sha256",
+        default=None,
+        help="ожидаемый SHA256 архива SRIM; нужен --srim-hze-bundle",
+    )
 
     show_parser = subparsers.add_parser(
         "show",
@@ -288,10 +301,24 @@ def _run_init_command(args: argparse.Namespace) -> int:
 def _run_calculation_command(args: argparse.Namespace) -> int:
     """Run calculation command."""
 
-    project_file = calculate_project_file(
-        args.input,
-        output_path=args.output,
-    )
+    if (args.srim_hze_bundle is None) != (args.srim_hze_sha256 is None):
+        raise ValueError(
+            "Укажите одновременно --srim-hze-bundle и --srim-hze-sha256."
+        )
+    if args.srim_hze_bundle is None:
+        project_file = calculate_project_file(args.input, output_path=args.output)
+    else:
+        # Authenticate once, before calculating or overwriting any project file.
+        # The local archive path is not a persisted project setting.
+        srim_hze = SrimHzeTransportOptions.from_bundle(
+            args.srim_hze_bundle,
+            expected_sha256=args.srim_hze_sha256,
+        )
+        project_file = calculate_project_file(
+            args.input,
+            output_path=args.output,
+            srim_hze=srim_hze,
+        )
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
@@ -382,7 +409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         filename = exc.filename or "неизвестный файл"
         print(f"Ошибка RADAR: файл не найден: {filename}", file=sys.stderr)
         return 1
-    except ValueError as exc:
+    except (ValueError, BadZipFile) as exc:
         print(f"Ошибка RADAR: {exc}", file=sys.stderr)
         return 1
 

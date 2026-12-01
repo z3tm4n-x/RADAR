@@ -140,15 +140,21 @@ def load_normative_secondary_proton_kernel() -> SecondaryProtonKernel:
                 )
 
 
-def load_normative_shielding_tables() -> ShieldingNormativeTables:
-    """Load all packaged shielding/LET normative tables required by SEP shielding."""
+def load_normative_shielding_tables(*, include_hze: bool = True) -> ShieldingNormativeTables:
+    """Load packaged tables; an explicit external HZE provider needs no legacy HZE.
+
+    Empty HZE mappings are intentional when disabled, never a fallback request.
+    Proton/electron and nuclear-kernel resources are unchanged.
+    """
+    if type(include_hze) is not bool:
+        raise ValueError("include_hze must be a boolean.")
 
     return ShieldingNormativeTables(
         proton_al_range=load_normative_proton_al_range_table(),
         electron_al_range=load_normative_electron_al_range_table(),
         proton_si_let=load_normative_proton_si_let_table(),
-        hze_al_ranges_by_z=load_normative_hze_al_range_tables(),
-        hze_si_let_by_z=load_normative_hze_si_let_tables(),
+        hze_al_ranges_by_z=load_normative_hze_al_range_tables() if include_hze else {},
+        hze_si_let_by_z=load_normative_hze_si_let_tables() if include_hze else {},
         al27_nonelastic_xs=load_normative_al27_nonelastic_cross_section_table(),
         secondary_proton_kernel=load_normative_secondary_proton_kernel(),
     )
