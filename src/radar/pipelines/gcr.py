@@ -50,8 +50,10 @@ from radar.gcr.pipeline_shielding import (
 )
 from radar.gcr.source_spectra import GcrSourceSpectra
 from radar.output_tables import OutputTable
-from radar.pipelines.hze_output import srim_shielding_output_tables
-from radar.shielding.hze_policy import SrimHzeTransportOptions
+from radar.pipelines.hze_output import hze_shielding_output_tables
+from radar.shielding.hze_policy import (
+    HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
+)
 from radar.shielding.resources import load_normative_shielding_tables
 from radar.solar_activity.model import build_calculation_solar_activity
 
@@ -119,6 +121,10 @@ def _selected_shielding_stage_incomplete_reasons(
             or (
                 result.srim_hze_result is not None
                 and result.srim_hze_result.assessment_mode is assessment_mode
+            )
+            or (
+                result.hze_transport_result is not None
+                and result.hze_transport_result.assessment_mode is assessment_mode
             )
             for reason in result.incomplete_reasons
         )
@@ -506,14 +512,16 @@ def calculate_gcr_pipeline(
     gcr_model: GcrModelProtocol,
     *,
     srim_hze: SrimHzeTransportOptions | None = None,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> GcrPipelineResult:
     """Calculate GCR spectra and register calculation metadata."""
 
-    if srim_hze is not None:
-        if not isinstance(srim_hze, SrimHzeTransportOptions):
-            raise ValueError("Explicit SrimHzeTransportOptions are required.")
+    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
+        raise ValueError("Explicit SrimHzeTransportOptions are required.")
+    selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    if selected_hze is not None:
         if config.methodology.profile is not MethodologyProfile.OST_134_1044_2007:
-            raise ValueError("Native SRIM HZE transport is available only in the OST profile.")
+            raise ValueError("Explicit HZE transport is available only in the OST profile.")
 
     calculation_result = CalculationResult(config=config)
 
@@ -697,14 +705,14 @@ def calculate_gcr_pipeline(
 
         tables = (
             load_normative_shielding_tables()
-            if srim_hze is None
+            if selected_hze is None
             else load_normative_shielding_tables(include_hze=False)
         )
         shielding_input_products = select_products_for_assessment_mode(
             on_orbit_products,
             config.assessment_mode,
         )
-        if srim_hze is None:
+        if selected_hze is None:
             shielding_let_by_thickness = calculate_gcr_shielding_let_products(
                 products=shielding_input_products,
                 tables=tables,
@@ -717,7 +725,7 @@ def calculate_gcr_pipeline(
                 tables=tables,
                 thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
                 include_mixed_let_diagnostic=config.methodology.include_mixed_let_diagnostic,
-                srim_hze=srim_hze,
+                hze_transport=selected_hze,
             )
         shielded_products = tuple(
             product for result in shielding_let_by_thickness for product in result.shielded_products
@@ -766,35 +774,38 @@ def calculate_gcr_pipeline(
         calculation_result = calculation_result.set_model_info(
             ModelInfo(
                 name=GCR_SHIELDING_MODEL,
-                version=(GCR_SHIELDING_MODEL_VERSION if srim_hze is None
-                         else "legacy_protons_native_srim_hze_v1"),
-                status="calculated" if srim_hze is None else "diagnostic",
-                source=(GCR_SHIELDING_DOCUMENT if srim_hze is None else
-                        "RADAR proton aluminium/TENDL tables; native SRIM HZE stopping "
-                        f"sha256:{srim_hze.dataset.sha256}"),
+                version=(GCR_SHIELDING_MODEL_VERSION if selected_hze is None
+                         else f"legacy_protons_native_{selected_hze.display_name.lower()}_hze_v1"),
+                status="calculated" if selected_hze is None else "diagnostic",
+                source=(GCR_SHIELDING_DOCUMENT if selected_hze is None else
+                        f"RADAR proton aluminium/TENDL tables; {selected_hze.display_name} HZE stopping "
+                        f"sha256:{selected_hze.dataset.sha256}"),
             )
         )
         calculation_result = calculation_result.set_model_info(
             ModelInfo(
                 name=GCR_LET_MODEL,
-                version=(GCR_LET_MODEL_VERSION if srim_hze is None
-                         else "native_srim_electronic_hze_v1"),
-                status="calculated" if srim_hze is None else "diagnostic",
-                source=(GCR_LET_DOCUMENT if srim_hze is None else
-                        "Native SRIM electronic HZE LET; proton direct-ionization LET excluded; "
-                        f"sha256:{srim_hze.dataset.sha256}"),
+                version=(GCR_LET_MODEL_VERSION if selected_hze is None
+                         else f"native_{selected_hze.display_name.lower()}_electronic_hze_v1"),
+                status="calculated" if selected_hze is None else "diagnostic",
+                source=(GCR_LET_DOCUMENT if selected_hze is None else
+                        f"{selected_hze.display_name} electronic HZE LET; proton direct-ionization LET excluded; "
+                        f"sha256:{selected_hze.dataset.sha256}"),
             )
         )
-        if srim_hze is not None:
+        if selected_hze is not None:
             calculation_result = calculation_result.set_model_info(ModelInfo(
-                name="gcr_srim_hze", version="bounded_native_al_csda_si_electronic_v1",
-                status="diagnostic", source=f"SRIM HZE dataset sha256:{srim_hze.dataset.sha256}",
+                name=f"gcr_{selected_hze.display_name.lower()}_hze",
+                version="bounded_native_al_csda_si_electronic_v1",
+                status="diagnostic",
+                source=f"{selected_hze.display_name} HZE dataset sha256:{selected_hze.dataset.sha256}",
             ))
             calculation_result = calculation_result.add_log_entry(
                 level=LogLevel.WARNING, stage=GCR_SHIELDING_COMPONENT,
-                message=("Native SRIM HZE transport selected; no legacy HZE fallback or release approval. "
+                message=(f"{selected_hze.display_name} HZE transport selected; no legacy HZE fallback or release approval. "
                          "Proton/mixed LET diagnostics are not generated on this path."),
-                details={"dataset_sha256": srim_hze.dataset.sha256,
+                details={"dataset_sha256": selected_hze.dataset.sha256,
+                         "hze_backend": selected_hze.backend_id,
                          "normative_export_allowed": "false",
                          "mixed_let_diagnostic": "not_generated_with_native_hze",
                          "mixed_let_diagnostic_requested": str(
@@ -835,10 +846,12 @@ def calculate_gcr_pipeline(
         include_let_diagnostics=config.methodology.include_mixed_let_diagnostic,
     )
     for shielding_result in shielding_let_by_thickness:
-        if shielding_result.srim_hze_result is not None:
-            output_tables += srim_shielding_output_tables(
+        native_result = shielding_result.hze_transport_result or shielding_result.srim_hze_result
+        if native_result is not None:
+            assert selected_hze is not None
+            output_tables += hze_shielding_output_tables(
                 source=RadiationSource.GCR,
-                native_result=shielding_result.srim_hze_result,
+                native_result=native_result, backend_id=selected_hze.backend_id,
                 shielded_products=select_products_for_assessment_mode(
                     shielding_result.shielded_products, config.assessment_mode),
                 let_products=select_products_for_assessment_mode(

@@ -4,7 +4,14 @@ This note records what is reproducible today and what remains ineligible for a
 normative OST 134-1044-2007 release.  A successful numerical calculation is not
 by itself evidence that an input table is release eligible.
 
-Latest implementation checkpoint (2026-12-01): [explicit SRIM runtime
+Latest implementation checkpoint (2026-12-01): [separate CATIMA runtime
+integration](catima_runtime_integration.md) exposes the complete declared
+0.01--100000 MeV/source-A stopping domain in ordinary SEP/GCR calculations.
+It is a whole-domain alternative, never a continuation or normalization of
+SRIM. The radiative activation has explicit one-sided limits. It does not
+qualify the stopping model, low-energy residuals or an OST normative release.
+
+Previous implementation checkpoint (2026-12-01): [explicit SRIM runtime
 integration](srim_runtime_integration.md) connects the observed Al/Si bundle to
 ordinary SEP/GCR calculations and saved output, without legacy HZE fallback.
 The selected route remains bounded and diagnostic; no default table or OST

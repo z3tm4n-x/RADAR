@@ -26,6 +26,11 @@ RADAR — Radiation Analysis and Design Assessment Resource.
 Спектры и баланс непокрытых вкладов сохраняются в результат; нормативный экспорт
 остаётся заблокированным. Подробнее: [подключение SRIM](docs/validation/srim_runtime_integration.md).
 
+Как отдельный диагностический вариант доступен CATIMA во всём диапазоне его
+таблиц 0,01–100 000 МэВ/нуклон: `--catima-hze-bundle ... --catima-hze-sha256 ...`.
+Это не продолжение SRIM и не новый вариант по умолчанию. Подробнее:
+[подключение CATIMA и границы применимости](docs/validation/catima_runtime_integration.md).
+
 ## Установка для разработки
 
 ```powershell

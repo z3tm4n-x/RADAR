@@ -39,7 +39,9 @@ from radar.shielding.sep_proton import (
 
 if TYPE_CHECKING:
     from radar.pipelines.srim_hze import SrimHzePipelineResult
-    from radar.shielding.hze_policy import SrimHzeTransportOptions
+    from radar.shielding.hze_policy import (
+        HzeProductPipelineResult, HzeTransportOptions, SrimHzeTransportOptions,
+    )
 
 SEP_HZE_AL_SHIELDING_MODEL = "sep_hze_al_shielding_primary_csda"
 SEP_LET_PRODUCTS_MODEL = "sep_shielded_let_products"
@@ -150,6 +152,7 @@ class SepShieldingLetPipelineProducts:
     ] = field(default_factory=dict)
     incomplete_reasons: tuple[str, ...] = ()
     srim_hze_result: SrimHzePipelineResult | None = None
+    hze_transport_result: HzeProductPipelineResult | None = None
 
     @property
     def products(self) -> tuple[SpectrumProduct, ...]:
@@ -160,7 +163,8 @@ class SepShieldingLetPipelineProducts:
     def __post_init__(self) -> None:
         _validate_thickness(self.thickness_g_cm2, "SEP pipeline shielding thickness")
 
-        if not self.shielded_products and self.srim_hze_result is None:
+        if (not self.shielded_products and self.srim_hze_result is None
+                and self.hze_transport_result is None):
             msg = "SEP pipeline shielding must produce at least one shielded product."
             raise ValueError(msg)
 
@@ -606,6 +610,7 @@ def calculate_sep_shielding_let_products_for_thickness(
     secondary_depth_steps: int = 24,
     include_mixed_let_diagnostic: bool = True,
     srim_hze: SrimHzeTransportOptions | None = None,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> SepShieldingLetPipelineProducts:
     """Calculate SEP shielding and combined LET products for one thickness."""
 
@@ -613,38 +618,45 @@ def calculate_sep_shielding_let_products_for_thickness(
         msg = "SEP pipeline shielding requires at least one input product."
         raise ValueError(msg)
 
+    from radar.pipelines.srim_hze import SrimHzePipelineResult
+    from radar.shielding.hze_policy import resolve_hze_transport
+
+    selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
     proton_by_kind: dict[RadiationProductKind, SepProtonShieldingResult] = {}
     hze_by_kind: dict[RadiationProductKind, dict[int, SepHzeShieldingResult]] = {}
     shielded_products: list[SpectrumProduct] = []
     incomplete_reasons: list[str] = []
     srim_result: SrimHzePipelineResult | None = None
+    native_result: HzeProductPipelineResult | None = None
     native_let_products: list[SpectrumProduct] = []
-    if srim_hze is not None:
+    if selected_hze is not None:
         supported = tuple(product for product in products if _is_supported_energy_product(product))
         modes = {product.spectrum.assessment_mode for product in supported}
         if len(modes) != 1 or not all(isinstance(mode, AssessmentMode) for mode in modes):
-            raise ValueError("SRIM SEP shielding requires products from exactly one assessment mode.")
+            raise ValueError("Explicit HZE SEP shielding requires products from exactly one assessment mode.")
         if any(product.spectrum.source is not RadiationSource.SEP for product in supported):
-            raise ValueError("SRIM SEP shielding requires SEP products only.")
+            raise ValueError("Explicit HZE SEP shielding requires SEP products only.")
         if any(product.kind is RadiationProductKind.MEAN_FLUX for product in supported):
-            raise ValueError("SRIM SEP shielding accepts selected peak/cumulative products, not mean flux.")
+            raise ValueError("Explicit HZE SEP shielding accepts selected peak/cumulative products, not mean flux.")
         if any(product.spectrum.particle is Particle.HZE for product in supported):
             mode = next(iter(modes))
             assert isinstance(mode, AssessmentMode)
-            srim_result = srim_hze.calculate(
+            native_result = selected_hze.calculate(
                 products=supported, thicknesses_g_cm2=(thickness_g_cm2,), assessment_mode=mode,
             )
-            incomplete_reasons.extend(srim_result.incomplete_reasons)
-            shielded_products.extend(case.energy_product for case in srim_result.cases
+            if isinstance(native_result, SrimHzePipelineResult):
+                srim_result = native_result
+            incomplete_reasons.extend(native_result.incomplete_reasons)
+            shielded_products.extend(case.energy_product for case in native_result.cases
                                      if case.energy_product is not None)
             for kind in SEP_SHIELDING_LET_PRODUCT_KIND_ORDER:
-                cases = tuple(case for case in srim_result.cases if case.source_kind is kind)
+                cases = tuple(case for case in native_result.cases if case.source_kind is kind)
                 spectra = tuple(case.let_product.spectrum for case in cases
                                 if case.let_product is not None)
                 if not spectra:
                     continue
                 aggregate = combine_hze_let_spectra(hze_let_spectra=spectra,
-                                                    model="srim_sep_hze_direct_ion_aggregate")
+                    model=f"{selected_hze.display_name.lower()}_sep_hze_direct_ion_aggregate")
                 reasons = tuple(dict.fromkeys(reason for case in cases for reason in case.incomplete_reasons))
                 native_let_products.append(SpectrumProduct(
                     _SEP_LET_KIND_BY_ENERGY_PRODUCT_KIND[kind],
@@ -677,7 +689,7 @@ def calculate_sep_shielding_let_products_for_thickness(
             continue
 
         if product.spectrum.particle is Particle.HZE:
-            if srim_hze is not None:
+            if selected_hze is not None:
                 continue
             z = _sep_hze_charge_number_from_product(product)
 
@@ -713,7 +725,7 @@ def calculate_sep_shielding_let_products_for_thickness(
     let_results_by_kind: dict[RadiationProductKind, SepLetProductsResult] = {}
 
     for product_kind in SEP_SHIELDING_LET_PRODUCT_KIND_ORDER:
-        if srim_hze is not None:
+        if selected_hze is not None:
             break
         proton_for_let = proton_by_kind.get(product_kind)
         if proton_for_let is None:
@@ -789,6 +801,7 @@ def calculate_sep_shielding_let_products_for_thickness(
         let_results_by_kind=let_results_by_kind,
         incomplete_reasons=tuple(dict.fromkeys(incomplete_reasons)),
         srim_hze_result=srim_result,
+        hze_transport_result=native_result,
     )
 
 
@@ -803,6 +816,7 @@ def calculate_sep_shielding_let_products(
     secondary_depth_steps: int = 24,
     include_mixed_let_diagnostic: bool = True,
     srim_hze: SrimHzeTransportOptions | None = None,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> tuple[SepShieldingLetPipelineProducts, ...]:
     """Calculate SEP shielding and LET products for all configured thicknesses."""
 
@@ -821,6 +835,7 @@ def calculate_sep_shielding_let_products(
             secondary_depth_steps=secondary_depth_steps,
             include_mixed_let_diagnostic=include_mixed_let_diagnostic,
             srim_hze=srim_hze,
+            hze_transport=hze_transport,
         )
         for thickness_g_cm2 in thicknesses_g_cm2
     )

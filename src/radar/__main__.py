@@ -15,7 +15,7 @@ from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, SolarActiv
 from radar.core.units import Unit
 from radar.project_file import ProjectFile
 from radar.project_io import calculate_project_file, read_project_file, save_project_file
-from radar.shielding.hze_policy import SrimHzeTransportOptions
+from radar.shielding.hze_policy import CatimaHzeTransportOptions, SrimHzeTransportOptions
 
 _GEO_ALTITUDE_KM = 35786.0
 
@@ -202,6 +202,14 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         default=None,
         help="ожидаемый SHA256 архива SRIM; нужен --srim-hze-bundle",
     )
+    run_parser.add_argument(
+        "--catima-hze-bundle", type=Path, default=None,
+        help="явно выбранный пакет CATIMA для отдельного диагностического расчёта ТЗЧ",
+    )
+    run_parser.add_argument(
+        "--catima-hze-sha256", default=None,
+        help="ожидаемый SHA256 пакета CATIMA; нужен --catima-hze-bundle",
+    )
 
     show_parser = subparsers.add_parser(
         "show",
@@ -305,7 +313,20 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
         raise ValueError(
             "Укажите одновременно --srim-hze-bundle и --srim-hze-sha256."
         )
-    if args.srim_hze_bundle is None:
+    if (args.catima_hze_bundle is None) != (args.catima_hze_sha256 is None):
+        raise ValueError(
+            "Укажите одновременно --catima-hze-bundle и --catima-hze-sha256."
+        )
+    if args.srim_hze_bundle is not None and args.catima_hze_bundle is not None:
+        raise ValueError("Выберите один путь ТЗЧ: SRIM или CATIMA; не оба одновременно.")
+    if args.catima_hze_bundle is not None:
+        catima_hze = CatimaHzeTransportOptions.from_bundle(
+            args.catima_hze_bundle, expected_sha256=args.catima_hze_sha256,
+        )
+        project_file = calculate_project_file(
+            args.input, output_path=args.output, hze_transport=catima_hze,
+        )
+    elif args.srim_hze_bundle is None:
         project_file = calculate_project_file(args.input, output_path=args.output)
     else:
         # Authenticate once, before calculating or overwriting any project file.
