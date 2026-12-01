@@ -1,13 +1,19 @@
 # Event-aware OST GCR source/orbit grids and HZE validation
 
+Follow-up: [separate proton output grids](stage4_proton_output_grids.md) resolve
+the positive-shield bin-construction failure described in this historical
+checkpoint. The source/orbit/HZE results and their evidence hashes below are
+retained unchanged.
+
 ## Scope and unchanged physics
 
 This continues the [native matrix/source-grid checkpoint](stage4_native_matrix_source_grid.md).
 The diagnosed annual-lag source jumps are now handled by an explicit opt-in
 `OstGcrModel(lag_boundary_grid=True)`. The real source model, geomagnetic
-operator and native HZE transport are exercised below. The complete ordinary
-GCR pipeline is **not yet compatible** at positive shielding: its proton
-operator needs a separate output grid, as documented at the end of this note.
+operator and native HZE transport are exercised below. At this checkpoint the
+complete ordinary GCR pipeline was **not yet compatible** at positive shielding:
+its proton operator needed a separate output grid, as documented at the end
+of this note and implemented in the follow-up linked above.
 The default remains `False`; project settings, source coefficients and solar
 timeline conventions are unchanged. This is a numerical representation of
 the existing declared model, not a new physical spectral model.
@@ -217,7 +223,7 @@ after its successful completion (400892100 bytes of regenerable test files).
 The full-suite JUnit, final-slice JUnit, source inputs, default compatibility
 baselines and every calculation/audit report were retained.
 
-## Known ordinary-pipeline limitation and next implementation step
+## Ordinary-pipeline limitation at this checkpoint and planned follow-up
 
 A separate canonical GEO PEAK smoke (2026, five years, all 92 GCR species,
 Al 0.1 g/cm², the fixed CATIMA bundle, event-aware source enabled) reaches the

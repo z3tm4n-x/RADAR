@@ -6,6 +6,7 @@ import csv
 from bisect import bisect_left
 from dataclasses import dataclass
 from math import exp, isfinite, log
+from numbers import Real
 from pathlib import Path
 from typing import Mapping
 
@@ -248,6 +249,40 @@ def log_bin_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
     return tuple(edges)
 
 
+def validate_proton_output_energy_centers(centers: tuple[float, ...] | None) -> None:
+    """Validate an explicit output-bin grid without changing source samples.
+
+    Adjacent floating-point source guards are valid point samples, but cannot
+    serve as bin centres when no representable edge lies strictly between
+    them. Reject such OUTPUT grids rather than moving or deleting any nodes.
+    None preserves the historical caller-selected grid behavior.
+    """
+    if centers is None:
+        return
+    if not isinstance(centers, tuple) or len(centers) < 2:
+        raise ValueError("Explicit proton output centres require an immutable tuple of >=2 nodes.")
+    try:
+        invalid = any(
+            isinstance(value, bool) or not isinstance(value, Real)
+            or not isfinite(value) or value <= 0.0 for value in centers
+        )
+    except OverflowError:
+        invalid = True
+    if invalid:
+        raise ValueError("Explicit proton output centres must be finite positive real numbers, not bool.")
+    if any(right <= left for left, right in zip(centers, centers[1:])):
+        raise ValueError("Explicit proton output centres must be strictly increasing.")
+    try:
+        edges = log_bin_edges_from_centers(centers)
+    except (OverflowError, ValueError) as error:
+        raise ValueError("Explicit proton output centres require representable log-bin edges.") from error
+    if (any(not isfinite(edge) for edge in edges)
+            or any(right <= left for left, right in zip(edges, edges[1:]))
+            or any(not left < center < right
+                   for left, center, right in zip(edges, centers, edges[1:]))):
+        raise ValueError("Explicit proton output centres must lie strictly inside finite ordered log-bin edges.")
+
+
 def _validate_spectrum(spectrum: Spectrum1D) -> None:
     if spectrum.source not in (
         RadiationSource.SEP,
@@ -288,8 +323,16 @@ def shield_proton_spectrum_primary_through_al(
     table: ProtonAlRangeEnergyTable,
     thickness_g_cm2: float,
     model: str | None = None,
+    output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> Spectrum1D:
-    """Return primary proton spectrum behind spherical aluminium shielding."""
+    """Return primary proton spectrum behind spherical aluminium shielding.
+
+    At positive thickness an explicit output grid changes the bin locations,
+    never the point-source grid used for the mapped integrals. Zero thickness
+    keeps the exact source representation even if a valid output grid is given.
+    """
+
+    validate_proton_output_energy_centers(output_energy_centers_mev)
 
     if not isfinite(thickness_g_cm2):
         msg = "Al shielding thickness must be finite."
@@ -305,6 +348,14 @@ def shield_proton_spectrum_primary_through_al(
     if output_model is None:
         output_model = f"{spectrum.model}+{PROTON_AL_PRIMARY_CSDA_MODEL}"
 
+    output_grid_parameters: tuple[tuple[str, str], ...] = ()
+    if output_energy_centers_mev is not None and thickness_g_cm2 > 0.0:
+        output_grid_parameters = (
+            ("output_grid_policy", "explicit_centers_full_source_unchanged"),
+            ("input_source_node_count", str(len(spectrum.x))),
+            ("output_node_count", str(len(output_energy_centers_mev))),
+            ("source_grid_remapped", "false"),
+        )
     transformation = TransformationStep(
         name=PROTON_AL_PRIMARY_CSDA_MODEL,
         version="2",
@@ -312,6 +363,7 @@ def shield_proton_spectrum_primary_through_al(
             ("geometry", "centered_spherical_shell"),
             ("thickness_g_cm2", f"{thickness_g_cm2:.17g}"),
             ("domain_policy", "explicit_incomplete_no_extrapolation"),
+            *output_grid_parameters,
         ),
     )
 
@@ -338,7 +390,8 @@ def shield_proton_spectrum_primary_through_al(
         )
         raise ValueError(msg)
 
-    edges = log_bin_edges_from_centers(spectrum.x)
+    output_centers = spectrum.x if output_energy_centers_mev is None else output_energy_centers_mev
+    edges = log_bin_edges_from_centers(output_centers)
     shielded_values: list[float] = []
     table_energy_domain_bins = 0
     table_range_domain_bins = 0
@@ -404,6 +457,7 @@ def shield_proton_spectrum_primary_through_al(
 
     output = derive_spectrum(
         spectrum,
+        x=output_centers,
         y=tuple(shielded_values),
         model=output_model,
         location=SpectrumLocation.BEHIND_SHIELD,

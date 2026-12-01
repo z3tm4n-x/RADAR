@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from math import isfinite
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 from radar.core.products import SpectrumProduct
 from radar.core.spectra import ShieldingDescriptor, TransformationStep
@@ -29,6 +29,7 @@ from radar.gcr.shielding import (
 from radar.shielding.resources import ShieldingNormativeTables
 from radar.shielding.hze_al import HZE_AL_TRANSPORT_DOMAIN_REASON_PREFIX
 from radar.shielding.let_combined import combine_hze_let_spectra
+from radar.shielding.proton_al import validate_proton_output_energy_centers
 
 if TYPE_CHECKING:
     from radar.pipelines.srim_hze import SrimHzePipelineResult
@@ -56,6 +57,10 @@ _GCR_LET_KIND_BY_ENERGY_PRODUCT_KIND: dict[
     RadiationProductKind.MAXIMUM_FLUX: RadiationProductKind.MAXIMUM_LET_FLUX,
     RadiationProductKind.MISSION_FLUENCE: RadiationProductKind.MISSION_LET_FLUENCE,
 }
+
+
+class _GcrProtonGridKwargs(TypedDict, total=False):
+    proton_output_energy_centers_mev: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -195,9 +200,14 @@ def calculate_gcr_shielding_let_products_for_thickness(
     include_mixed_let_diagnostic: bool = True,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> GcrShieldingLetPipelineProducts:
     """Calculate GCR shielding and combined LET products for one thickness."""
 
+    validate_proton_output_energy_centers(proton_output_energy_centers_mev)
+    output_grid_kwargs: _GcrProtonGridKwargs = {}
+    if proton_output_energy_centers_mev is not None:
+        output_grid_kwargs["proton_output_energy_centers_mev"] = proton_output_energy_centers_mev
     if not products:
         msg = "GCR pipeline shielding requires at least one input product."
         raise ValueError(msg)
@@ -261,6 +271,7 @@ def calculate_gcr_shielding_let_products_for_thickness(
                 include_secondary_protons=include_secondary_protons,
                 survival_integration_steps=survival_integration_steps,
                 secondary_depth_steps=secondary_depth_steps,
+                **output_grid_kwargs,
             )
             proton_by_kind[product.kind] = proton_result
             incomplete_reasons.extend(proton_result.total.incomplete_reasons)
@@ -406,9 +417,14 @@ def calculate_gcr_shielding_let_products(
     include_mixed_let_diagnostic: bool = True,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> tuple[GcrShieldingLetPipelineProducts, ...]:
     """Calculate GCR shielding and LET products for all configured thicknesses."""
 
+    validate_proton_output_energy_centers(proton_output_energy_centers_mev)
+    output_grid_kwargs: _GcrProtonGridKwargs = {}
+    if proton_output_energy_centers_mev is not None:
+        output_grid_kwargs["proton_output_energy_centers_mev"] = proton_output_energy_centers_mev
     if not thicknesses_g_cm2:
         msg = "GCR pipeline shielding requires at least one thickness."
         raise ValueError(msg)
@@ -425,6 +441,7 @@ def calculate_gcr_shielding_let_products(
             include_mixed_let_diagnostic=include_mixed_let_diagnostic,
             srim_hze=srim_hze,
             hze_transport=hze_transport,
+            **output_grid_kwargs,
         )
         for thickness_g_cm2 in thicknesses_g_cm2
     )

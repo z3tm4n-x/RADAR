@@ -169,6 +169,7 @@ def _case(
         secondary._prepare_incident_output_partition(
             output_indices=indices,
             source_nodes=_SOURCE_X,
+            output_centers=source.x,
             output_edges=source_edges,
             incident_energy_knots=incident_knots,
             stopping_table=stopping,

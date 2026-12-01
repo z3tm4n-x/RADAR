@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import exp, isfinite, log
-from typing import Mapping
+from typing import Mapping, TypedDict
 
 from radar.core.products import SpectrumProduct
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
@@ -23,7 +23,9 @@ from radar.shielding.let_combined import (
     combine_proton_and_hze_let_spectra,
     rebin_let_spectrum_to_grid,
 )
-from radar.shielding.proton_al import shield_proton_spectrum_primary_through_al
+from radar.shielding.proton_al import (
+    shield_proton_spectrum_primary_through_al, validate_proton_output_energy_centers,
+)
 from radar.shielding.proton_al_secondary import (
     calculate_secondary_proton_spectrum_through_al,
     combine_primary_and_secondary_proton_spectra,
@@ -54,6 +56,14 @@ GCR_PROTON_NONELASTIC_SURVIVAL_OMITTED_REASON = (
     "proton nonelastic survival was not included"
 )
 GCR_PROTON_SECONDARY_OMITTED_REASON = "secondary proton production was not included"
+
+
+class _LowLevelProtonGridKwargs(TypedDict, total=False):
+    output_energy_centers_mev: tuple[float, ...]
+
+
+class _GcrProtonGridKwargs(TypedDict, total=False):
+    proton_output_energy_centers_mev: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -326,9 +336,14 @@ def calculate_gcr_proton_shielding_spectrum(
     include_secondary_protons: bool = True,
     survival_integration_steps: int = 64,
     secondary_depth_steps: int = 24,
+    proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> GcrProtonShieldingResult:
-    """Calculate GCR proton primary, survived primary, secondary and total spectra."""
+    """Calculate proton components; a separate output grid applies only above zero shield."""
 
+    validate_proton_output_energy_centers(proton_output_energy_centers_mev)
+    output_grid_kwargs: _LowLevelProtonGridKwargs = {}
+    if proton_output_energy_centers_mev is not None:
+        output_grid_kwargs["output_energy_centers_mev"] = proton_output_energy_centers_mev
     _validate_thickness(thickness_g_cm2, "GCR proton shielding thickness")
     _validate_gcr_proton_energy_spectrum(spectrum)
 
@@ -336,6 +351,7 @@ def calculate_gcr_proton_shielding_spectrum(
         spectrum=spectrum,
         table=tables.proton_al_range,
         thickness_g_cm2=thickness_g_cm2,
+        **output_grid_kwargs,
     )
 
     if include_nonelastic_survival:
@@ -345,6 +361,7 @@ def calculate_gcr_proton_shielding_spectrum(
             cross_section_table=tables.al27_nonelastic_xs,
             thickness_g_cm2=thickness_g_cm2,
             integration_steps=survival_integration_steps,
+            **output_grid_kwargs,
         )
     else:
         primary_survived = primary
@@ -356,6 +373,7 @@ def calculate_gcr_proton_shielding_spectrum(
             kernel=tables.secondary_proton_kernel,
             thickness_g_cm2=thickness_g_cm2,
             depth_steps=secondary_depth_steps,
+            **output_grid_kwargs,
         )
     else:
         secondary = _zero_spectrum_like(
@@ -402,9 +420,14 @@ def calculate_gcr_proton_shielding_product(
     include_secondary_protons: bool = True,
     survival_integration_steps: int = 64,
     secondary_depth_steps: int = 24,
+    proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> SpectrumProduct:
     """Calculate one GCR proton behind-shielding product."""
 
+    validate_proton_output_energy_centers(proton_output_energy_centers_mev)
+    output_grid_kwargs: _GcrProtonGridKwargs = {}
+    if proton_output_energy_centers_mev is not None:
+        output_grid_kwargs["proton_output_energy_centers_mev"] = proton_output_energy_centers_mev
     result = calculate_gcr_proton_shielding_spectrum(
         spectrum=product.spectrum,
         tables=tables,
@@ -413,6 +436,7 @@ def calculate_gcr_proton_shielding_product(
         include_secondary_protons=include_secondary_protons,
         survival_integration_steps=survival_integration_steps,
         secondary_depth_steps=secondary_depth_steps,
+        **output_grid_kwargs,
     )
 
     source_label = product.label or product.kind.value
@@ -567,9 +591,14 @@ def calculate_gcr_shielding_products(
     include_secondary_protons: bool = True,
     survival_integration_steps: int = 64,
     secondary_depth_steps: int = 24,
+    proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> tuple[SpectrumProduct, ...]:
     """Calculate GCR behind-shielding products for protons and HZE ions."""
 
+    validate_proton_output_energy_centers(proton_output_energy_centers_mev)
+    output_grid_kwargs: _GcrProtonGridKwargs = {}
+    if proton_output_energy_centers_mev is not None:
+        output_grid_kwargs["proton_output_energy_centers_mev"] = proton_output_energy_centers_mev
     if not products:
         msg = "GCR shielding requires at least one product."
         raise ValueError(msg)
@@ -587,6 +616,7 @@ def calculate_gcr_shielding_products(
                     include_secondary_protons=include_secondary_protons,
                     survival_integration_steps=survival_integration_steps,
                     secondary_depth_steps=secondary_depth_steps,
+                    **output_grid_kwargs,
                 )
             )
             continue

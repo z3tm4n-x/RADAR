@@ -30,6 +30,7 @@ from radar.shielding.proton_al import (
     ProtonAlRangeEnergyTable,
     _interpolate_zero_outside,
     log_bin_edges_from_centers,
+    validate_proton_output_energy_centers,
 )
 from radar.shielding.proton_al_survival import (
     AL27_MOLAR_MASS_G_MOL,
@@ -2520,6 +2521,7 @@ def _prepare_incident_output_partition(
     *,
     output_indices: tuple[int, ...],
     source_nodes: tuple[float, ...],
+    output_centers: tuple[float, ...],
     output_edges: tuple[float, ...],
     incident_energy_knots: tuple[float, ...],
     stopping_table: ProtonAlRangeEnergyTable,
@@ -2533,7 +2535,7 @@ def _prepare_incident_output_partition(
     # Keep the ORIGINAL full-grid bin boundaries, not edges reconstructed from
     # a singleton centre. Only the vector reference or one bin is supported.
     first, last = output_indices[0], output_indices[-1]
-    centers = source_nodes[first : last + 1]
+    centers = output_centers[first : last + 1]
     edges = output_edges[first : last + 2]
     screening = None
     if screening_source is not None:
@@ -2590,6 +2592,19 @@ def _prepare_incident_output_partition(
     )
 
 
+def _secondary_output_grid_parameters(
+    incident_spectrum: Spectrum1D, output_energy_centers_mev: tuple[float, ...] | None,
+) -> tuple[tuple[str, str], ...]:
+    if output_energy_centers_mev is None:
+        return ()
+    return (
+        ("output_grid_policy", "explicit_centers_full_source_unchanged"),
+        ("input_source_node_count", str(len(incident_spectrum.x))),
+        ("output_node_count", str(len(output_energy_centers_mev))),
+        ("source_grid_remapped", "false"),
+    )
+
+
 def _calculate_secondary_with_incident_quadrature(
     *,
     incident_spectrum: Spectrum1D,
@@ -2601,11 +2616,13 @@ def _calculate_secondary_with_incident_quadrature(
     options: IncidentEnergyQuadrature,
     depth_options: DepthCrossingQuadrature,
     model: str | None,
+    output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> Spectrum1D:
     """Integrate a point source with a shared global response-work budget."""
 
-    output_edges = log_bin_edges_from_centers(incident_spectrum.x)
-    zero = tuple(0.0 for _ in incident_spectrum.x)
+    output_centers = incident_spectrum.x if output_energy_centers_mev is None else output_energy_centers_mev
+    output_edges = log_bin_edges_from_centers(output_centers)
+    zero = tuple(0.0 for _ in output_centers)
     support = kernel.incident_energy_support
     assert support is not None
     cross_section = kernel.nonelastic_cross_section
@@ -2645,6 +2662,7 @@ def _calculate_secondary_with_incident_quadrature(
         _prepare_incident_output_partition(
             output_indices=indices,
             source_nodes=incident_spectrum.x,
+            output_centers=output_centers,
             output_edges=output_edges,
             incident_energy_knots=knots,
             stopping_table=stopping_table,
@@ -2675,7 +2693,7 @@ def _calculate_secondary_with_incident_quadrature(
     response_cache: dict[tuple[int, float], _SingleIncidentResponse] = {}
 
     def source_value(energy: float) -> float:
-        index = min(bisect_right(incident_spectrum.x, energy) - 1, len(zero) - 2)
+        index = min(bisect_right(incident_spectrum.x, energy) - 1, len(incident_spectrum.x) - 2)
         lower, upper = incident_spectrum.x[index : index + 2]
         fraction = (energy - lower) / (upper - lower)
         return (1 - fraction) * incident_spectrum.y[index] + fraction * incident_spectrum.y[
@@ -3007,9 +3025,11 @@ def _calculate_secondary_with_incident_quadrature(
         ("secondary_path_length", "radial_residual_thickness_diagnostic"),
         ("secondary_generation", "single_collision_generation"),
         ("higher_generation_cascade", "not_included"),
+        *_secondary_output_grid_parameters(incident_spectrum, output_energy_centers_mev),
     )
     output = derive_spectrum(
         incident_spectrum,
+        x=output_centers,
         y=tuple(value / (hi - lo) for value, lo, hi in zip(total, output_edges, output_edges[1:])),
         particle=Particle.PROTON,
         model=model or f"{incident_spectrum.model}+{PROTON_AL_SECONDARY_MODEL}",
@@ -3117,6 +3137,7 @@ def calculate_secondary_proton_spectrum_through_al(
     incident_quadrature: IncidentEnergyQuadrature | None = None,
     depth_quadrature: DepthCrossingQuadrature = DepthCrossingQuadrature(),
     model: str | None = None,
+    output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> Spectrum1D:
     """Return diagnostic single-generation secondary-proton transport in Al.
 
@@ -3135,6 +3156,11 @@ def calculate_secondary_proton_spectrum_through_al(
     diagnostic partition with a separate INCOMPLETE reason, never a silent
     prefix of the required events. Complete partitions do not by themselves
     establish general numerical convergence or the absent transport physics.
+
+    ``output_energy_centers_mev`` selects a separate output-bin grid only for
+    positive thickness. All source samples, source integration and quadrature
+    choices are retained. None preserves the existing output grid; zero
+    thickness returns zeros on the exact original source grid and metadata.
     """
 
     if not isfinite(thickness_g_cm2) or thickness_g_cm2 < 0.0:
@@ -3160,6 +3186,8 @@ def calculate_secondary_proton_spectrum_through_al(
     ):
         msg = "Secondary-proton Al kernel supports SEP, GCR and ERB spectra only."
         raise ValueError(msg)
+
+    validate_proton_output_energy_centers(output_energy_centers_mev)
 
     if thickness_g_cm2 == 0.0:
         return derive_spectrum(
@@ -3203,6 +3231,7 @@ def calculate_secondary_proton_spectrum_through_al(
             options=incident_quadrature,
             depth_options=depth_quadrature,
             model=model,
+            output_energy_centers_mev=output_energy_centers_mev,
         )
 
     if incident_spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE:
@@ -3212,7 +3241,9 @@ def calculate_secondary_proton_spectrum_through_al(
     else:
         input_edges = log_bin_edges_from_centers(incident_spectrum.x)
         incident_bin_operator = "point_sample_center_times_derived_log_bin_width"
-    output_edges = input_edges
+    output_centers = incident_spectrum.x if output_energy_centers_mev is None else output_energy_centers_mev
+    output_edges = (input_edges if output_energy_centers_mev is None
+                    else log_bin_edges_from_centers(output_centers))
     depth_partition = _prepare_exit_depth_partition(
         output_edges_mev=output_edges,
         thickness_g_cm2=thickness_g_cm2,
@@ -3220,7 +3251,7 @@ def calculate_secondary_proton_spectrum_through_al(
         kernel=kernel,
         options=depth_quadrature,
     )
-    secondary_values = [0.0 for _ in incident_spectrum.x]
+    secondary_values = [0.0 for _ in output_centers]
     support = kernel.incident_energy_support
     assert support is not None
     nonelastic_cross_section = kernel.nonelastic_cross_section
@@ -3253,7 +3284,7 @@ def calculate_secondary_proton_spectrum_through_al(
         attenuation_relevant_energies.extend(complete_input_bin_energies)
     output_table_energy_domain_bins = sum(
         1
-        for output_index in range(len(incident_spectrum.x))
+        for output_index in range(len(output_centers))
         if output_edges[output_index] < stopping_table.energy_mev[0]
         or output_edges[output_index + 1] > stopping_table.energy_mev[-1]
     )
@@ -3322,7 +3353,7 @@ def calculate_secondary_proton_spectrum_through_al(
                 production_capable_depth_samples += 1
 
                 exit_mapping_result = _secondary_exit_mappings(
-                    output_centers_mev=incident_spectrum.x,
+                    output_centers_mev=output_centers,
                     output_edges_mev=output_edges,
                     residual_thickness_g_cm2=thickness_g_cm2 - depth,
                     stopping_table=stopping_table,
@@ -3374,6 +3405,7 @@ def calculate_secondary_proton_spectrum_through_al(
 
     output = derive_spectrum(
         incident_spectrum,
+        x=output_centers,
         y=tuple(secondary_values),
         particle=Particle.PROTON,
         model=model or f"{incident_spectrum.model}+{PROTON_AL_SECONDARY_MODEL}",
@@ -3411,6 +3443,7 @@ def calculate_secondary_proton_spectrum_through_al(
                     "tendl_incident_energy_support_mev",
                     f"{support.minimum_mev:g}..{support.maximum_mev:g}",
                 ),
+                *_secondary_output_grid_parameters(incident_spectrum, output_energy_centers_mev),
             ),
         ),
         additional_dataset_refs=(

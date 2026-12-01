@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+from typing import Any, NoReturn
 
 import pytest
 
@@ -11,6 +12,11 @@ from radar.core.units import Unit
 import radar.shielding.proton_al_secondary as secondary
 from test_proton_secondary_bin_zero_proof import _stopping
 from test_proton_secondary_active_cell_boundaries import _source
+from test_proton_secondary_depth_crossings import (
+    _kernel as _analytic_kernel,
+    _source as _analytic_source,
+    _stopping as _analytic_stopping,
+)
 
 
 def _runner():
@@ -32,6 +38,41 @@ def test_work_forecast_does_not_count_source_intervals_outside_range_support() -
     runner = _runner()
     source = _source((0.01, 0.1, 1.0, 20.0, 30.0), (1.0,) * 5)
     assert runner._work_counts(source, source.x, _stopping()) == (2, 8, 24)
+
+
+@pytest.mark.parametrize("screened", [False, True])
+def test_actual_preflight_case_preserves_original_output_grid_without_responses(
+    monkeypatch: pytest.MonkeyPatch, screened: bool,
+) -> None:
+    runner = _runner()
+    source = _analytic_source()
+    monkeypatch.setattr(runner, "load_normative_proton_al_range_table", _analytic_stopping)
+    monkeypatch.setattr(runner, "load_normative_secondary_proton_kernel", _analytic_kernel)
+    original_partition = secondary._prepare_incident_output_partition
+    partition_screening: list[bool] = []
+
+    def checked_partition(**kwargs: Any) -> secondary._IncidentOutputPartition:
+        assert kwargs["source_nodes"] is source.x
+        assert kwargs["output_centers"] is source.x
+        partition_screening.append(kwargs.get("screening_source") is not None)
+        return original_partition(**kwargs)
+
+    def forbidden_response(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail("A work forecast must not evaluate a secondary response")
+
+    monkeypatch.setattr(secondary, "_prepare_incident_output_partition", checked_partition)
+    monkeypatch.setattr(secondary, "_single_incident_secondary_response", forbidden_response)
+    case = runner._case(
+        source=source, thickness=3.0, depth_options=secondary.DepthCrossingQuadrature(),
+        response_budget=4096, prequadrature_screening=screened,
+    )
+    assert partition_screening == ([False, True] if screened else [False]) * len(source.x)
+    assert case["grid_nodes"] == len(source.x)
+    assert case["prequadrature_screening"] is screened
+    assert case["all_crossing_partitions_included"] is True
+    assert case["unfiltered_all_crossing_partitions_included"] is True
+    assert case["secondary_response_evaluations_performed"] == 0
+    assert case["numerical_closure_claim"] is False
 
 
 def _mixed_screening_plan():

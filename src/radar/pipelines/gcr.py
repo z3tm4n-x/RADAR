@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import cast
+from typing import TypedDict, cast
 
 from radar.core.log import LogLevel
 from radar.core.products import (
@@ -38,6 +38,7 @@ from radar.gcr.model import (
     GcrModelInput,
     GcrModelProtocol,
     GcrModelResult,
+    OstGcrModel,
     gcr_source_energy_domain_reasons,
     validate_gcr_energy_spectrum,
 )
@@ -55,6 +56,7 @@ from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
 )
 from radar.shielding.resources import load_normative_shielding_tables
+from radar.shielding.proton_al import validate_proton_output_energy_centers
 from radar.solar_activity.model import build_calculation_solar_activity
 
 GCR_PIPELINE_COMPONENT = "gcr_pipeline"
@@ -72,6 +74,10 @@ GCR_LET_MODEL = "gcr_si_let"
 GCR_LET_MODEL_VERSION = "si_let_histogram_v1"
 GCR_LET_DOCUMENT = "RADAR silicon LET normative tables"
 GCR_SOURCE_DOMAIN_REASON_PREFIX = _GCR_SOURCE_DOMAIN_REASON_PREFIX
+
+
+class _GcrProtonGridKwargs(TypedDict, total=False):
+    proton_output_energy_centers_mev: tuple[float, ...]
 
 
 def _incomplete_reasons_from_products(
@@ -513,8 +519,22 @@ def calculate_gcr_pipeline(
     *,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> GcrPipelineResult:
-    """Calculate GCR spectra and register calculation metadata."""
+    """Calculate GCR spectra; event-aware OST uses its declared base grid for proton output bins.
+
+    Explicit caller centres take precedence. This changes only positive-shield
+    proton output representation, never source samples or zero-shield identity.
+    Other models and the default OST path retain their historical output route.
+    """
+
+    proton_output_grid = proton_output_energy_centers_mev
+    if proton_output_grid is None and isinstance(gcr_model, OstGcrModel) and gcr_model.lag_boundary_grid:
+        proton_output_grid = gcr_model.energy_grid_mev_per_nucleon
+    validate_proton_output_energy_centers(proton_output_grid)
+    output_grid_kwargs: _GcrProtonGridKwargs = {}
+    if proton_output_grid is not None:
+        output_grid_kwargs["proton_output_energy_centers_mev"] = proton_output_grid
 
     if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
         raise ValueError("Explicit SrimHzeTransportOptions are required.")
@@ -718,6 +738,7 @@ def calculate_gcr_pipeline(
                 tables=tables,
                 thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
                 include_mixed_let_diagnostic=config.methodology.include_mixed_let_diagnostic,
+                **output_grid_kwargs,
             )
         else:
             shielding_let_by_thickness = calculate_gcr_shielding_let_products(
@@ -726,6 +747,7 @@ def calculate_gcr_pipeline(
                 thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
                 include_mixed_let_diagnostic=config.methodology.include_mixed_let_diagnostic,
                 hze_transport=selected_hze,
+                **output_grid_kwargs,
             )
         shielded_products = tuple(
             product for result in shielding_let_by_thickness for product in result.shielded_products

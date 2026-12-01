@@ -110,9 +110,11 @@ def test_case_passes_screening_to_preflight_and_real_synthetic_calculation(
     monkeypatch.setattr(benchmark, "load_normative_secondary_proton_kernel", _kernel)
     original_partition = benchmark.secondary._prepare_incident_output_partition
     forwarded_sources = []
+    forwarded_grids = []
 
     def counted_partition(**kwargs: Any) -> Any:
         forwarded_sources.append(kwargs["screening_source"])
+        forwarded_grids.append((kwargs["source_nodes"], kwargs["output_centers"]))
         return original_partition(**kwargs)
 
     monkeypatch.setattr(benchmark.secondary, "_prepare_incident_output_partition", counted_partition)
@@ -124,6 +126,7 @@ def test_case_passes_screening_to_preflight_and_real_synthetic_calculation(
     case = benchmark._case(thickness=3.0, strategy=args.strategy, args=args)
     assert len(forwarded_sources) == 2 * len(source.x)  # preflight and internal preparation
     assert all((item is not None) == screened for item in forwarded_sources)
+    assert forwarded_grids == [(source.x, source.x)] * len(forwarded_sources)
     assert case["incident_options"]["prequadrature_screening"] is screened
     assert case["incident_options"]["reuse_birth_survival_partition"] is reuse
     assert case["prequadrature_screening"] is screened

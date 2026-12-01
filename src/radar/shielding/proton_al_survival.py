@@ -19,6 +19,7 @@ from radar.nuclear.tendl import (
 from radar.shielding.proton_al import (
     PROTON_AL_PRIMARY_CSDA_MODEL,
     ProtonAlRangeEnergyTable,
+    log_bin_edges_from_centers,
     shield_proton_spectrum_primary_through_al,
 )
 
@@ -454,14 +455,20 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
     thickness_g_cm2: float,
     integration_steps: int = 64,
     model: str | None = None,
+    output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> Spectrum1D:
-    """Return primary proton CSDA spectrum with nonelastic survival applied."""
+    """Return primary proton CSDA spectrum with nonelastic survival applied.
+
+    An explicit positive-thickness output grid is shared with the primary
+    operator; source support and coverage still use the full original source.
+    """
 
     primary = shield_proton_spectrum_primary_through_al(
         spectrum=spectrum,
         table=stopping_table,
         thickness_g_cm2=thickness_g_cm2,
         model=f"{spectrum.model}+{PROTON_AL_PRIMARY_CSDA_MODEL}",
+        output_energy_centers_mev=output_energy_centers_mev,
     )
 
     if thickness_g_cm2 == 0.0:
@@ -478,7 +485,7 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
     source_edges = (
         spectrum.bin_edges
         if spectrum.bin_edges is not None
-        else primary.bin_edges
+        else log_bin_edges_from_centers(spectrum.x)
     )
     for index, (energy, value) in enumerate(
         zip(spectrum.x, spectrum.y, strict=True),
@@ -489,7 +496,7 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
             (source_edges[index], energy, source_edges[index + 1])
         )
 
-    for index, output_energy in enumerate(spectrum.x):
+    for index, output_energy in enumerate(primary.x):
         if primary.y[index] == 0.0:
             survived_values.append(0.0)
             continue

@@ -1,6 +1,11 @@
 # Stage 4 spectrum acceptance harness
 
 Latest implementation/validation follow-up (2026-12-01):
+[separate proton output grids](stage4_proton_output_grids.md) preserve guarded
+source samples while allowing ordinary positive-shield GCR pipeline runs.
+Default settings and physical/release qualification gates are unchanged.
+
+Previous implementation/validation follow-up (2026-12-01):
 [event-aware GCR source grids](stage4_event_grid_integration.md) retain the
 declared annual-lag source discontinuities in the real orbit calculation.
 Default settings and physical/release qualification gates remain distinct.
