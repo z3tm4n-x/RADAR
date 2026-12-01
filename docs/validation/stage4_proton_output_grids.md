@@ -1,5 +1,9 @@
 # Separate proton output grids for guarded GCR sources
 
+Follow-up: [independent proton source/output grid probe](stage4_proton_grid_probe.md)
+checks the numerical grid sensitivity at fixed GEO/0.1 g/cm² without changing
+the operators or promoting their qualification status.
+
 ## Scope
 
 This continues the [event-aware source/orbit checkpoint](stage4_event_grid_integration.md).

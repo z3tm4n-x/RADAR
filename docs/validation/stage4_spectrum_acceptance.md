@@ -1,6 +1,11 @@
 # Stage 4 spectrum acceptance harness
 
 Latest implementation/validation follow-up (2026-12-01):
+[independent proton grid probe](stage4_proton_grid_probe.md) separates true
+source refinement from output-bin refinement in a fixed GEO case. Numerical
+pairwise agreement does not close secondary quadrature or physical qualification.
+
+Previous implementation/validation follow-up (2026-12-01):
 [separate proton output grids](stage4_proton_output_grids.md) preserve guarded
 source samples while allowing ordinary positive-shield GCR pipeline runs.
 Default settings and physical/release qualification gates are unchanged.
