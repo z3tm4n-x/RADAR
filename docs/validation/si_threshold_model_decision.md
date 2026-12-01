@@ -1,5 +1,8 @@
 # U/Si threshold discrepancy: bounded model decision (2026-12-01)
 
+Follow-up: the [bounded charge and original-ATIMA comparison](si_charge_atima_comparison.md)
+is now recorded separately. It does not change this retained calculation.
+
 ## Decision
 
 The large U/Si threshold contrast is **not explained by CATIMA table

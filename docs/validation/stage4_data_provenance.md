@@ -6,8 +6,10 @@ by itself evidence that an input table is release eligible.
 
 Latest bounded checkpoint (2026-12-01): the [U/Si threshold model
 decision](si_threshold_model_decision.md) separates native CATIMA interpolation
-from the LS model contribution at 400--1000 MeV/A. It does not replace any
-production table or close the five remaining OST data findings.
+from the LS model contribution at 400--1000 MeV/A. The subsequent
+[charge/original-ATIMA check](si_charge_atima_comparison.md) tests charge
+sensitivity and seven original-GSI points. Neither replaces a production
+table or closes the five remaining OST data findings.
 
 Absolute user-profile and attachment-directory identifiers are intentionally
 replaced by local placeholders in this public note; source filenames and
