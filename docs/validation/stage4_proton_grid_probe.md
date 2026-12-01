@@ -1,5 +1,10 @@
 # Independent proton source/output grid probe
 
+Follow-up: [original-source secondary panels](secondary_original_source_panels.md)
+investigate the boundary weighting identified below and introduce a separate
+opt-in integral. The historical default-operator measurements on this page
+remain unchanged; they are not results of that new operator.
+
 ## Scope and fixed inputs
 
 This follows the [separate proton output-grid integration](stage4_proton_output_grids.md).

@@ -1,6 +1,12 @@
 # Stage 4 spectrum acceptance harness
 
 Latest implementation/validation follow-up (2026-12-01):
+[original-source secondary panels](secondary_original_source_panels.md) address
+the incident-cell boundary weighting with an explicit piecewise-linear-source
+integral. This is an opt-in numerical operator, not a production/default switch
+or closure of depth, physical-model or normative-release restrictions.
+
+Previous implementation/validation follow-up (2026-12-01):
 [independent proton grid probe](stage4_proton_grid_probe.md) separates true
 source refinement from output-bin refinement in a fixed GEO case. Numerical
 pairwise agreement does not close secondary quadrature or physical qualification.
