@@ -13,11 +13,13 @@ import pytest
 
 from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig
-from radar.core.spectra import ParticleSpecies
+from radar.core.spectra import ParticleSpecies, TransformationStep
 from radar.core.types import Particle, RadiationProductKind, RadiationSource, SpectrumAxisKind, SpectrumLocation
 from radar.core.units import Unit
+from radar.pipelines.srim_hze import _mass
 from radar.shielding.catima_dataset import CatimaHzeDataset
 from radar.sep.model import ost_sep_required_hze_ions
+from radar.solar_activity.model import OST_G1_ANNUAL_STEP_MONTHLY_POLICY
 from radar.validation import source_grid_matrix as runner
 from radar.validation.stage4_spectra import STAGE4_REFERENCE_SCENARIOS
 from test_catima_hze_pipeline import options
@@ -188,6 +190,7 @@ def test_complete_injected_matrix_reuses_actual_source_results_and_preserves_eve
     assert calls == [1, 2]
     assert len(report["external_source_states"]) == 2 and len(report["scenarios"]) == 3
     assert not report["normative_export_allowed"] and not report["stage4_complete"]
+    assert "gcr_lag_boundary_grid" not in report
     assert report["hze_comparison_summary"]["missing_case_count"] == 4140
     for scenario in report["scenarios"]:
         for level in scenario["levels"]:
@@ -198,7 +201,8 @@ def test_complete_injected_matrix_reuses_actual_source_results_and_preserves_eve
         assert scenario["comparisons"][0]["source_summary"]["at_or_above_one_percent"] > 0
         assert scenario["levels"][1]["nesting"]["exact_ordinate_identity"]
     assert json.dumps(report, sort_keys=True, allow_nan=False) == json.dumps(
-        runner.run_source_grid_matrix(path, digest), sort_keys=True, allow_nan=False)
+        runner.run_source_grid_matrix(path, digest, gcr_lag_boundary_grid=False),
+        sort_keys=True, allow_nan=False)
 
 
 def test_missing_or_duplicate_source_roster_rejected() -> None:
@@ -321,3 +325,213 @@ def test_actual_models_re_evaluate_midpoints_not_linear_interpolation(monkeypatc
         a, b = [items[key].spectrum for items in indexed]
         interpolated = a.y[0]+(a.y[1]-a.y[0])*(b.x[1]-a.x[0])/(a.x[1]-a.x[0])
         assert b.y[1] != pytest.approx(interpolated, rel=1e-5)
+
+
+def _event_product(product: SpectrumProduct, level: int, guards: tuple[float, ...]) -> SpectrumProduct:
+    base = runner.refine_grid(getattr(runner, "DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON"), level)
+    nodes = tuple(sorted(set(base) | set(guards)))
+    species = product.spectrum.species
+    assert species is not None and species.atomic_number is not None
+    parameters = {
+        "policy": runner.GCR_LAG_GRID_POLICY, "source_timeline_policy": OST_G1_ANNUAL_STEP_MONTHLY_POLICY,
+        "source_month_count": "60", "base_node_count": str(len(base)),
+        "final_node_count": str(len(nodes)), "annual_crossing_event_count": str(len(guards)//2),
+        "annual_crossing_candidate_count": str(len(guards)//2),
+        "inserted_guard_node_count": str(len(nodes)-len(base)),
+        "guard_node_count": str(len(guards)), "solar_timeline_changed": "false",
+        "source_formula_re_evaluation": "every_month_at_every_union_node",
+        "non_adjacent_bracket_count": "0",
+        "max_bracket_relative_width": repr((guards[-1]-guards[0])/guards[0] if guards else 0.),
+        "floating_guard_policy": "verified_production_predicate_sides_local_neighbour_audit",
+        "literal_source_mass_to_charge": str(_mass(product.spectrum)/species.atomic_number),
+        "base_grid_sha256": runner._node_hash(base), "guard_grid_sha256": runner._node_hash(guards),
+        "guard_energies_mev_per_nucleon": json.dumps(list(guards), separators=(",", ":")),
+    }
+    original = tuple(t for t in product.spectrum.transformation_chain if t.name != runner.GCR_LAG_GRID_STEP)
+    step = TransformationStep(runner.GCR_LAG_GRID_STEP, "1", tuple(parameters.items()))
+    return replace(product, spectrum=replace(product.spectrum, x=nodes,
+        y=tuple(1/e**2 if any(product.spectrum.y) else 0. for e in nodes),
+        transformation_chain=(*original, step)))
+
+
+def test_event_preflight_is_opt_in_and_counts_conservative_work_without_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runner, "_source_products", lambda *a, **k: pytest.fail("source evaluation"))
+    original = runner.preflight()
+    assert original == runner.preflight(gcr_lag_boundary_grid=False)
+    assert "gcr_lag_boundary_grid" not in original
+    plan = runner.preflight(gcr_lag_boundary_grid=True, max_level=4, max_transport_cases=13000)
+    assert plan["requested_hze_case_count"] == 12420
+    assert plan["gcr_lag_grid_policy"] == "annual_wlag_crossing_bracket_union"
+    assert plan["gcr_lag_grid_node_bounds"]["max_node_month_evaluations_all_levels"] == 3*10000000
+    with pytest.raises(ValueError, match="explicit bool"):
+        runner.preflight(gcr_lag_boundary_grid=1)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("guards", [(3., nextafter(3., float("inf"))),
+                                   (2., nextafter(2., float("inf"))),
+                                   (4., nextafter(4., float("inf"))), ()])
+def test_event_nesting_uses_exact_node_membership_and_fixed_guards(
+    monkeypatch: pytest.MonkeyPatch, guards: tuple[float, ...],
+) -> None:
+    monkeypatch.setattr(runner, "DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON", (1., 4., 16.))
+    product = _synthetic_sources(1)[0]
+    old, new = [_event_product(product, n, guards) for n in (1, 2)]
+    check = runner.nesting_check((old,), (new,), orbital=False, gcr_lag_boundary_grid=True,
+                                previous_level=1, refined_level=2)
+    assert check["exact_ordinate_identity"] and check["old_nodes_checked"] == len(old.spectrum.x)
+    if guards:
+        with pytest.raises(ValueError, match="energy nodes"):
+            runner.nesting_check((old,), (new,), orbital=False)
+    at = new.spectrum.x.index(old.spectrum.x[1])
+    changed_y = list(new.spectrum.y)
+    changed_y[at] = nextafter(changed_y[at], float("inf"))
+    changed = replace(new, spectrum=replace(new.spectrum, y=tuple(changed_y)))
+    with pytest.raises(ValueError, match="ordinate changed"):
+        runner.nesting_check((old,), (changed,), orbital=False, gcr_lag_boundary_grid=True,
+                             previous_level=1, refined_level=2)
+    assert runner.nesting_check((old,), (changed,), orbital=True, gcr_lag_boundary_grid=True,
+        previous_level=1, refined_level=2)["max_ulp_difference"] == 1
+    for _ in range(8):
+        changed_y[at] = nextafter(changed_y[at], float("inf"))
+    changed = replace(new, spectrum=replace(new.spectrum, y=tuple(changed_y)))
+    with pytest.raises(ValueError, match="ordinate changed"):
+        runner.nesting_check((old,), (changed,), orbital=True, gcr_lag_boundary_grid=True,
+                             previous_level=1, refined_level=2)
+
+
+def test_changed_guards_and_unexpected_nodes_fail_before_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON", (1., 4., 16.))
+    product = _synthetic_sources(1)[0]
+    old = _event_product(product, 1, (3., nextafter(3., float("inf"))))
+    changed = _event_product(product, 2, (5., nextafter(5., float("inf"))))
+    with pytest.raises(ValueError, match="guards or source policy changed"):
+        runner.nesting_check((old,), (changed,), orbital=False, gcr_lag_boundary_grid=True,
+                             previous_level=1, refined_level=2)
+    proper = _event_product(product, 2, (3., nextafter(3., float("inf"))))
+    extra_nodes = tuple(sorted((*proper.spectrum.x, 6.)))
+    extra = replace(proper, spectrum=replace(proper.spectrum, x=extra_nodes,
+        y=tuple(1/e**2 for e in extra_nodes)))
+    missing = replace(proper, spectrum=replace(proper.spectrum,
+        x=proper.spectrum.x[:2]+proper.spectrum.x[3:], y=proper.spectrum.y[:2]+proper.spectrum.y[3:]))
+    for bad in (extra, missing):
+        with pytest.raises(ValueError, match="Actual GCR event grid"):
+            runner.nesting_check((old,), (bad,), orbital=False, gcr_lag_boundary_grid=True,
+                                 previous_level=1, refined_level=2)
+    with pytest.raises(ValueError, match="consecutive fixed"):
+        runner.nesting_check((old,), (proper,), orbital=False, gcr_lag_boundary_grid=True)
+
+
+@pytest.mark.parametrize("name,value", [("guard_grid_sha256", "0"*64),
+    ("base_node_count", "0"), ("final_node_count", "0"), ("source_month_count", "1"),
+    ("annual_crossing_candidate_count", "4097"), ("literal_source_mass_to_charge", "99"),
+    ("guard_energies_mev_per_nucleon", "[NaN]"), ("guard_energies_mev_per_nucleon", "[true]"),
+    ("guard_energies_mev_per_nucleon", "[3,3]"), ("guard_energies_mev_per_nucleon", "[0]")])
+def test_event_trace_rejects_bad_hash_counts_physics_and_guards(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str,
+) -> None:
+    monkeypatch.setattr(runner, "DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON", (1., 4., 16.))
+    product = _event_product(_synthetic_sources(1)[0], 1, (3., nextafter(3., float("inf"))))
+    steps = product.spectrum.transformation_chain
+    last = replace(steps[-1], parameters=tuple((k, value if k == name else v) for k,v in steps[-1].parameters))
+    bad = replace(product, spectrum=replace(product.spectrum, transformation_chain=(*steps[:-1], last)))
+    with pytest.raises(ValueError):
+        runner._gcr_event_grid_info(bad, 1)
+
+
+def test_opt_in_injected_matrix_keeps_all_modes_missing_pairs_and_sep_unchanged(
+    injected: tuple[Path, str, list[int]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path, digest, calls = injected
+    monkeypatch.setattr(runner, "DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON", (1., 4., 16.))
+
+    def sources(level: int, *, gcr_lag_boundary_grid: bool = False) -> tuple[SpectrumProduct, ...]:
+        assert gcr_lag_boundary_grid
+        calls.append(level)
+        result = []
+        for p in _synthetic_sources(level):
+            if p.spectrum.source is RadiationSource.GCR:
+                assert p.spectrum.species is not None and p.spectrum.species.atomic_number is not None
+                edge = 3.  # Synthetic inputs deliberately all share literal A/Z=2.
+                p = _event_product(p, level, (edge, nextafter(edge, float("inf"))))
+            result.append(p)
+        return tuple(result)
+
+    monkeypatch.setattr(runner, "_source_products", sources)
+    result = runner.run_source_grid_matrix(path, digest, scenario_names=("GEO",), max_level=4,
+                                          gcr_lag_boundary_grid=True)
+    assert calls == [1, 2, 4] and result["gcr_lag_boundary_grid"]
+    assert not result["normative_export_allowed"] and not result["production_defaults_changed"]
+    assert len(result["scenarios"][0]["comparisons"]) == 2
+    for ext, orbit in zip(result["external_source_states"], result["scenarios"][0]["levels"], strict=True):
+        counts = ext["actual_source_nodes"]
+        assert counts == orbit["actual_source_nodes"]
+        assert counts["by_source"]["gcr"]["product_count"] == 184
+        assert counts["by_source"]["sep"]["product_count"] == 50
+        assert counts["gcr_unique_mass_to_charge_count"] == 1
+        assert counts["gcr_source_node_month_evaluations"] == 60*92*(len(runner.refine_grid((1.,4.,16.),ext["level"]))+2)
+        assert len(orbit["hze_cases"]) == 1380
+        assert all(r["values"] is None and r["missing_pair"] for r in orbit["hze_cases"])
+        assert sum(r["source_exactly_zero_on_declared_grid"] for r in orbit["hze_cases"]) == 84
+        original_sep = runner._index(tuple(p for p in _synthetic_sources(ext["level"])
+                                           if p.spectrum.source is RadiationSource.SEP))
+        for p in ext["sources"]:
+            if p["key"].startswith("sep:"):
+                assert tuple(p["product"]["spectrum"]["x"]) == original_sep[p["key"]].spectrum.x
+                assert tuple(p["product"]["spectrum"]["y"]) == original_sep[p["key"]].spectrum.y
+
+
+def test_cli_forwards_event_opt_in_only_when_requested(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+
+    def calculate(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.append(kwargs["gcr_lag_boundary_grid"])
+        return {"hze_comparison_summary": {}, "normative_export_allowed": False}
+
+    monkeypatch.setattr(runner, "run_source_grid_matrix", calculate)
+    for enabled in (False, True):
+        argv = ["--bundle", "unused", "--sha256", "0"*64, "--scenario", "GEO", "--output",
+                str(tmp_path / f"{enabled}.json.gz")]
+        if enabled:
+            argv.append("--gcr-lag-boundary-grid")
+        assert runner.main(argv) == 0
+    assert seen == [False, True]
+
+
+def test_actual_opt_in_models_preserve_sep_and_re_evaluate_gcr_guard_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Bounded real-model integration: three GCR species, four base points, no
+    # orbit samples, stopping bundle or transport. Separate tests cover rosters.
+    for name in ("DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON",
+                 "DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON",
+                 "DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV"):
+        monkeypatch.setattr(runner, name, (20., 25., 30., 35.))
+    factory = getattr(runner, "source_model_instances_for_pipeline_config")
+
+    def selected_factory(*args: Any, **kwargs: Any) -> tuple[Any, Any, Any]:
+        sep, gcr, erb = factory(*args, **kwargs)
+        return sep, replace(gcr, symbols=("H", "Fe", "Mn")), erb
+
+    monkeypatch.setattr(runner, "source_model_instances_for_pipeline_config", selected_factory)
+    original = runner._index(runner._selected(runner._source_products(1)))
+    coarse = runner._selected(runner._source_products(1, gcr_lag_boundary_grid=True))
+    fine = runner._selected(runner._source_products(2, gcr_lag_boundary_grid=True))
+    assert runner.nesting_check(coarse, fine, orbital=False, gcr_lag_boundary_grid=True,
+        previous_level=1, refined_level=2)["exact_ordinate_identity"]
+    inventory = runner._event_node_inventory(coarse, 1)
+    assert inventory["by_source"]["gcr"]["product_count"] == 6
+    assert inventory["by_source"]["sep"]["product_count"] == 50
+    for product in coarse:
+        old = original[runner._key(product)]
+        if product.spectrum.source is RadiationSource.SEP:
+            assert product == old
+        else:
+            s = product.spectrum
+            assert len(s.x) > len(old.spectrum.x)
+            assert tuple(s.y[s.x.index(e)] for e in old.spectrum.x) == old.spectrum.y
+            assert s.incomplete_reasons == old.spectrum.incomplete_reasons
+    fe = runner._index(coarse)["gcr:peak:26"].spectrum
+    left, right = 28.263817482602366, 28.26381748260237
+    assert fe.y[fe.x.index(right)] / fe.y[fe.x.index(left)] > 1.29

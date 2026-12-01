@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Final, Protocol, cast
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as _DEFAULT_GCR_GRID,
@@ -48,6 +48,9 @@ from radar.gcr.source_spectra import (
     calculate_ost_gcr_source_spectra_outside_magnetosphere,
 )
 from radar.solar_activity.model import MissionSolarActivity
+
+if TYPE_CHECKING:
+    from radar.gcr.event_grid import OstEventGridPlan
 
 GCR_MODEL_SECONDS_PER_YEAR: Final[float] = 365.25 * 24.0 * 60.0 * 60.0
 GOST_GCR_EVEN_CYCLE_DELAY_MONTHS: Final[float] = 5.5
@@ -717,6 +720,7 @@ class OstGcrModel:
     model: str = "ost_gcr_model"
     document: str = OST_134_1044_2007_DOCUMENT
     version: str = OST_GCR_SOURCE_VERSION
+    lag_boundary_grid: bool = False
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -732,12 +736,31 @@ class OstGcrModel:
 
     def __post_init__(self) -> None:
         _ = self.metadata
-        _ = self.calculate_source_spectra()
+        if type(self.lag_boundary_grid) is not bool:
+            raise ValueError("GCR lag_boundary_grid must be an explicit bool.")
+        if self.lag_boundary_grid:
+            # Runtime import avoids the delay-function/helper import cycle.
+            from radar.gcr.event_grid import validate_event_grid_inputs
+
+            validate_event_grid_inputs(self.energy_grid_mev_per_nucleon, self.symbols)
+        else:
+            _ = self.calculate_source_spectra()
+
+    def _prepare_event_grid(self, solar_activity: MissionSolarActivity) -> OstEventGridPlan | None:
+        if not self.lag_boundary_grid:
+            return None
+        from radar.gcr.event_grid import build_ost_event_grid_plan
+
+        return build_ost_event_grid_plan(
+            base_grid=self.energy_grid_mev_per_nucleon, symbols=self.symbols,
+            solar_activity=solar_activity,
+        )
 
     def _source_spectra_for_month(
         self,
         solar_activity: MissionSolarActivity,
         mission_month_index: int,
+        event_grid_plan: OstEventGridPlan | None = None,
     ) -> GcrSourceSpectra:
         point = solar_activity.point_at_mission_month(mission_month_index)
         base_state = OstGcrSolarState(
@@ -759,6 +782,28 @@ class OstGcrModel:
                 energy_mev_per_nucleon=energy_mev_per_nucleon,
                 mass_to_charge=parameters.mass_to_charge,
             )
+
+        if self.lag_boundary_grid:
+            if event_grid_plan is None or tuple(p.symbol for p in event_grid_plan.ions) != self.symbols:
+                raise ValueError("The complete preflighted event-grid plan is required before monthly evaluation.")
+            ions: list[GcrIonSourceSpectra] = []
+            for plan in event_grid_plan.ions:
+                raw = calculate_ost_gcr_source_spectra_outside_magnetosphere(
+                    energy_grid_mev_per_nucleon=plan.energy_grid_mev_per_nucleon,
+                    solar_state=base_state, nek_wolf_number=point.wolf_number,
+                    akl_years_from_cycle_start=point.years_from_cycle_start,
+                    symbols=(plan.symbol,), solar_state_for_energy=solar_state_for_energy,
+                    version=self.version, document_refs=(self.document,),
+                )
+                ion = raw.ions[0]
+
+                def traced(spectrum: Spectrum1D) -> Spectrum1D:
+                    return replace(spectrum, transformation_chain=(*spectrum.transformation_chain, plan.transformation))
+
+                ions.append(replace(ion, main=traced(ion.main), nek=traced(ion.nek),
+                                    akl=traced(ion.akl), total=traced(ion.total)))
+            # Applying this to singletons would create false missing-roster blockers.
+            return _apply_ost_gcr_source_contract(GcrSourceSpectra(raw.model, tuple(ions)))
 
         return _apply_ost_gcr_source_contract(
             calculate_ost_gcr_source_spectra_outside_magnetosphere(
@@ -785,7 +830,9 @@ class OstGcrModel:
             else self.solar_activity
         )
         if solar_activity is not None:
-            return self._source_spectra_for_month(solar_activity, 0)
+            return self._source_spectra_for_month(solar_activity, 0, self._prepare_event_grid(solar_activity))
+        if self.lag_boundary_grid:
+            raise ValueError("Event-aware GCR requires an explicit full mission solar timeline.")
 
         return _apply_ost_gcr_source_contract(
             calculate_ost_gcr_source_spectra_outside_magnetosphere(
@@ -807,8 +854,9 @@ class OstGcrModel:
             model_input=model_input,
         )
         if solar_activity is not None:
+            event_grid_plan = self._prepare_event_grid(solar_activity)
             monthly_spectra = tuple(
-                self._source_spectra_for_month(solar_activity, month_index)
+                self._source_spectra_for_month(solar_activity, month_index, event_grid_plan)
                 for month_index in range(solar_activity.mission_month_count)
             )
             return _result_from_source_spectra_time_series(

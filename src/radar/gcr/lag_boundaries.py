@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from math import floor, inf, isfinite, nextafter
 from numbers import Real
+from typing import Final
 
 from radar.gcr.components import OST_DELAY_TAU_EXPONENT
 from radar.gcr.model import (
@@ -19,6 +20,9 @@ from radar.gcr.model import (
 from radar.solar_activity.model import (
     MONTHS_PER_YEAR, MissionSolarActivity, OST_G1_ANNUAL_STEP_MONTHLY_POLICY,
 )
+
+LOCAL_FLOAT_GUARD_STABLE_COUNT: Final[int] = 8
+MAX_LOCAL_FLOAT_GUARD_STEPS: Final[int] = 256
 
 
 @dataclass(frozen=True)
@@ -72,8 +76,9 @@ def _floating_bracket(
     """Bracket the real predicate, with a bounded local floating-order audit.
 
     Mathematical monotonicity does not guarantee bitwise monotonicity. Check
-    eight representable neighbours on each side. A local reversal retains the
-    entire verified false/true guard interval, never a fictional exact root.
+    representable neighbours on each side, doubling from eight to at most 256
+    steps until eight outer values have the proper side. A local reversal
+    retains the entire verified guard interval, never a fictional exact root.
     This local audit is not a proof of global floating-point monotonicity.
     """
     if predicate(lower) or not predicate(upper):
@@ -89,21 +94,30 @@ def _floating_bracket(
             lo = mid
     guards = {lo, hi}
     left, right = lo, hi
-    for _ in range(8):
-        left, right = nextafter(left, -inf), nextafter(right, inf)
-        if lower <= left:
-            guards.add(left)
-        if right <= upper:
-            guards.add(right)
-    nodes = sorted(guards)
-    states = [predicate(node) for node in nodes]
-    if states[0] or not states[-1]:
-        raise ValueError("Production lag predicate lacks verified sides in its local float guard.")
-    monotonic = not any(a and not b for a, b in zip(states, states[1:]))
-    if not monotonic:
-        return nodes[0], nodes[-1], False
-    first_true = states.index(True)
-    return nodes[first_true - 1], nodes[first_true], True
+    covered = 0
+    extent = LOCAL_FLOAT_GUARD_STABLE_COUNT
+    while extent <= MAX_LOCAL_FLOAT_GUARD_STEPS:
+        for _ in range(covered, extent):
+            left, right = nextafter(left, -inf), nextafter(right, inf)
+            if lower <= left:
+                guards.add(left)
+            if right <= upper:
+                guards.add(right)
+        covered = extent
+        nodes = sorted(guards)
+        states = [predicate(node) for node in nodes]
+        monotonic = not any(a and not b for a, b in zip(states, states[1:]))
+        if not states[0] and states[-1]:
+            if monotonic:
+                first_true = states.index(True)
+                return nodes[first_true - 1], nodes[first_true], True
+            width = LOCAL_FLOAT_GUARD_STABLE_COUNT
+            left_verified = not any(states[:width])
+            right_verified = all(states[-width:])
+            if left_verified and right_verified:
+                return nodes[0], nodes[-1], False
+        extent *= 2
+    raise ValueError("Production lag local float guard budget exhausted without verified sides.")
 
 
 def find_ost_lag_boundaries(

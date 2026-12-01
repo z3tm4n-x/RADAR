@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from math import isfinite, log
+from math import exp, expm1, isfinite, log, log1p
+from sys import float_info
 from typing import TypeVar, cast
 
 from radar.core.spectra import (
@@ -189,6 +190,49 @@ def _validate_differential_integration_grid(
         raise ValueError(msg)
 
 
+def _positive_log_ratio(numerator: float, denominator: float) -> float:
+    """Log of a positive ratio without losing adjacent-float separation."""
+    ratio = numerator / denominator
+    if 0.5 < ratio < 2.0:
+        return log1p((numerator - denominator) / denominator)
+    if 0.0 < ratio < float("inf"):
+        return log(ratio)
+    return log(numerator) - log(denominator)
+
+
+def _stable_power_law_interval_integral(
+    *, lower_energy: float, upper_energy: float,
+    lower_value: float, upper_value: float,
+) -> float:
+    """Same local power law, expressed without large powers of the abscissa.
+
+    With h=log(x1/x0) and u=log(y1/y0)+h, the integral is
+    x0*y0*h*expm1(u)/u. For positive u its equivalent upper-endpoint
+    expression avoids exp(u). Adjacent floating-point event guards therefore
+    retain their finite area; they are neither skipped nor smoothed linearly.
+    """
+    h = _positive_log_ratio(upper_energy, lower_energy)
+    u = _positive_log_ratio(upper_value, lower_value) + h
+    if u > 0.0:
+        energy, value = upper_energy, upper_value
+        factor = -expm1(-u) / u
+    else:
+        energy, value = lower_energy, lower_value
+        factor = 1.0 if u == 0.0 else expm1(u) / u
+    scaled_energy = energy * h
+    scaled_value = value * factor
+    result = scaled_energy * scaled_value
+    if (not isfinite(result) or result == 0.0
+            or 0.0 < scaled_energy < float_info.min
+            or 0.0 < scaled_value < float_info.min):
+        # A representable final area can have an overflowing/underflowing
+        # intermediate product. A nonzero subnormal intermediate can also
+        # have lost significant relative precision before the final scaling.
+        # This last resort changes no interpolation law.
+        return exp(log(energy) + log(value) + log(h) + log(factor))
+    return result
+
+
 def _power_law_interval_integral(
     *,
     lower_energy: float,
@@ -200,12 +244,32 @@ def _power_law_interval_integral(
         return 0.0
 
     if lower_value > 0.0 and upper_value > 0.0:
+        relative_width = (upper_energy - lower_energy) / lower_energy
+        value_ratio = upper_value / lower_value
+        if relative_width < 1.0e-8 or not 0.0 < value_ratio < float("inf"):
+            return _stable_power_law_interval_integral(
+                lower_energy=lower_energy, upper_energy=upper_energy,
+                lower_value=lower_value, upper_value=upper_value,
+            )
         exponent = -log(upper_value / lower_value) / log(upper_energy / lower_energy)
+
+        # Keep the historical arithmetic on ordinary well-conditioned cells.
+        # Event jumps can otherwise create enormous intermediate x**p even
+        # when both endpoint ordinates and the finite area are modest.
+        if max(
+            abs(exponent * log(lower_energy)),
+            abs((1.0 - exponent) * log(lower_energy)),
+            abs((1.0 - exponent) * log(upper_energy)),
+        ) > 500.0:
+            return _stable_power_law_interval_integral(
+                lower_energy=lower_energy, upper_energy=upper_energy,
+                lower_value=lower_value, upper_value=upper_value,
+            )
 
         if abs(exponent - 1.0) < 1.0e-8:
             return lower_value * lower_energy * log(upper_energy / lower_energy)
 
-        return float(
+        result = float(
             lower_value
             * lower_energy**exponent
             * (
@@ -214,6 +278,12 @@ def _power_law_interval_integral(
             )
             / (1.0 - exponent)
         )
+        if not isfinite(result) or result <= 0.0:
+            return _stable_power_law_interval_integral(
+                lower_energy=lower_energy, upper_energy=upper_energy,
+                lower_value=lower_value, upper_value=upper_value,
+            )
+        return result
 
     return 0.5 * (lower_value + upper_value) * (upper_energy - lower_energy)
 

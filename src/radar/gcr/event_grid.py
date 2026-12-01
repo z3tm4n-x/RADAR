@@ -1,0 +1,143 @@
+"""Bounded opt-in per-ion grids for the declared annual-step GCR timeline.
+
+Plans only insert verified annual-lag brackets. The source formulae, mission
+timeline and default grids remain unchanged. Discovery is cached by literal
+A/Z within one immutable full-mission plan, never repeated for every month.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+from math import isfinite
+from typing import Final
+
+from radar.core.spectra import TransformationStep
+from radar.gcr.lag_boundaries import (
+    OstLagBoundarySearch, augment_energy_grid_with_lag_boundaries, find_ost_lag_boundaries,
+)
+from radar.gcr.parameters import GcrIonParameters, get_ost_gcr_ion_parameters
+from radar.solar_activity.model import MissionSolarActivity
+
+MAX_EVENT_GRID_COORDINATE_EVALUATIONS: Final[int] = 1000000
+MAX_EVENT_GRID_CANDIDATES: Final[int] = 16384
+MAX_EVENT_GRID_COORDINATE_EVALUATIONS_PER_MASS_TO_CHARGE: Final[int] = 100000
+MAX_EVENT_GRID_CANDIDATES_PER_MASS_TO_CHARGE: Final[int] = 4096
+MAX_EVENT_GRID_NODES_PER_ION: Final[int] = 8192
+MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS: Final[int] = 10000000
+EVENT_GRID_TRACE_NAME: Final[str] = "ost_gcr_lag_boundary_grid"
+EVENT_GRID_POLICY: Final[str] = "annual_wlag_crossing_bracket_union"
+
+
+def encoded_grid(nodes: tuple[float, ...]) -> str:
+    return json.dumps(list(nodes), separators=(",", ":"), allow_nan=False)
+
+
+def grid_sha256(nodes: tuple[float, ...]) -> str:
+    return hashlib.sha256(encoded_grid(nodes).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class OstIonEventGrid:
+    symbol: str
+    energy_grid_mev_per_nucleon: tuple[float, ...]
+    transformation: TransformationStep
+
+
+@dataclass(frozen=True)
+class OstEventGridPlan:
+    ions: tuple[OstIonEventGrid, ...]
+    unique_mass_to_charge_count: int
+    coordinate_evaluations: int
+    annual_crossing_candidates: int
+    source_point_evaluations: int
+
+
+def validate_event_grid_inputs(
+    base_grid: tuple[float, ...], symbols: tuple[str, ...],
+) -> tuple[GcrIonParameters, ...]:
+    if not isinstance(base_grid, tuple) or len(base_grid) < 2:
+        raise ValueError("Event-aware GCR requires an immutable grid with at least two points.")
+    try:
+        invalid = any(isinstance(e, bool) or not isfinite(e) or e <= 0 for e in base_grid)
+    except (OverflowError, TypeError):
+        invalid = True
+    if invalid or any(a >= b for a, b in zip(base_grid, base_grid[1:])):
+        raise ValueError("Event-aware GCR needs finite positive strictly increasing source energies.")
+    if len(base_grid) > MAX_EVENT_GRID_NODES_PER_ION:
+        raise ValueError("Event-aware GCR base grid exceeds the per-ion node budget.")
+    parameters = get_ost_gcr_ion_parameters()
+    if (not isinstance(symbols, tuple) or not symbols
+            or any(not isinstance(s, str) or s not in parameters for s in symbols)
+            or len(set(symbols)) != len(symbols)):
+        raise ValueError("Event-aware GCR requires nonempty, unique, known ion symbols.")
+    return tuple(parameters[s] for s in symbols)
+
+
+def build_ost_event_grid_plan(
+    *, base_grid: tuple[float, ...], symbols: tuple[str, ...], solar_activity: MissionSolarActivity,
+) -> OstEventGridPlan:
+    """Prepare every ion before evaluating any monthly source ordinates.
+
+    Hard budgets bound discovery and the later number of ion/energy/month
+    source points. Exhaustion raises; no truncated roster or partial plan is
+    returned. A subset remains a diagnostic subset under the model's existing
+    whole-roster contract, applied only after assembling all requested ions.
+    """
+    parameters = validate_event_grid_inputs(base_grid, symbols)
+    if not isinstance(solar_activity, MissionSolarActivity):
+        raise ValueError("Event-aware GCR requires an explicit full mission solar timeline.")
+    if len(base_grid) * len(parameters) * solar_activity.mission_month_count > MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS:
+        raise ValueError("Event-aware GCR base source-point budget exceeded before discovery.")
+    searches: dict[float, OstLagBoundarySearch] = {}
+    ions: list[OstIonEventGrid] = []
+    evaluations = candidates = source_points = 0
+    for parameter in parameters:
+        ratio = parameter.mass_to_charge
+        if ratio not in searches:
+            remaining_evaluations = MAX_EVENT_GRID_COORDINATE_EVALUATIONS - evaluations
+            remaining_candidates = MAX_EVENT_GRID_CANDIDATES - candidates
+            if remaining_evaluations <= 0 or remaining_candidates <= 0:
+                raise ValueError("Event-aware GCR global boundary-search budget exhausted.")
+            search = find_ost_lag_boundaries(
+                solar_activity=solar_activity, literal_mass_to_charge=ratio,
+                energy_bounds_mev_per_nucleon=(base_grid[0], base_grid[-1]),
+                max_coordinate_evaluations=min(remaining_evaluations, MAX_EVENT_GRID_COORDINATE_EVALUATIONS_PER_MASS_TO_CHARGE),
+                max_candidates=min(remaining_candidates, MAX_EVENT_GRID_CANDIDATES_PER_MASS_TO_CHARGE),
+            )
+            searches[ratio] = search
+            evaluations += search.coordinate_evaluations
+            candidates += search.annual_crossing_candidates
+        search = searches[ratio]
+        nodes = augment_energy_grid_with_lag_boundaries(base_grid, search)
+        if len(nodes) > MAX_EVENT_GRID_NODES_PER_ION:
+            raise ValueError("Event-aware GCR final grid exceeds the per-ion node budget.")
+        source_points += len(nodes) * solar_activity.mission_month_count
+        if source_points > MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS:
+            raise ValueError("Event-aware GCR source-point budget exceeded before source evaluation.")
+        guards = tuple(sorted({e for event in search.boundaries for e in
+                               (event.left_energy_mev_per_nucleon, event.right_energy_mev_per_nucleon)}))
+        trace = TransformationStep(EVENT_GRID_TRACE_NAME, "1", (
+            ("policy", EVENT_GRID_POLICY),
+            ("base_node_count", str(len(base_grid))),
+            ("final_node_count", str(len(nodes))),
+            ("annual_crossing_event_count", str(len(search.boundaries))),
+            ("annual_crossing_candidate_count", str(search.annual_crossing_candidates)),
+            ("inserted_guard_node_count", str(len(nodes) - len(base_grid))),
+            ("guard_node_count", str(len(guards))),
+            ("source_timeline_policy", solar_activity.monthly_policy),
+            ("source_month_count", str(solar_activity.mission_month_count)),
+            ("literal_source_mass_to_charge", repr(ratio)),
+            ("base_grid_sha256", grid_sha256(base_grid)),
+            ("guard_grid_sha256", grid_sha256(guards)),
+            ("guard_energies_mev_per_nucleon", encoded_grid(guards)),
+            ("non_adjacent_bracket_count", str(sum(not e.adjacent_energy_floats for e in search.boundaries))),
+            ("max_bracket_relative_width", repr(max((e.width_mev_per_nucleon / e.left_energy_mev_per_nucleon
+                                                     for e in search.boundaries), default=0.))),
+            ("floating_guard_policy", "verified_production_predicate_sides_local_neighbour_audit"),
+            ("solar_timeline_changed", "false"),
+            ("source_formula_re_evaluation", "every_month_at_every_union_node"),
+            ("physical_qualification", "not_established_by_grid_enrichment"),
+        ))
+        ions.append(OstIonEventGrid(parameter.symbol, nodes, trace))
+    return OstEventGridPlan(tuple(ions), len(searches), evaluations, candidates, source_points)

@@ -4,7 +4,12 @@ This note records what is reproducible today and what remains ineligible for a
 normative OST 134-1044-2007 release.  A successful numerical calculation is not
 by itself evidence that an input table is release eligible.
 
-Latest validation checkpoint (2026-12-01): [native HZE matrix and true
+Latest numerical follow-up (2026-12-01): [event-aware source-grid integration](stage4_event_grid_integration.md)
+addresses the diagnosed annual-lag interpolation issue without changing source
+coefficients, stopping data or the solar timeline. It does not remove the
+physical/source-provenance release restrictions listed below.
+
+Previous validation checkpoint (2026-12-01): [native HZE matrix and true
 source-grid checks](stage4_native_matrix_source_grid.md) exercise canonical
 LEO/GEO/HEO inputs and re-evaluate the source formulae at new nodes. They do not
 refine the stopping or orbit grids simultaneously or remove release blockers.

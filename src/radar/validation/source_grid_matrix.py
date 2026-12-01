@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 from math import ceil, fsum, isfinite, pi, sqrt, ulp
@@ -24,7 +24,13 @@ from radar.core.constants import (
 from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig
 from radar.core.types import AssessmentMode, Particle, RadiationSource, SpectrumQuantity
-from radar.gcr.model import GcrModelInput
+from radar.gcr.model import GcrModelInput, OstGcrModel
+from radar.gcr.event_grid import (
+    EVENT_GRID_POLICY, EVENT_GRID_TRACE_NAME, MAX_EVENT_GRID_CANDIDATES,
+    MAX_EVENT_GRID_CANDIDATES_PER_MASS_TO_CHARGE,
+    MAX_EVENT_GRID_COORDINATE_EVALUATIONS, MAX_EVENT_GRID_NODES_PER_ION,
+    MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS,
+)
 from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
 from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2
@@ -37,7 +43,9 @@ from radar.sep.model import SepModelInput, ost_sep_required_hze_ions
 from radar.shielding.catima_dataset import CatimaHzeDataset, load_catima_hze_dataset
 from radar.shielding.catima_hze import transport_catima_primary
 from radar.shielding.primary_let import convert_primary_electronic_let
-from radar.solar_activity.model import build_calculation_solar_activity
+from radar.solar_activity.model import (
+    OST_G1_ANNUAL_STEP_MONTHLY_POLICY, build_calculation_solar_activity,
+)
 from radar.validation.candidate_transport import _source_integral, _source_support
 from radar.validation.report_io import write_new_json_report
 from radar.validation.stage4_spectra import (
@@ -48,6 +56,8 @@ SCHEMA = "radar.stage4.source-grid-matrix.v1"
 SHIELDS = (0., .01, .1, 1., 3., 10.)
 LET_THRESHOLDS = (1., 5., 10., 20., 40., 60., 100.)
 ORBIT_NESTING_MAX_ULP = 8
+GCR_LAG_GRID_STEP = EVENT_GRID_TRACE_NAME
+GCR_LAG_GRID_POLICY = EVENT_GRID_POLICY
 ROOT = Path(__file__).resolve().parents[3]
 _QUANTITIES = (SpectrumQuantity.DIFFERENTIAL_FLUENCE,
                SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX,
@@ -83,9 +93,12 @@ def _scenarios(names: tuple[str, ...]) -> tuple[Stage4ReferenceScenario, ...]:
 def preflight(
     scenario_names: tuple[str, ...] = ("LEO", "GEO", "HEO"), *, max_level: int = 2,
     max_transport_cases: int = 10000,
+    gcr_lag_boundary_grid: bool = False,
 ) -> dict[str, Any]:
     """Bound the fixed matrix before loading sources, native data or orbit samples."""
     scenarios = _scenarios(scenario_names)
+    if type(gcr_lag_boundary_grid) is not bool:
+        raise ValueError("The GCR lag-boundary grid switch must be an explicit bool.")
     if type(max_level) is not int or max_level not in (2, 4):
         raise ValueError("The fixed refinement ceiling must be 2 or 4.")
     if type(max_transport_cases) is not int or max_transport_cases < 1:
@@ -107,7 +120,7 @@ def preflight(
                            "orbit_mlt_states_per_build": samples*24,
                            "actual_step_s": period/60, "window_s": samples*(period/60),
                            "source_builds_per_level": 2})
-    return {"levels": list(levels), "scenario_names": [s.name for s in scenarios],
+    plan: dict[str, Any] = {"levels": list(levels), "scenario_names": [s.name for s in scenarios],
             "requested_hze_case_count": count, "max_transport_cases": max_transport_cases,
             "predicted_missing_hze_case_count": len(scenarios)*len(levels)*2*len(SHIELDS)*7,
             "source_nodes": {str(n): {
@@ -126,6 +139,22 @@ def preflight(
                              "start_sample_index": 0, "kp": 3, "apply_disturbance": True},
             "assessment_modes": ["peak", "cumulative"],
             "stopping_points_per_decade": 100, "stopping_grid_refined": False}
+    if gcr_lag_boundary_grid:
+        plan["gcr_lag_boundary_grid"] = True
+        plan["gcr_lag_grid_policy"] = GCR_LAG_GRID_POLICY
+        plan["gcr_lag_grid_node_bounds"] = {
+            "scope": "conservative upper bounds; actual per-ion counts follow source evaluation",
+            "ions_including_proton_and_zero_model_species": 92,
+            "mission_months": 60,
+            "max_annual_candidates_all_unique_ratios_per_level": MAX_EVENT_GRID_CANDIDATES,
+            "max_annual_candidates_per_literal_mass_to_charge": MAX_EVENT_GRID_CANDIDATES_PER_MASS_TO_CHARGE,
+            "max_coordinate_evaluations_per_level": MAX_EVENT_GRID_COORDINATE_EVALUATIONS,
+            "max_final_nodes_per_ion": MAX_EVENT_GRID_NODES_PER_ION,
+            "source_nodes_above_are_base_nodes_not_augmented_nodes": True,
+            "max_node_month_evaluations_per_level": MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS,
+            "max_node_month_evaluations_all_levels": len(levels)*MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS,
+        }
+    return plan
 
 
 def _pins() -> dict[str, str]:
@@ -136,7 +165,7 @@ def _pins() -> dict[str, str]:
             for p in sorted(files)}
 
 
-def _source_products(level: int) -> tuple[SpectrumProduct, ...]:
+def _source_products(level: int, *, gcr_lag_boundary_grid: bool = False) -> tuple[SpectrumProduct, ...]:
     config = build_stage4_reference_config(STAGE4_REFERENCE_SCENARIOS[0], AssessmentMode.PEAK)
     sep, gcr, _ = source_model_instances_for_pipeline_config(
         config,
@@ -146,6 +175,10 @@ def _source_products(level: int) -> tuple[SpectrumProduct, ...]:
         gcr_energy_grid_mev_per_nucleon=refine_grid(
             DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON, level),
     )
+    if gcr_lag_boundary_grid:
+        if not isinstance(gcr, OstGcrModel):
+            raise ValueError("Lag-boundary refinement requires the actual OST GCR model.")
+        gcr = replace(gcr, lag_boundary_grid=True)
     solar = build_calculation_solar_activity(config)
     gcr_result = gcr.calculate(GcrModelInput(config.mission, solar))
     gcr_result, _ = _apply_normative_source_domain_contract(
@@ -211,20 +244,45 @@ def _on_orbit(
 
 def nesting_check(
     previous: tuple[SpectrumProduct, ...], refined: tuple[SpectrumProduct, ...], *, orbital: bool,
+    gcr_lag_boundary_grid: bool = False, previous_level: int | None = None,
+    refined_level: int | None = None,
 ) -> dict[str, Any]:
     if not previous or not refined:
         raise ValueError("Source nesting requires nonempty inventories.")
     a, b = _index(previous), _index(refined)
     if a.keys() != b.keys():
         raise ValueError("Source identities changed during refinement.")
+    if type(gcr_lag_boundary_grid) is not bool:
+        raise ValueError("The GCR lag-boundary grid switch must be an explicit bool.")
+    if gcr_lag_boundary_grid and (type(previous_level) is not int or type(refined_level) is not int
+            or (previous_level, refined_level) not in ((1, 2), (2, 4))):
+        raise ValueError("Lag-grid nesting requires consecutive fixed base levels 1, 2 or 4.")
     max_ulp = max_abs = max_rel = 0.
     checked = 0
     for key in a:
         if a[key].kind is not b[key].kind:
             raise ValueError("Product kind changed during source refinement.")
         old, new = a[key].spectrum, b[key].spectrum
-        if new.x[::2] != old.x or len(new.x) != 2*len(old.x)-1:
-            raise ValueError("Refined energy nodes do not exactly retain their predecessors.")
+        if gcr_lag_boundary_grid and old.source is RadiationSource.GCR:
+            assert previous_level is not None and refined_level is not None
+            old_info = _gcr_event_grid_info(a[key], previous_level)
+            new_info = _gcr_event_grid_info(b[key], refined_level)
+            invariant = ("guard_grid_sha256", "annual_crossing_event_count",
+                         "annual_crossing_candidate_count", "literal_source_mass_to_charge",
+                         "source_timeline_policy", "source_month_count", "policy",
+                         "non_adjacent_bracket_count", "max_bracket_relative_width",
+                         "floating_guard_policy")
+            if any(old_info[name] != new_info[name] for name in invariant):
+                raise ValueError("GCR lag-boundary guards or source policy changed during refinement.")
+            base = refine_grid(DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON, refined_level)
+            if new.x != tuple(sorted(set(base) | set(old.x))):
+                raise ValueError("Refined GCR nodes must be refined base union unchanged lag guards.")
+            positions = {node: i for i, node in enumerate(new.x)}
+            common_values = tuple(new.y[positions[node]] for node in old.x)
+        else:
+            if new.x[::2] != old.x or len(new.x) != 2*len(old.x)-1:
+                raise ValueError("Refined energy nodes do not exactly retain their predecessors.")
+            common_values = new.y[::2]
         for field in ("x_unit", "y_unit", "quantity", "particle", "source", "axis_kind",
                       "angular_basis", "temporal_basis", "species", "assessment_mode",
                       "mission_duration_s", "location", "model_reference"):
@@ -232,7 +290,7 @@ def nesting_check(
                 raise ValueError(f"Physical source metadata changed: {field}.")
         if old.particle is Particle.HZE and _mass(old) != _mass(new):
             raise ValueError("Literal source A changed during refinement.")
-        for x, y in zip(old.y, new.y[::2], strict=True):
+        for x, y in zip(old.y, common_values, strict=True):
             delta = abs(x-y)
             units = delta / max(ulp(x), ulp(y))
             if delta and (not orbital or units > ORBIT_NESTING_MAX_ULP):
@@ -245,6 +303,98 @@ def nesting_check(
             "max_absolute_difference": max_abs, "max_relative_to_positive_old": max_rel,
             "allowed_ulp": ORBIT_NESTING_MAX_ULP if orbital else 0,
             "exact_ordinate_identity": max_abs == 0.}
+
+
+def _node_hash(nodes: tuple[float, ...]) -> str:
+    return hashlib.sha256(json.dumps(list(nodes), separators=(",", ":"),
+                                     allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def _gcr_event_grid_info(product: SpectrumProduct, level: int) -> dict[str, str]:
+    """Authenticate the actual grid against its complete explicit guard trace."""
+    spectrum = product.spectrum
+    steps = [s for s in spectrum.transformation_chain if s.name == GCR_LAG_GRID_STEP]
+    if not steps or any(s.version != "1" or s.parameters != steps[0].parameters for s in steps):
+        raise ValueError("A consistent explicit GCR lag-boundary grid trace is required.")
+    params = dict(steps[0].parameters)
+    if len(params) != len(steps[0].parameters):
+        raise ValueError("Duplicate GCR lag-boundary grid trace parameters.")
+    base = refine_grid(DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON, level)
+    try:
+        raw: Any = json.loads(params["guard_energies_mev_per_nucleon"])
+        if (not isinstance(raw, list) or any(type(x) not in (int, float) or not isfinite(x)
+                or not base[0] <= x <= base[-1] for x in raw)
+                or any(a >= b for a, b in zip(raw, raw[1:]))):
+            raise ValueError("Invalid GCR guard energy trace.")
+        guards = tuple(float(x) for x in raw)
+        expected = tuple(sorted(set(base) | set(guards)))
+        events = int(params["annual_crossing_event_count"])
+        candidates = int(params["annual_crossing_candidate_count"])
+        guard_width = float(params["max_bracket_relative_width"])
+        assert spectrum.species is not None and spectrum.species.atomic_number is not None
+        mass_to_charge = _mass(spectrum) / spectrum.species.atomic_number
+        valid = (
+            spectrum.x == expected and params["policy"] == GCR_LAG_GRID_POLICY
+            and params["source_timeline_policy"] == OST_G1_ANNUAL_STEP_MONTHLY_POLICY
+            and params["source_month_count"] == "60"
+            and float(params["literal_source_mass_to_charge"]) == mass_to_charge
+            and params["base_grid_sha256"] == _node_hash(base)
+            and params["guard_grid_sha256"] == _node_hash(guards)
+            and int(params["base_node_count"]) == len(base)
+            and int(params["final_node_count"]) == len(expected)
+            and int(params["inserted_guard_node_count"]) == len(expected)-len(base)
+            and int(params["guard_node_count"]) == len(guards)
+            and params["solar_timeline_changed"] == "false"
+            and params["source_formula_re_evaluation"] == "every_month_at_every_union_node"
+            and 0 <= events <= candidates <= MAX_EVENT_GRID_CANDIDATES_PER_MASS_TO_CHARGE
+            and 0 <= int(params["non_adjacent_bracket_count"]) <= events
+            and isfinite(guard_width) and guard_width >= 0
+            and len(guards) <= 2*events and len(expected) <= MAX_EVENT_GRID_NODES_PER_ION
+        )
+    except (KeyError, TypeError, OverflowError, AssertionError) as exc:
+        raise ValueError("Malformed GCR lag-boundary grid metadata.") from exc
+    if not valid:
+        raise ValueError("Actual GCR event grid differs from its fixed base/guard policy.")
+    return params
+
+
+def _event_node_inventory(products: tuple[SpectrumProduct, ...], level: int) -> dict[str, Any]:
+    """Record actual source-node work, without treating zero sources as missing."""
+    if not products:
+        raise ValueError("Actual source-node inventory must not be empty.")
+    counts = {}
+    gcr_nodes: dict[int, tuple[float, ...]] = {}
+    candidates_by_ratio: dict[float, tuple[int, str]] = {}
+    guard_widths: list[float] = []
+    for product in products:
+        if product.spectrum.source is RadiationSource.GCR:
+            info = _gcr_event_grid_info(product, level)
+            species = product.spectrum.species
+            assert species is not None and species.atomic_number is not None
+            z = species.atomic_number
+            if z in gcr_nodes and gcr_nodes[z] != product.spectrum.x:
+                raise ValueError("Both GCR assessment modes must share the same actual source grid.")
+            gcr_nodes[z] = product.spectrum.x
+            ratio = float(info["literal_source_mass_to_charge"])
+            descriptor = (int(info["annual_crossing_candidate_count"]), info["guard_grid_sha256"])
+            if ratio in candidates_by_ratio and candidates_by_ratio[ratio] != descriptor:
+                raise ValueError("Equal literal A/Z requires the same whole-mission lag guards.")
+            candidates_by_ratio[ratio] = descriptor
+            guard_widths.append(float(info["max_bracket_relative_width"]))
+        counts[_key(product)] = len(product.spectrum.x)
+    source_points = 60*sum(map(len, gcr_nodes.values()))
+    candidates = sum(row[0] for row in candidates_by_ratio.values())
+    if source_points > MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS or candidates > MAX_EVENT_GRID_CANDIDATES:
+        raise ValueError("Actual GCR source grid exceeds the global preflight budget.")
+    return {"per_product": counts, "gcr_source_node_month_evaluations": source_points,
+            "gcr_max_bracket_relative_width": max(guard_widths, default=0.),
+            "gcr_unique_mass_to_charge_count": len(candidates_by_ratio),
+            "gcr_annual_crossing_candidates_unique_ratios": candidates, "by_source": {
+        source.value: {"product_count": len(values), "node_count_sum": sum(values),
+                       "min_node_count": min(values), "max_node_count": max(values)}
+        for source in (RadiationSource.GCR, RadiationSource.SEP)
+        if (values := [count for key, count in counts.items() if key.startswith(source.value+":")])
+    }}
 
 
 def _expected_orbit_parameters(row: dict[str, Any]) -> dict[str, str]:
@@ -428,8 +578,10 @@ def run_source_grid_matrix(
     bundle: Path, expected_sha256: str, *, scenario_names: tuple[str, ...] = ("LEO", "GEO", "HEO"),
     max_level: int = 2, max_transport_cases: int = 10000,
     progress: Callable[[str], None] | None = None,
+    gcr_lag_boundary_grid: bool = False,
 ) -> dict[str, Any]:
-    plan = preflight(scenario_names, max_level=max_level, max_transport_cases=max_transport_cases)
+    plan = preflight(scenario_names, max_level=max_level, max_transport_cases=max_transport_cases,
+                     gcr_lag_boundary_grid=gcr_lag_boundary_grid)
     say = progress or (lambda _: None)
     before = _pins()
     dataset = load_catima_hze_dataset(bundle, expected_sha256=expected_sha256)
@@ -441,12 +593,17 @@ def run_source_grid_matrix(
     previous = None
     for level in plan["levels"]:
         say(f"Re-evaluating actual OST sources at factor {level}")
-        sources[level] = _source_products(level)
+        sources[level] = (_source_products(level, gcr_lag_boundary_grid=True)
+                          if gcr_lag_boundary_grid else _source_products(level))
         selected[level] = _selected(sources[level])
         _assert_roster(selected[level])
+        extra = ({"actual_source_nodes": _event_node_inventory(selected[level], level)}
+                 if gcr_lag_boundary_grid else {})
         check: dict[str, Any] | None = (None if previous is None else
-                                       nesting_check(selected[previous], selected[level], orbital=False))
-        external.append({"level": level, "nesting": check, "sources": _source_rows(selected[level])})
+            nesting_check(selected[previous], selected[level], orbital=False,
+                          gcr_lag_boundary_grid=gcr_lag_boundary_grid,
+                          previous_level=previous, refined_level=level))
+        external.append({"level": level, "nesting": check, "sources": _source_rows(selected[level]), **extra})
         previous = level
     scenarios = []
     all_comparisons: list[dict[str, Any]] = []
@@ -454,6 +611,7 @@ def run_source_grid_matrix(
         config = build_stage4_reference_config(scenario, AssessmentMode.PEAK)
         levels: list[dict[str, Any]] = []
         previous_orbit = None
+        previous_orbit_level = None
         previous_trace = None
         orbit_plan = next(row for row in plan["orbits"] if row["scenario"] == scenario.name)
         orbit_states: list[tuple[int, tuple[SpectrumProduct, ...], dict[str, Any], dict[str, Any] | None]] = []
@@ -463,8 +621,13 @@ def run_source_grid_matrix(
             _assert_orbit_policy(trace, orbit_plan, previous_trace)
             previous_trace = trace
             _assert_roster(products)
-            check = None if previous_orbit is None else nesting_check(previous_orbit, products, orbital=True)
+            if gcr_lag_boundary_grid:
+                _event_node_inventory(products, level)
+            check = None if previous_orbit is None else nesting_check(previous_orbit, products, orbital=True,
+                gcr_lag_boundary_grid=gcr_lag_boundary_grid,
+                previous_level=previous_orbit_level, refined_level=level)
             previous_orbit = products
+            previous_orbit_level = level
             orbit_states.append((level, products, trace, check))
         # Validate all common orbit nodes before any shield/LET work for this orbit.
         for level, products, trace, check in orbit_states:
@@ -479,7 +642,9 @@ def run_source_grid_matrix(
                                   "source": p.spectrum.source.value, "z": p.spectrum.species.atomic_number,
                                   "integral_unit": "cm^-2 s^-1" if p.spectrum.assessment_mode is AssessmentMode.PEAK else "cm^-2",
                                   "shield_g_cm2": shield, **_hze_metrics(p, dataset, shield)})
-            levels.append({"level": level, "on_orbit_sources": _source_rows(products),
+            extra = ({"actual_source_nodes": _event_node_inventory(products, level)}
+                     if gcr_lag_boundary_grid else {})
+            levels.append({"level": level, "on_orbit_sources": _source_rows(products), **extra,
                            "orbit_operators": trace, "nesting": check, "hze_cases": cases,
                            "hze_aggregates": _aggregates(cases)})
         comparisons = []
@@ -514,7 +679,10 @@ def run_source_grid_matrix(
                           "levels": levels, "comparisons": comparisons})
     if before != _pins() or hashlib.sha256(bundle.read_bytes()).hexdigest() != expected_sha256:
         raise ValueError("Code, source data or stopping bundle changed during calculation.")
-    return {"schema_version": SCHEMA, **_FLAGS, "preflight": plan,
+    event_policy = ({"gcr_lag_boundary_grid": True, "gcr_lag_grid_policy": GCR_LAG_GRID_POLICY,
+                     "lag_guard_refinement": "hold_guards_fixed_refine_base_grid_only"}
+                    if gcr_lag_boundary_grid else {})
+    return {"schema_version": SCHEMA, **_FLAGS, "preflight": plan, **event_policy,
             "bundle_sha256": expected_sha256, "stopping_points_per_decade": 100,
             "implementation_and_input_sha256": before,
             "external_source_states": external, "scenarios": scenarios,
@@ -522,7 +690,9 @@ def run_source_grid_matrix(
             "hze_metric_group_summaries": _group_summaries(all_comparisons),
             "let_thresholds_mev_cm2_mg": list(LET_THRESHOLDS),
             "source_measure": "piecewise_linear_point_density_on_declared_finite_interval",
-            "refinement_method": "actual_OST_re_evaluation_at_nested_geometric_midpoints",
+            "refinement_method": ("actual_OST_re_evaluation_at_nested_base_midpoints_and_fixed_GCR_lag_guards"
+                                  if gcr_lag_boundary_grid else
+                                  "actual_OST_re_evaluation_at_nested_geometric_midpoints"),
             "orbit_policy_held_fixed": True, "time_multiplier": "none",
             "limits": ["No physical-accuracy or stopping-model qualification.",
                        "No proton-shielding/secondary or ERB convergence claim.",
@@ -538,15 +708,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--scenario", action="append", choices=("LEO", "GEO", "HEO"))
     parser.add_argument("--max-level", type=int, choices=(2, 4), default=2)
     parser.add_argument("--max-transport-cases", type=int, default=10000)
+    parser.add_argument("--gcr-lag-boundary-grid", action="store_true",
+                        help="Opt in to fixed per-ion annual-lag guards; refine only the base grid.")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.output.exists():
         raise FileExistsError(args.output)
     names = tuple(args.scenario or ("LEO", "GEO", "HEO"))
-    plan = preflight(names, max_level=args.max_level, max_transport_cases=args.max_transport_cases)
+    plan = preflight(names, max_level=args.max_level, max_transport_cases=args.max_transport_cases,
+                     gcr_lag_boundary_grid=args.gcr_lag_boundary_grid)
     print(json.dumps({"preflight": plan}), flush=True)
     report = run_source_grid_matrix(args.bundle, args.sha256, scenario_names=names,
         max_level=args.max_level, max_transport_cases=args.max_transport_cases,
+        gcr_lag_boundary_grid=args.gcr_lag_boundary_grid,
         progress=lambda message: print(message, flush=True))
     write_new_json_report(args.output, report)
     print(json.dumps({"sha256": hashlib.sha256(args.output.read_bytes()).hexdigest(),

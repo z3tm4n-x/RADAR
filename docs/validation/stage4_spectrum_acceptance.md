@@ -1,6 +1,11 @@
 # Stage 4 spectrum acceptance harness
 
-Latest checkpoint (2026-12-01): the [native HZE matrix and true source-grid
+Latest implementation/validation follow-up (2026-12-01):
+[event-aware GCR source grids](stage4_event_grid_integration.md) retain the
+declared annual-lag source discontinuities in the real orbit calculation.
+Default settings and physical/release qualification gates remain distinct.
+
+Previous checkpoint (2026-12-01): the [native HZE matrix and true source-grid
 protocol](stage4_native_matrix_source_grid.md) uses the explicit CATIMA runtime
 and canonical Kp=3 inputs. It separates source-energy refinement from stopping
 and orbit-grid refinement; historical acceptance records below are not silently

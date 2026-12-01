@@ -1,5 +1,9 @@
 # Native HZE orbit matrix and source-grid checks — 2026-12-01
 
+Follow-up: [event-aware GCR source/orbit grids and HZE validation](stage4_event_grid_integration.md).
+The historical uniform-grid results below are retained, not relabelled as
+results of the event-aware calculation.
+
 ## Fixed scope
 
 This checkpoint exercises the current OST source/orbit pipelines and the

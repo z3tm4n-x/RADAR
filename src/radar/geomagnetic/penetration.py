@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from math import isfinite
 
@@ -83,19 +84,13 @@ class PenetrationFunction:
         if rigidity_gv >= grid[-1]:
             return self.values[-1]
 
-        for index in range(1, len(grid)):
-            right_rigidity = grid[index]
-
-            if rigidity_gv <= right_rigidity:
-                left_rigidity = grid[index - 1]
-                left_value = self.values[index - 1]
-                right_value = self.values[index]
-
-                fraction = (rigidity_gv - left_rigidity) / (
-                    right_rigidity - left_rigidity
-                )
-
-                return left_value + fraction * (right_value - left_value)
-
-        msg = "Failed to interpolate penetration function."
-        raise RuntimeError(msg)
+        # Select the identical interval as the former linear scan, including
+        # the interval ending at an exact interior knot. Keep its arithmetic
+        # (rather than returning the stored ordinate at knots) bit-for-bit.
+        index = bisect_left(grid, rigidity_gv)
+        right_rigidity = grid[index]
+        left_rigidity = grid[index - 1]
+        left_value = self.values[index - 1]
+        right_value = self.values[index]
+        fraction = (rigidity_gv - left_rigidity) / (right_rigidity - left_rigidity)
+        return left_value + fraction * (right_value - left_value)
