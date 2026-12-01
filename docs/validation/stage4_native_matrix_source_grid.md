@@ -286,6 +286,95 @@ Additional threshold failures:
 
 The four residual cases listed above are separate from this threshold list.
 
+## Bounded follow-up: the controlling source discontinuity
+
+The first follow-up examines only Cr/Mn/Fe/Ni, PEAK, Al 0.1 g/cm²,
+LET >=20. It is not another full matrix or a new stopping-model comparison.
+For all 36 saved ion/orbit/density cases, independent direct integration of
+the source polylines over the incident-energy preimages reproduces the saved
+LET integral (maximum relative residual 2.22e-16). Thus the remaining change
+in these cases is already present in the represented incident source measure;
+it is not introduced by the LET histogram or a missing angular/time factor.
+
+The declared annual-step solar timeline explains the controlling feature.
+For mission month `m`, the source evaluates `W(m + 0.5 - delay(E, A/Z))`.
+The OST V.8--V.9 delay is energy-dependent; the current application timeline
+holds each annual Wolf number constant for twelve months. Crossing a year
+boundary therefore produces a discontinuity as a function of energy. The
+annual step is a declared RADAR convention, **not an extra OST prescription
+or an observed physical energy threshold**. It has not been smoothed or
+changed to fit the result.
+
+For the four controlling ions, month index 59 (December 2030) crosses lagged
+month coordinate 48. Wlag changes from 21.3 to 11.7, and the pointwise peak
+switches from month index 47 to 59, with an approximately 29.4% upward jump.
+The continuous NEK contribution is included; no component is discarded.
+
+| Ion | Incident energy interval contributing to LET >=20, MeV/source A | Active source jump, MeV/source A |
+| --- | --- | ---: |
+| Cr | 25.436846–27.513329 | 27.738823 |
+| Mn | 25.647094–28.220469 | 27.013019 |
+| Fe | 26.447970–29.539887 | 28.263817 |
+| Ni | 27.661340–31.954066 | 29.599740 |
+
+For chromium the jump lies just outside the integration interval but inside
+an interpolating source cell. Ordinary linear interpolation spreads the
+higher value into the interval. For the other three ions the jump lies
+inside it. This explains why uniform refinement can move the tail result
+in either direction while changing the full source integral only slightly.
+
+Localization record:
+`outputs/validation/gcr_peak_tail_localization_20261201.json`, SHA256
+`441c31b0767b2062bd22c928642a370ac96b5a12fa333f78655387cf28fa39ed`.
+It pins the preceding full source-grid report and the same CATIMA bundle.
+
+The optional `radar.gcr.lag_boundaries` helper locates annual Wlag changes
+using the **actual production floating-point predicate**, not a substitute
+solar model. It retains verified left/right energy values, month and Wolf
+states, checks a local floating-order neighbourhood, and has explicit work
+budgets. Its opt-in grid union preserves every old point and both finite
+endpoints. Both sides must be re-evaluated by the source model, not assigned
+interpolated ordinates. A lack of events is not a convergence PASS.
+
+This utility does not change ordinary calculation defaults, source formulae,
+stopping data, orbit sampling or release flags. It is a bounded implementation
+step toward event-aware source grids; the complete remaining ion/threshold
+roster still has to be checked before any production-grid replacement.
+
+A bounded cross-check used the published helper on the four local source
+domains. All 17 annual transitions matched the independent bisection; each
+returned pair was adjacent binary64 values with verified left/right states.
+Only those guard nodes were added to the old level-2/4 source grids, and the
+source formulae were evaluated again. No LET-preimage endpoint was inserted
+to favour this particular integral, and no orbit-access interpolant was used.
+For the **external** source integral over the same incident preimages, the
+new level-2 to level-4 changes are:
+
+| Ion | Relative change with both source-jump sides retained |
+| --- | ---: |
+| Cr | 0.00295577848% |
+| Mn | 0.000353208281% |
+| Fe | 0.00648507681% |
+| Ni | 0.00337968697% |
+
+These are four local external-spectrum checks, not new results for the full
+on-orbit matrix and not a bound for all 69 remaining comparisons. They show
+that explicit event nodes address the diagnosed source interpolation issue
+without changing the solar policy or stopping model. The next integration
+step is to carry event-aware source grids through the actual orbit operator
+and recheck the complete fixed remaining roster.
+
+Frozen helper SHA256:
+`f9dad843883a034149c960459e3051eb5aa492086acdb940ae193f110726e306`.
+Independent cross-check record:
+`outputs/validation/gcr_lag_helper_crosscheck_final_20261201.json`, SHA256
+`501eafd2e414751a20d1f316229dda3408f1729007e28c11ef03711cc4df39d4`.
+The focused follow-up regression passed 240 tests, including 24 new helper
+checks and existing GCR, solar-timeline, source-grid and CATIMA transport
+checks; Ruff and strict mypy passed. JUnit:
+`outputs/pytest_lag_20261201.xml`, SHA256
+`a4c1d6dbee1ef5bad4d8b68fc1e49aaeefffcd9c302fe3a9ee6ae6937c2439fa`.
+
 ## Regression evidence
 
 The focused suite passed **357 tests**, with no failures, errors or skips:
