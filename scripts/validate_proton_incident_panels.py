@@ -17,6 +17,7 @@ from typing import Any
 
 from radar.core.types import AssessmentMode
 from radar.shielding.proton_al import log_bin_edges_from_centers
+from radar.shielding.proton_al_secondary import DepthCrossingQuadrature
 from radar.shielding.proton_incident_panels import (
     IncidentPanelQuadrature, calculate_secondary_panel_spectra,
 )
@@ -74,8 +75,14 @@ def main() -> None:
     parser.add_argument("--source-report", required=True, type=Path)
     parser.add_argument("--source-sha256", required=True)
     parser.add_argument("--subdivisions", type=int, choices=(1, 2, 4), required=True)
-    parser.add_argument("--depth-steps", type=int, choices=(24, 48), default=24)
+    parser.add_argument("--depth-steps", type=int, choices=(24, 48, 96), default=24)
     parser.add_argument("--max-responses", type=int, default=8192)
+    parser.add_argument("--depth-partition-strategy", choices=(
+        "shared_legacy", "per_output_bin_active_cells",
+    ), default="shared_legacy")
+    parser.add_argument("--max-bin-responses", type=int, default=1_000_000)
+    parser.add_argument("--max-depth-samples", type=int, default=100_000_000)
+    parser.add_argument("--max-depth-knots", type=int, default=128)
     parser.add_argument("--max-seconds", type=float, default=600.)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -83,8 +90,12 @@ def main() -> None:
         parser.error("The report path must be new; no artifact is overwritten.")
     if not isfinite(args.max_seconds) or args.max_seconds <= 0:
         parser.error("The completion time budget must be finite and positive.")
-    options = IncidentPanelQuadrature(subdivisions=args.subdivisions,
-                                     max_response_evaluations=args.max_responses)
+    options = IncidentPanelQuadrature(
+        subdivisions=args.subdivisions, max_response_evaluations=args.max_responses,
+        depth_partition_strategy=args.depth_partition_strategy,
+        max_bin_response_evaluations=args.max_bin_responses, max_depth_samples=args.max_depth_samples,
+    )
+    depth_options = DepthCrossingQuadrature(max_depth_knots=args.max_depth_knots)
     pins = _pins(args.source_report)
     references = _references()
     bundle = load_proton_grid_sources(args.source_report, args.source_sha256)
@@ -110,6 +121,7 @@ def main() -> None:
         kernel=tables.secondary_proton_kernel, thickness_g_cm2=.1,
         output_energy_centers_mev=centers, options=options,
         depth_steps=args.depth_steps, survival_integration_steps=64,
+        depth_quadrature=depth_options,
     )
     elapsed = perf_counter() - start
     if elapsed > args.max_seconds:
@@ -160,6 +172,7 @@ def main() -> None:
         "source_metadata": dict(bundle.metadata), "options": asdict(options),
         "output_centers": centers, "comparison_window": window, "shield_g_cm2": .1,
         "depth_steps": args.depth_steps, "survival_integration_steps": 64, "elapsed_s": elapsed,
+        "depth_options": asdict(depth_options),
         "input_sha256": pins, "hashes_unchanged": True, "status": "INCOMPLETE",
         "source_grids_remapped": False, "implicit_time_factor_applied": False,
         "physical_accuracy_verified": False, "depth_quadrature_convergence_verified": False,

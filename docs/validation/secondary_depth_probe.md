@@ -263,6 +263,16 @@ SHA256 `31f1821755b18e648f161797939972d3514011a8689ec33397ce53c087bebd9d`.
 The audit did not recompute any transport response; complete local coverage
 does not set full-source, physical-accuracy or release flags to true.
 
+## Subsequent scheduling follow-up
+
+The [original-bin depth scheduler](secondary_bin_local_depth.md) now retains
+each original bin's full reachable partition separately. Its ten responses
+at these same five energies agree with the saved full-union calculations at
+roundoff level, with substantially less measured work. This is a new opt-in
+numerical schedule, not removal of physical events or qualification of the
+complete source integral. The historical findings below remain valid for the
+default shared-partition policy.
+
 ## What this can and cannot close
 
 Despite the small depth 24-to-48 changes, both base rules may miss the

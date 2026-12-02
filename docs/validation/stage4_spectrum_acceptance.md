@@ -1,6 +1,14 @@
 # Stage 4 spectrum acceptance harness
 
 Latest implementation/validation follow-up (2026-12-02):
+[original-bin depth scheduling](secondary_bin_local_depth.md) retains each
+bin's full reachable crossings without applying every other bin's events to it.
+The authenticated five-energy pilot passes all 15 local comparisons, with
+roughly 9.9 times less observed response time. This opt-in schedule does not
+change source nodes or physical operators; full-source convergence and model
+qualification remain separate open gates.
+
+Previous implementation/validation follow-up (2026-12-02):
 [secondary depth probe](secondary_depth_probe.md) compares 24/48 base depth
 steps with identical six-source inputs and separately inventories crossing
 geometry. Its five-energy crossing pilot completed across two bounded runs.

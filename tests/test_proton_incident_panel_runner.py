@@ -124,7 +124,7 @@ def test_depth_48_reaches_operator_and_report_without_changing_other_inputs(
     }
 
 
-@pytest.mark.parametrize("value", ("48.0", "0", "-1", "96"))
+@pytest.mark.parametrize("value", ("48.0", "0", "-1", "192"))
 def test_invalid_depth_is_rejected_before_calculation(
     runner: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str,
 ) -> None:
@@ -134,6 +134,27 @@ def test_invalid_depth_is_rejected_before_calculation(
         runner.main()
     assert exc.value.code == 2
     assert not calls and not output.exists()
+
+
+def test_bin_depth_options_and_independent_budgets_reach_operator(
+    runner: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    output, calls = _setup(runner, monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "argv", [*sys.argv,
+        "--depth-partition-strategy", "per_output_bin_active_cells", "--depth-steps", "96",
+        "--max-bin-responses", "12345", "--max-depth-samples", "234567", "--max-depth-knots", "8192",
+    ])
+    runner.main()
+    options = calls[0]["options"]
+    assert options.depth_partition_strategy == "per_output_bin_active_cells"
+    assert options.max_bin_response_evaluations == 12345
+    assert options.max_depth_samples == 234567
+    assert calls[0]["depth_steps"] == 96
+    assert calls[0]["depth_quadrature"].max_depth_knots == 8192
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["depth_options"]["max_depth_knots"] == 8192
+    assert report["options"]["depth_partition_strategy"] == "per_output_bin_active_cells"
+    assert report["normative_export_allowed"] is False
 
 
 @pytest.mark.parametrize("kind", ("bin_edges", "paired_chain"))
