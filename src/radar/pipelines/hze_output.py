@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from radar.core.products import SpectrumProduct
-from radar.core.types import AssessmentMode, RadiationSource
+from radar.core.types import AssessmentMode, Particle, RadiationProductKind, RadiationSource
 from radar.output_tables import (
     OutputTable, OutputTableColumn, OutputTableKind, TableCell,
     output_table_from_rows, spectrum_output_table,
 )
 from radar.pipelines.srim_hze import SrimHzePipelineResult
 from radar.pipelines.catima_hze import CatimaHzePipelineResult
+from radar.proton_let_tables import proton_let_diagnostic_output_table
+from radar.shielding.proton_let_diagnostic import ProtonLetDiagnostic, calculate_proton_let_diagnostic
+from radar.shielding.proton_si_let import ProtonSiLetTable
 
 
 def srim_shielding_output_tables(
@@ -25,7 +28,7 @@ def srim_shielding_output_tables(
 def hze_shielding_output_tables(
     *, source: RadiationSource, native_result: SrimHzePipelineResult | CatimaHzePipelineResult,
     shielded_products: tuple[SpectrumProduct, ...], let_products: tuple[SpectrumProduct, ...],
-    backend_id: str,
+    backend_id: str, diagnostic_proton_si: ProtonSiLetTable | None = None,
 ) -> tuple[OutputTable, ...]:
     """Export spectra plus a non-normalized particle balance for each HZE case.
 
@@ -65,6 +68,30 @@ def hze_shielding_output_tables(
                 title=product.label or f"{source.value} {category} Al {thickness:g} g/cm2",
                 spectrum=spectrum, metadata=metadata,
             ))
+    if diagnostic_proton_si is not None:
+        # Native HZE replaces the heavy-ion path only. Select the same-run
+        # shielded TOTAL protons, never a bare primary or an HZE LET product.
+        mode = native_result.assessment_mode
+        kind = (RadiationProductKind.MISSION_FLUENCE if mode is AssessmentMode.CUMULATIVE
+                else (RadiationProductKind.PEAK_FLUX if source is RadiationSource.SEP
+                      else RadiationProductKind.MAXIMUM_FLUX))
+        total_marker = f"{source.value}_proton_al_shielding_primary_survival_secondary"
+        totals = [(i, p) for i, p in enumerate(shielded_products)
+                  if p.spectrum.particle is Particle.PROTON and p.kind is kind
+                  and total_marker in p.spectrum.model.split("+")]
+        diag_meta = {**metadata, "input_component": f"{source.value}_proton_total_energy_behind_al"}
+        if len(totals) == 1:
+            i, p = totals[0]
+            diagnostic = calculate_proton_let_diagnostic(p.spectrum, diagnostic_proton_si)
+            diag_meta["input_table_id"] = f"{prefix}_energy_{i}"
+        else:
+            diagnostic = ProtonLetDiagnostic(None, (
+                f"expected one selected shielded TOTAL {source.value} proton input; found {len(totals)}",
+            ))
+        tables.append(proton_let_diagnostic_output_table(
+            table_id=f"{prefix}_{source.value}_proton_let_behind_al",
+            diagnostic=diagnostic, mode=mode, source=source, thickness=thickness, metadata=diag_meta,
+        ))
     # Keep individual-ion LET available without adding it a second time to the
     # aggregate assessment product. Table labels/roles distinguish the two.
     for case in native_result.cases:

@@ -51,11 +51,13 @@ from radar.gcr.pipeline_shielding import (
 )
 from radar.gcr.source_spectra import GcrSourceSpectra
 from radar.output_tables import OutputTable
+from radar.pipelines.shield_ids import shield_table_id_token
 from radar.pipelines.hze_output import hze_shielding_output_tables
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
 )
 from radar.shielding.resources import load_normative_shielding_tables
+from radar.shielding.proton_si_let import ProtonSiLetTable
 from radar.shielding.proton_al import validate_proton_output_energy_centers
 from radar.solar_activity.model import build_calculation_solar_activity
 
@@ -248,10 +250,6 @@ def _calculate_source_spectra_if_supported(
     return cast("Callable[[GcrModelInput], GcrSourceSpectra]", method)(model_input)
 
 
-def _table_id_float_token(value: float) -> str:
-    return f"{value:.12g}".replace("-", "m").replace(".", "_")
-
-
 def _prefixed_output_tables(
     *,
     prefix: str,
@@ -277,7 +275,7 @@ def _shielding_table_prefix(
     thickness_g_cm2: float,
     product_kind: RadiationProductKind,
 ) -> str:
-    return f"gcr_t{_table_id_float_token(thickness_g_cm2)}_{product_kind.value}"
+    return f"gcr_t{shield_table_id_token(thickness_g_cm2)}_{product_kind.value}"
 
 
 def _gcr_pipeline_output_tables(
@@ -539,6 +537,7 @@ def calculate_gcr_pipeline(
     if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
         raise ValueError("Explicit SrimHzeTransportOptions are required.")
     selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    diagnostic_proton_si: ProtonSiLetTable | None = None
     if selected_hze is not None:
         if config.methodology.profile is not MethodologyProfile.OST_134_1044_2007:
             raise ValueError("Explicit HZE transport is available only in the OST profile.")
@@ -728,6 +727,8 @@ def calculate_gcr_pipeline(
             if selected_hze is None
             else load_normative_shielding_tables(include_hze=False)
         )
+        if selected_hze is not None and config.methodology.include_mixed_let_diagnostic:
+            diagnostic_proton_si = tables.proton_si_let
         shielding_input_products = select_products_for_assessment_mode(
             on_orbit_products,
             config.assessment_mode,
@@ -874,6 +875,7 @@ def calculate_gcr_pipeline(
             output_tables += hze_shielding_output_tables(
                 source=RadiationSource.GCR,
                 native_result=native_result, backend_id=selected_hze.backend_id,
+                diagnostic_proton_si=diagnostic_proton_si,
                 shielded_products=select_products_for_assessment_mode(
                     shielding_result.shielded_products, config.assessment_mode),
                 let_products=select_products_for_assessment_mode(

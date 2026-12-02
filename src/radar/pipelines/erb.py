@@ -24,8 +24,10 @@ from radar.erb.model import (
 from radar.erb.output_tables import (
     erb_electron_shielding_output_tables,
     erb_product_output_tables,
+    erb_proton_let_output_table,
     erb_proton_shielding_output_tables,
 )
+from radar.erb.proton_let import ErbProtonLetDiagnostic, calculate_erb_proton_let_diagnostic
 from radar.erb.shielding import (
     ErbElectronShieldingResult,
     ErbProtonShieldingResult,
@@ -33,12 +35,14 @@ from radar.erb.shielding import (
     calculate_erb_proton_shielding_spectrum,
 )
 from radar.output_tables import OutputTable
+from radar.pipelines.shield_ids import shield_table_id_token
 from radar.shielding.resources import load_normative_shielding_tables
 from radar.solar_activity.model import build_calculation_solar_activity
 
 ERB_PIPELINE_COMPONENT = "erb_pipeline"
 ERB_MODEL_COMPONENT = "erb_model"
 ERB_SHIELDING_COMPONENT = "erb_shielding"
+ERB_LET_COMPONENT = "erb_proton_let_diagnostic"
 ERB_OUTPUT_TABLES_COMPONENT = "erb_output_tables"
 ERB_SHIELDING_MODEL = "erb_al_shielding"
 ERB_SHIELDING_MODEL_VERSION = "al_spherical_csda_proton_secondary_electron_primary_v1"
@@ -63,10 +67,6 @@ def _merge_incomplete_reasons(
     return tuple(dict.fromkeys(reason for group in reason_groups for reason in group))
 
 
-def _table_id_float_token(value: float) -> str:
-    return f"{value:.12g}".replace("-", "m").replace(".", "_")
-
-
 def _prefixed_output_tables(
     *,
     prefix: str,
@@ -80,7 +80,7 @@ def _shielding_table_prefix(
     thickness_g_cm2: float,
     product_kind: RadiationProductKind,
 ) -> str:
-    return f"erb_t{_table_id_float_token(thickness_g_cm2)}_{product_kind.value}"
+    return f"erb_t{shield_table_id_token(thickness_g_cm2)}_{product_kind.value}"
 
 
 def _structured_chain_derives_from(
@@ -127,6 +127,7 @@ class ErbShieldingPipelineProduct:
     source_product: SpectrumProduct
     result: ErbProtonShieldingResult | ErbElectronShieldingResult
     shielded_product: SpectrumProduct
+    proton_let: ErbProtonLetDiagnostic | None = None
 
 
 def _calculate_erb_shielding_by_thickness(
@@ -148,6 +149,7 @@ def _calculate_erb_shielding_by_thickness(
 
     for thickness_g_cm2 in thicknesses_g_cm2:
         for product in shielding_products:
+            diagnostic = None
             if product.spectrum.particle is Particle.PROTON:
                 proton_result = calculate_erb_proton_shielding_spectrum(
                     spectrum=product.spectrum,
@@ -156,6 +158,12 @@ def _calculate_erb_shielding_by_thickness(
                 )
                 result: ErbProtonShieldingResult | ErbElectronShieldingResult = proton_result
                 shielded_spectrum = proton_result.total
+                if product.kind in (
+                    RadiationProductKind.MAXIMUM_FLUX, RadiationProductKind.MISSION_FLUENCE,
+                ):
+                    diagnostic = calculate_erb_proton_let_diagnostic(
+                        shielded_spectrum, tables.proton_si_let,
+                    )
             elif product.spectrum.particle is Particle.ELECTRON:
                 electron_result = calculate_erb_electron_shielding_spectrum(
                     spectrum=product.spectrum,
@@ -179,6 +187,7 @@ def _calculate_erb_shielding_by_thickness(
                     source_product=product,
                     result=result,
                     shielded_product=shielded_product,
+                    proton_let=diagnostic,
                 )
             )
 
@@ -215,6 +224,10 @@ def _erb_pipeline_output_tables(
                 result,
                 include_components=False,
             )
+            if shielding_result.proton_let is not None:
+                shielding_tables = (*shielding_tables, erb_proton_let_output_table(
+                    result, shielding_result.proton_let,
+                ))
         elif isinstance(result, ErbElectronShieldingResult):
             shielding_tables = erb_electron_shielding_output_tables(result)
         else:
@@ -460,6 +473,20 @@ def calculate_erb_pipeline(
             products=shielding_input_products,
             thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
         )
+        diagnostics = [item.proton_let for item in shielding_by_thickness if item.proton_let]
+        diagnostic_reasons = tuple(dict.fromkeys(r for d in diagnostics for r in d.reasons))
+        if len(diagnostics) != len(config.shielding.thicknesses_g_cm2):
+            diagnostic_reasons += ("expected one selected ERB proton LET input per shield",)
+        calculation_result = calculation_result.set_component_status(
+            ERB_LET_COMPONENT,
+            ComponentStatus.INCOMPLETE if diagnostic_reasons else ComponentStatus.COMPLETED,
+        )
+        if diagnostic_reasons:
+            calculation_result = calculation_result.add_log_entry(
+                level=LogLevel.WARNING, stage=ERB_LET_COMPONENT,
+                message="ERB proton LET diagnostic is incomplete; not used in dose or SEE.",
+                details={"reasons": "; ".join(diagnostic_reasons)},
+            )
         shielded_products = tuple(
             shielding_result.shielded_product for shielding_result in shielding_by_thickness
         )

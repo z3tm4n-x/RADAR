@@ -13,6 +13,7 @@ from radar.project_io import (
     read_project_file,
     save_project_file,
 )
+from radar.spectral_coverage import spectral_coverage_table
 from radar.standard_output_tables import (
     DoseByThicknessPoint,
     SourceContribution,
@@ -106,6 +107,7 @@ def test_main_init_creates_project_file(tmp_path, capsys) -> None:
     assert restored.calculation_result is None
     assert restored.calculation_config.mission.launch_year == 2028
     assert restored.calculation_config.mission.lifetime_years == 7
+    assert restored.calculation_config.kp == 3
     assert restored.calculation_config.orbit.perigee_altitude_km == 35786.0
     assert "Файл проекта RADAR создан" in captured.out
 
@@ -343,6 +345,7 @@ def test_main_run_overwrites_input_project_file(
     assert exit_code == 0
     assert restored.created_at == created_at.isoformat()
     assert restored.calculation_result is not None
+    assert restored.calculation_config.kp == 4  # Persisted projects keep their own Kp.
     assert "Расчёт проекта RADAR сохранён" in captured.out
 
 
@@ -382,6 +385,27 @@ def test_main_run_reports_missing_input_file(tmp_path, capsys) -> None:
     assert exit_code == 1
     assert "Ошибка RADAR: файл не найден" in captured.err
     assert str(input_path) in captured.err
+
+
+@pytest.mark.parametrize("with_coverage", [True, False])
+def test_show_spectral_coverage_reads_saved_facts_without_modifying_file(
+    tmp_path, capsys, with_coverage,
+) -> None:
+    config = _calculation_config()
+    result = CalculationResult(config=config)
+    if with_coverage:
+        result = result.set_output_table(spectral_coverage_table(result))
+    path = tmp_path / "saved.json"
+    save_project_file(path, config, calculation_result=result)
+    before = path.read_bytes()
+    assert main(["show", str(path), "--spectral-coverage"]) == 0
+    text = capsys.readouterr().out
+    if with_coverage:
+        assert "№9 all_proton_energy | нет таблицы" in text
+        assert "Нормативный выпуск: не разрешён" in text
+    else:
+        assert "нет сохранённого реестра" in text and "№9" not in text
+    assert path.read_bytes() == before
 
 
 def test_main_show_project_without_result(tmp_path, capsys) -> None:

@@ -84,7 +84,8 @@ def test_execute_propagates_one_option_to_both_pipelines_without_changing_erb(
         )
         return SimpleNamespace(
             calculation_result=result, source_products=(), on_orbit_products=(),
-            shielded_products=(), let_products=(), production_release_products=refuse_release,
+            shielding_let_by_thickness=(), shielded_products=(), let_products=(),
+            production_release_products=refuse_release,
         )
 
     monkeypatch.setattr(execution, "calculate_sep_pipeline", lambda **kw: stub_pipeline("sep", **kw))

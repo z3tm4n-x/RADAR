@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from zipfile import BadZipFile
 
-from radar.core.constants import DEFAULT_SEP_EXCEEDANCE_PROBABILITY
+from radar.core.constants import DEFAULT_KP, DEFAULT_SEP_EXCEEDANCE_PROBABILITY
 from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig, ShieldingConfig
 from radar.core.result import InputDataInfo
 from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, SolarActivityLevel
@@ -16,6 +16,7 @@ from radar.core.units import Unit
 from radar.project_file import ProjectFile
 from radar.project_io import calculate_project_file, read_project_file, save_project_file
 from radar.shielding.hze_policy import CatimaHzeTransportOptions, SrimHzeTransportOptions
+from radar.spectral_coverage import COVERAGE_TABLE_ID
 
 _GEO_ALTITUDE_KM = 35786.0
 
@@ -159,8 +160,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     init_parser.add_argument(
         "--kp",
         type=int,
-        default=4,
-        help="индекс Kp",
+        default=DEFAULT_KP,
+        help="индекс Kp; по умолчанию %(default)s",
     )
 
     init_parser.add_argument(
@@ -219,6 +220,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "input",
         type=Path,
         help="файл проекта RADAR",
+    )
+    show_parser.add_argument(
+        "--spectral-coverage", action="store_true",
+        help="показать сохранённые спектральные выходы по ТЗ и причины неполноты, без пересчёта",
     )
 
     return parser
@@ -404,6 +409,33 @@ def _run_show_command(args: argparse.Namespace) -> int:
     """Run show command."""
 
     project_file = read_project_file(args.input)
+    if args.spectral_coverage:
+        result = project_file.calculation_result
+        tables = result.output_tables if result is not None else ()
+        coverage = next((t for t in tables if t.table_id == COVERAGE_TABLE_ID), None)
+        if coverage is None:
+            print("В файле нет сохранённого реестра спектров. Для его получения нужен новый расчёт.")
+            return 0
+        mode = project_file.calculation_config.assessment_mode.value
+        print(f"Спектральные выходы по ТЗ; режим: {mode}")
+        statuses = {
+            "available": "доступен", "incomplete": "неполный", "missing": "нет таблицы",
+            "unavailable": "нет численных данных", "ambiguous": "неоднозначный выход",
+            "not_requested": "диагностика отключена",
+        }
+        column_keys = tuple(col.key for col in coverage.columns)
+        for row in coverage.rows:
+            fields = dict(zip(column_keys, row.cells, strict=True))
+            label = statuses.get(str(fields["status"]), str(fields["status"]))
+            if fields["role"] == "diagnostic_peak_envelope":
+                label += "; сумма раздельных пиков, не одновременный максимум"
+            print(f"Al {fields['thickness_g_cm2']} г/см² | №{fields['item']} "
+                  f"{fields['product']} | {label} | {fields['table_id'] or '—'}")
+            if fields["reason"]:
+                print(f"  {fields['reason']}")
+        allowed = result is not None and result.is_release_ready()
+        print(f"Нормативный выпуск: {'разрешён' if allowed else 'не разрешён'}")
+        return 0
     _print_project_summary(project_file)
     return 0
 

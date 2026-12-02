@@ -1,3 +1,6 @@
+import json
+import math
+
 import pytest
 
 from radar.calculation import SINGLE_EVENT_EFFECTS_COMPONENT, execute_calculation
@@ -299,6 +302,55 @@ def test_peak_calculation_outputs_only_peak_spectra_and_never_relabels_dose(
         and dict(entry.details).get("status") == "explicitly_unavailable"
         for entry in peak_calculation_result.log.entries
     )
+
+
+@pytest.mark.parametrize("fixture_name", ["calculation_result", "peak_calculation_result"])
+def test_required_behind_shield_outputs_integrate_to_source_tables(
+    request: pytest.FixtureRequest, fixture_name: str,
+) -> None:
+    """Reconstruct both integrals from the *published* individual tables, not the helper."""
+    result: CalculationResult = request.getfixturevalue(fixture_name)
+    peak = result.config.assessment_mode is AssessmentMode.PEAK
+    thickness = result.config.shielding.thicknesses_g_cm2[0]
+    for key, suffix, sources in (
+        ("all_proton_energy", "proton_total_energy_behind_al", ("sep", "gcr", "erb")),
+        ("all_hze_let", "hze_aggregate_let_behind_al", ("sep", "gcr")),
+    ):
+        total, = [t for t in result.output_tables if dict(t.metadata).get("required_product") == key]
+        meta = dict(total.metadata)
+        assert total.rows and meta["completeness"] == "incomplete"
+        assert meta["temporal_semantics"] == (
+            "sum_of_source_peak_envelopes" if peak else "mission_fluence_sum"
+        )
+        edges = json.loads(meta["bin_edges"])
+        inputs = [
+            next(t for t in result.output_tables if t.table_id.endswith(f"_{s}_{suffix}"))
+            for s in sources
+        ]
+        emitted = tuple(float(row.cells[1]) for row in total.rows)  # type: ignore[arg-type]
+        total_area = math.fsum(y * (b-a) for y, a, b in zip(emitted, edges[:-1], edges[1:], strict=True))
+        contributions: list[float] = []
+        for item in inputs:
+            own_edges = json.loads(dict(item.metadata)["bin_edges"])
+            contributions.extend(
+                float(row.cells[1]) * max(0, min(edges[-1], b) - max(edges[0], a))  # type: ignore[arg-type]
+                for row, a, b in zip(item.rows, own_edges[:-1], own_edges[1:], strict=True)
+            )
+        assert total_area > 0
+        assert total_area == pytest.approx(math.fsum(contributions), rel=5e-14, abs=0)
+        assert total.columns[1].unit == inputs[0].columns[1].unit
+        assert float(meta["shielding_areal_density_g_cm2"]) == thickness
+    erb_let, = [t for t in result.output_tables if t.table_id.endswith("_erb_proton_let_behind_al")]
+    assert dict(erb_let.metadata)["let_role"] == "proton_diagnostic"
+    coverage, = [t for t in result.output_tables if t.table_id == "required_spectral_coverage"]
+    assert len(coverage.rows) == 11
+    fields = [c.key for c in coverage.columns]
+    emitted_ids = {t.table_id for t in result.output_tables if t.rows}
+    for row in coverage.rows:
+        assert row.cells[fields.index("table_id")] in emitted_ids
+        assert row.cells[fields.index("status")] == "incomplete"
+    assert result.component_status(coverage.table_id) is ComponentStatus.INCOMPLETE
+    assert not result.is_release_ready()
 
 
 def test_execute_calculation_result_can_be_saved_in_project_file(

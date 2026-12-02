@@ -27,6 +27,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.output_tables import OutputTable
+from radar.pipelines.shield_ids import shield_table_id_token
 from radar.pipelines.hze_output import hze_shielding_output_tables
 from radar.sep.model import (
     SepModelInput,
@@ -50,6 +51,7 @@ from radar.sep.pipeline_shielding import (
     calculate_sep_shielding_let_products,
 )
 from radar.shielding.resources import load_normative_shielding_tables
+from radar.shielding.proton_si_let import ProtonSiLetTable
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
 )
@@ -131,10 +133,6 @@ def _validate_sep_pipeline_spectrum(spectrum: Spectrum1D) -> None:
     validate_sep_energy_spectrum(spectrum)
 
 
-def _table_id_float_token(value: float) -> str:
-    return f"{value:.12g}".replace("-", "m").replace(".", "_")
-
-
 def _prefixed_output_tables(
     *,
     prefix: str,
@@ -152,7 +150,7 @@ def _shielding_table_prefix(
     product_kind: RadiationProductKind,
 ) -> str:
     return (
-        f"sep_t{_table_id_float_token(thickness_g_cm2)}_"
+        f"sep_t{shield_table_id_token(thickness_g_cm2)}_"
         f"{product_kind.value}"
     )
 
@@ -456,6 +454,7 @@ def calculate_sep_pipeline(
     if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
         raise ValueError("Explicit SrimHzeTransportOptions are required.")
     selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    diagnostic_proton_si: ProtonSiLetTable | None = None
     if selected_hze is not None:
         if config.methodology.profile is not MethodologyProfile.OST_134_1044_2007:
             raise ValueError("Explicit HZE transport is available only in the OST profile.")
@@ -647,6 +646,8 @@ def calculate_sep_pipeline(
             if selected_hze is None
             else load_normative_shielding_tables(include_hze=False)
         )
+        if selected_hze is not None and config.methodology.include_mixed_let_diagnostic:
+            diagnostic_proton_si = tables.proton_si_let
         if selected_hze is None:
             shielding_let_by_thickness = calculate_sep_shielding_let_products(
                 products=shielding_input_products,
@@ -790,6 +791,7 @@ def calculate_sep_pipeline(
             output_tables += hze_shielding_output_tables(
                 source=RadiationSource.SEP,
                 native_result=native_result, backend_id=selected_hze.backend_id,
+                diagnostic_proton_si=diagnostic_proton_si,
                 shielded_products=select_products_for_assessment_mode(
                     shielding_result.shielded_products, config.assessment_mode),
                 let_products=select_products_for_assessment_mode(

@@ -222,8 +222,8 @@ def proton_energy_spectrum_to_let_spectrum(
 ) -> Spectrum1D:
     """Convert shielded proton energy spectrum to a LET spectrum in silicon."""
 
-    if spectrum.source not in (RadiationSource.SEP, RadiationSource.GCR):
-        msg = "Proton LET conversion supports SEP and GCR spectra only."
+    if spectrum.source not in (RadiationSource.SEP, RadiationSource.GCR, RadiationSource.ERB):
+        msg = "Proton LET conversion requires a SEP, GCR or ERB proton spectrum."
         raise ValueError(msg)
 
     if spectrum.particle is not Particle.PROTON:

@@ -256,7 +256,8 @@ def test_erb_pipeline_records_output_tables() -> None:
     assert dict(tables[1].metadata)["particle"] == "electron"
 
 
-def test_erb_pipeline_records_integrated_proton_shielding_tables() -> None:
+@pytest.mark.parametrize("mode", [AssessmentMode.CUMULATIVE, AssessmentMode.PEAK])
+def test_erb_pipeline_records_integrated_proton_shielding_tables(mode: AssessmentMode) -> None:
     from radar.erb.igrf import IgrfCoefficients
     from radar.erb.model import OstErbModel
 
@@ -266,6 +267,10 @@ def test_erb_pipeline_records_integrated_proton_shielding_tables() -> None:
         mission=mission,
         orbit=orbit,
         shielding=ShieldingConfig(thicknesses_g_cm2=(0.1,)),
+        assessment_mode=mode,
+        dose_quantity=(DoseQuantity.DOSE_RATE if mode is AssessmentMode.PEAK
+                       else DoseQuantity.ACCUMULATED_DOSE),
+        dose_unit=Unit.RAD_PER_SECOND if mode is AssessmentMode.PEAK else Unit.RAD,
     )
 
     model = OstErbModel(
@@ -285,19 +290,21 @@ def test_erb_pipeline_records_integrated_proton_shielding_tables() -> None:
         for table in pipeline_result.calculation_result.output_tables
     )
 
-    assert len(table_ids) == 4
+    assert len(table_ids) == 5
+    kind = "maximum_flux" if mode is AssessmentMode.PEAK else "mission_fluence"
+    other_kind = "mission_fluence" if mode is AssessmentMode.PEAK else "maximum_flux"
     assert "erb_proton_mean_flux_mean_differential_flux_on_orbit" not in table_ids
     assert "erb_electron_mean_flux_mean_differential_flux_on_orbit" not in table_ids
     assert "erb_t0_1_mean_flux_erb_proton_total_energy_behind_al" not in table_ids
-    assert "erb_t0_1_maximum_flux_erb_proton_total_energy_behind_al" not in table_ids
+    assert f"erb_t0_1_{other_kind}_erb_proton_total_energy_behind_al" not in table_ids
     assert (
-        "erb_t0_1_mission_fluence_erb_proton_total_energy_behind_al"
+        f"erb_t0_1_{kind}_erb_proton_total_energy_behind_al"
         in table_ids
     )
     assert "erb_t0_1_mean_flux_erb_electron_primary_energy_behind_al" not in table_ids
-    assert "erb_t0_1_maximum_flux_erb_electron_primary_energy_behind_al" not in table_ids
+    assert f"erb_t0_1_{other_kind}_erb_electron_primary_energy_behind_al" not in table_ids
     assert (
-        "erb_t0_1_mission_fluence_erb_electron_primary_energy_behind_al"
+        f"erb_t0_1_{kind}_erb_electron_primary_energy_behind_al"
         in table_ids
     )
     assert len(pipeline_result.shielded_products) == 2
@@ -305,6 +312,21 @@ def test_erb_pipeline_records_integrated_proton_shielding_tables() -> None:
         product.spectrum.particle is Particle.ELECTRON
         for product in pipeline_result.shielded_products
     ) == 1
+    diagnostic = next(table for table in pipeline_result.calculation_result.output_tables
+                      if table.table_id == f"erb_t0_1_{kind}_erb_proton_let_behind_al")
+    meta = dict(diagnostic.metadata)
+    assert diagnostic.rows
+    assert meta["completeness"] == "incomplete"
+    assert meta["source"] == "erb" and meta["let_role"] == "proton_diagnostic"
+    assert meta["assessment_mode"] == mode.value
+    assert meta["thickness_g_cm2"] == "0.1"
+    assert meta["normative_export_allowed"] == "false"
+    assert "stopping/proton_si_let.csv" in meta["model_dataset_refs"]
+    assert (
+        diagnostic.columns[1].unit == (Unit.DIFFERENTIAL_LET_FLUX if mode is AssessmentMode.PEAK
+                                       else Unit.DIFFERENTIAL_LET_FLUENCE).value
+    )
+    assert all(product.spectrum.let_role is None for product in pipeline_result.products)
 
 
 def test_erb_pipeline_result_validates_spectra() -> None:

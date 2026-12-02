@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from radar.aggregate_outputs import aggregate_spectral_output_tables
+from radar.spectral_coverage import coverage_blocks_required_spectra, spectral_coverage_table
 from radar.core.log import LogLevel
 from radar.core.profiles import MethodologyProfile
 from radar.core.project import CalculationConfig
@@ -733,6 +735,9 @@ def _set_normative_release_state(
     if result.component_status("dose_pipeline") is not ComponentStatus.COMPLETED:
         reasons.append("dose calculation is not complete for the selected assessment mode")
 
+    if result.component_status("required_spectral_coverage") is not ComponentStatus.COMPLETED:
+        reasons.append("required spectral outputs are incomplete; see required_spectral_coverage")
+
     if (
         result.component_status(SINGLE_EVENT_EFFECTS_COMPONENT)
         is not ComponentStatus.COMPLETED
@@ -833,6 +838,17 @@ def execute_calculation(
             continue
 
         result = _set_placeholder_source_state(result, registration)
+
+    for table in aggregate_spectral_output_tables(
+        config, sep=sep_pipeline_result, gcr=gcr_pipeline_result, erb=erb_pipeline_result,
+    ):
+        result = result.set_output_table(table)
+    coverage = spectral_coverage_table(result)
+    result = result.set_output_table(coverage).set_component_status(
+        coverage.table_id,
+        ComponentStatus.INCOMPLETE if coverage_blocks_required_spectra(coverage)
+        else ComponentStatus.COMPLETED,
+    )
 
     result = _set_dose_pipeline_state(
         result=result,

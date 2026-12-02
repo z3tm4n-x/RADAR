@@ -12,9 +12,11 @@ from math import isfinite
 
 from radar.core.products import SpectrumProduct
 from radar.core.source_products import validate_product_allowed_for_source
-from radar.core.types import Particle, RadiationSource
+from radar.core.types import AssessmentMode, Particle, RadiationSource, SpectrumQuantity
+from radar.erb.proton_let import ErbProtonLetDiagnostic
 from radar.erb.shielding import ErbElectronShieldingResult, ErbProtonShieldingResult
 from radar.output_tables import OutputTable, spectrum_output_table
+from radar.proton_let_tables import proton_let_diagnostic_output_table
 
 ERB_OUTPUT_LOCATION_ON_ORBIT = "on_orbit"
 ERB_OUTPUT_LOCATION_BEHIND_SHIELDING = "behind_shield"
@@ -200,6 +202,21 @@ def erb_electron_shielding_output_tables(
         ),
     )
 
+
+
+def erb_proton_let_output_table(
+    result: ErbProtonShieldingResult,
+    diagnostic: ErbProtonLetDiagnostic,
+) -> OutputTable:
+    """Keep unknown LET distinct from zero and out of dose/SEE products."""
+    return proton_let_diagnostic_output_table(
+        table_id="erb_proton_let_behind_al", diagnostic=diagnostic, source=RadiationSource.ERB,
+        thickness=result.thickness_g_cm2,
+        mode=(AssessmentMode.CUMULATIVE if result.total.quantity is SpectrumQuantity.DIFFERENTIAL_FLUENCE
+              else AssessmentMode.PEAK),
+        metadata={**_shielding_metadata(result=result, component="proton_let_diagnostic"),
+                  "input_component": "erb_proton_total_energy_behind_al"},
+    )
 
 
 def erb_proton_shielding_output_tables(
