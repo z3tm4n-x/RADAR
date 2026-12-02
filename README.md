@@ -29,6 +29,7 @@ RADAR — Radiation Analysis and Design Assessment Resource.
 В [проверке нормировки В.1](docs/validation/ost_main_gcr_normalization.md)
 приведены исправление площади в версии v4, сравнение ГСО с COSRAD и указание,
 какие старые спектры и дозовые вклады нужно пересчитать.
+Отдельно проверены [нижняя граница НЭК и сходимость спектров ГКЛ на LEO, GEO и HEO](docs/validation/gcr_v4_low_bound_and_orbit_density.md).
 
 В обычном расчёте для каждой защиты есть [реестр 11 спектральных выходов по ТЗ](docs/validation/required_spectral_outputs.md):
 ссылки на таблицы, причины неполноты и отличие суммы пиков источников от
