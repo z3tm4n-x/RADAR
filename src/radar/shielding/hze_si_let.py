@@ -15,12 +15,15 @@ from radar.core.types import (
     Particle,
     RadiationSource,
     SpectrumAxisKind,
+    SpectrumLocation,
     SpectrumOrdinateBasis,
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.shielding.point_let import map_point_source_to_let, point_let_image_range
 
 HZE_SI_LET_MODEL = "hze_si_let_histogram"
+GCR_ZERO_AL_POINT_LET_MODEL = "gcr_zero_al_point_to_si_let"
 HZE_SI_LET_MASS_NUMBER_MISMATCH_REASON_PREFIX = "HZE Si LET ion mass mismatch"
 
 _REQUIRED_COLUMNS = {
@@ -193,9 +196,10 @@ def _log_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
 
 
 def _default_let_centers(let_values: tuple[float, ...]) -> tuple[float, ...]:
-    min_let = min(let_values)
-    max_let = max(let_values)
+    return _grid_between(min(let_values), max(let_values), len(let_values))
 
+
+def _grid_between(min_let: float, max_let: float, n: int) -> tuple[float, ...]:
     if min_let <= 0.0:
         msg = "LET values must be positive."
         raise ValueError(msg)
@@ -203,11 +207,44 @@ def _default_let_centers(let_values: tuple[float, ...]) -> tuple[float, ...]:
     if min_let == max_let:
         return (min_let / 2.0, min_let, min_let * 2.0)
 
-    n = len(let_values)
     log_min = log(min_let)
     log_max = log(max_let)
 
     return tuple(exp(log_min + (log_max - log_min) * index / (n - 1)) for index in range(n))
+
+
+def is_gcr_zero_al_point_input(spectrum: Spectrum1D) -> bool:
+    """Only the identified zero-Al point-sampled GCR ion path uses this operator."""
+    return (
+        spectrum.source is RadiationSource.GCR and spectrum.particle is Particle.HZE
+        and spectrum.location is SpectrumLocation.BEHIND_SHIELD
+        and spectrum.shielding is not None and spectrum.shielding.material == "aluminium"
+        and spectrum.shielding.areal_density_g_cm2 == 0.0
+        and spectrum.ordinate_basis is SpectrumOrdinateBasis.POINT_SAMPLE
+    )
+
+
+def zero_al_point_let_centers(spectrum: Spectrum1D, table: HzeSiLetTable) -> tuple[float, ...]:
+    """Cover the image of the common energy interval, including interior Si extrema."""
+    image = point_let_image_range(energy=spectrum.x, table_energy=table.energy_mev_per_nucleon,
+                                  table_let=table.let_total_mev_cm2_mg)
+    if image is None:
+        # A display axis for the explicitly empty, incomplete result; not extrapolation.
+        image = min(table.let_total_mev_cm2_mg), max(table.let_total_mev_cm2_mg)
+        count = len(table.energy_mev_per_nucleon)
+    else:
+        low, high = table.energy_mev_per_nucleon[0], table.energy_mev_per_nucleon[-1]
+        count = max(2, sum(low <= e <= high for e in spectrum.x))
+    centers = _grid_between(*image, count)
+    if all(a < b for a, b in zip(centers, centers[1:])):
+        edges = _log_edges_from_centers(centers)
+        if (edges[0] <= image[0] <= image[1] <= edges[-1]
+                and all(left < c < right for left, c, right in zip(edges, centers, edges[1:]))):
+            return centers
+    # A nearly constant tabulated LET may span fewer floating-point numbers
+    # than the requested bins. Widen only the automatic display grid; the
+    # physical L(E) and its true preimages remain unchanged.
+    return (image[0] / 2.0, image[0], image[1] * 2.0)
 
 
 def _locate_bin(value: float, edges: tuple[float, ...]) -> int | None:
@@ -290,29 +327,51 @@ def hze_energy_spectrum_to_let_spectrum(
                 f"silicon LET table A={expected_mass_number}"
             )
 
-    energy_edges = (
-        spectrum.bin_edges
-        if spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE
-        else _log_edges_from_centers(spectrum.x)
-    )
-    assert energy_edges is not None
-    let_values = tuple(table.total_let_at_energy(energy) for energy in spectrum.x)
-
-    output_centers = let_centers
-    if output_centers is None:
-        output_centers = _default_let_centers(let_values)
-
-    output_edges = _log_edges_from_centers(output_centers)
-    output_counts = [0.0 for _ in output_centers]
-
-    for index, let_value in enumerate(let_values):
-        output_index = _locate_bin(let_value, output_edges)
-
-        if output_index is None:
-            continue
-
-        energy_width = energy_edges[index + 1] - energy_edges[index]
-        output_counts[output_index] += spectrum.y[index] * energy_width
+    extra: tuple[tuple[str, str], ...] = ()
+    reasons: list[str] = []
+    if is_gcr_zero_al_point_input(spectrum):
+        operator = GCR_ZERO_AL_POINT_LET_MODEL
+        output_centers = zero_al_point_let_centers(spectrum, table) if let_centers is None else let_centers
+        output_edges = _log_edges_from_centers(output_centers)
+        ledger = map_point_source_to_let(
+            energy=spectrum.x, ordinates=spectrum.y, table_energy=table.energy_mev_per_nucleon,
+            table_let=table.let_total_mev_cm2_mg, let_edges=output_edges,
+        )
+        output_counts = ledger.counts
+        low = max(spectrum.x[0], table.energy_mev_per_nucleon[0])
+        high = min(spectrum.x[-1], table.energy_mev_per_nucleon[-1])
+        extra = (
+            ("measure", "piecewise_linear_point_source_on_Si_intersection"),
+            ("si_interpolation", "piecewise_linear_total_let_all_preimages"),
+            ("ledger_scope", f"single_ion_Z={table.z}"),
+            ("energy_overlap_MeV_per_nucleon", f"{low:.17g}..{high:.17g}" if high > low else "empty"),
+            ("source_integral", repr(ledger.source_integral)),
+            ("supported_integral", repr(ledger.supported_integral)),
+            ("outside_si_table_integral", repr(ledger.outside_table_integral)),
+            ("below_let_window_integral", repr(ledger.below_let_integral)),
+            ("above_let_window_integral", repr(ledger.above_let_integral)),
+            ("mapped_integral", repr(ledger.mapped_integral)),
+            ("integral_unit", "cm^-2" if spectrum.quantity in _FLUENCE_QUANTITIES else "cm^-2 s^-1"),
+        )
+        if high <= low or low != spectrum.x[0] or high != spectrum.x[-1]:
+            reasons.append(f"GCR LET energy domain incomplete: Z={table.z} Si table does not cover the full source interval")
+        if ledger.below_let_integral or ledger.above_let_integral:
+            reasons.append(f"GCR Si LET window excludes part of the supported Z={table.z} particle measure")
+    else:
+        operator = HZE_SI_LET_MODEL
+        energy_edges = (spectrum.bin_edges if spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE
+                        else _log_edges_from_centers(spectrum.x))
+        assert energy_edges is not None
+        let_values = tuple(table.total_let_at_energy(energy) for energy in spectrum.x)
+        output_centers = _default_let_centers(let_values) if let_centers is None else let_centers
+        output_edges = _log_edges_from_centers(output_centers)
+        legacy_counts = [0.0 for _ in output_centers]
+        for index, let_value in enumerate(let_values):
+            output_index = _locate_bin(let_value, output_edges)
+            if output_index is not None:
+                energy_width = energy_edges[index + 1] - energy_edges[index]
+                legacy_counts[output_index] += spectrum.y[index] * energy_width
+        output_counts = tuple(legacy_counts)
 
     output_values = tuple(
         count / (output_edges[index + 1] - output_edges[index])
@@ -328,19 +387,20 @@ def hze_energy_spectrum_to_let_spectrum(
         y_unit=output_unit,
         quantity=output_quantity,
         particle=Particle.HZE,
-        model=model or f"{spectrum.model}+Z{table.z}_{table.symbol}+{HZE_SI_LET_MODEL}",
+        model=model or f"{spectrum.model}+Z{table.z}_{table.symbol}+{operator}",
         axis_kind=SpectrumAxisKind.LINEAR_ENERGY_TRANSFER,
         let_role=LetSpectrumRole.HZE_SPECIES,
         ordinate_basis=SpectrumOrdinateBasis.BIN_AVERAGE,
         bin_edges=output_edges,
         transformation=TransformationStep(
-            name=HZE_SI_LET_MODEL,
+            name=operator,
             version="1",
             parameters=(
                 ("target", "silicon"),
                 ("z", str(table.z)),
                 ("stopping_component_used", "legacy_table_total"),
                 ("direct_ionization_let_convention", "not_qualified"),
+                *extra,
             ),
         ),
         additional_dataset_refs=("stopping/hze_si_let.csv",),
@@ -349,6 +409,7 @@ def hze_energy_spectrum_to_let_spectrum(
         output = mark_spectrum_incomplete(
             output,
             "HZE silicon LET dataset is quarantined after integrity audit",
+            *reasons,
         )
     if mass_number_mismatch_reason is not None:
         output = mark_spectrum_incomplete(output, mass_number_mismatch_reason)

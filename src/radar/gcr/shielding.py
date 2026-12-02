@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import exp, isfinite, log
+from math import exp, fsum, isfinite, log
 from typing import Mapping, TypedDict
 
 from radar.core.products import SpectrumProduct
@@ -17,7 +17,10 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.shielding.hze_al import HzeAlRangeTable, shield_hze_spectrum_primary_through_al
-from radar.shielding.hze_si_let import HzeSiLetTable, hze_energy_spectrum_to_let_spectrum
+from radar.shielding.hze_si_let import (
+    GCR_ZERO_AL_POINT_LET_MODEL, HzeSiLetTable, hze_energy_spectrum_to_let_spectrum,
+    is_gcr_zero_al_point_input, zero_al_point_let_centers,
+)
 from radar.shielding.let_combined import (
     combine_hze_let_spectra,
     combine_proton_and_hze_let_spectra,
@@ -663,14 +666,14 @@ def _log_grid(min_value: float, max_value: float, count: int) -> tuple[float, ..
     return tuple(exp(log_min + (log_max - log_min) * index / (count - 1)) for index in range(count))
 
 
-def _default_common_let_centers(spectra: tuple[Spectrum1D, ...]) -> tuple[float, ...]:
-    if not spectra:
+def _default_common_let_centers(grids: list[tuple[float, ...]]) -> tuple[float, ...]:
+    if not grids:
         msg = "At least one LET spectrum is required to build a common LET grid."
         raise ValueError(msg)
 
-    min_let = min(spectrum.x[0] for spectrum in spectra)
-    max_let = max(spectrum.x[-1] for spectrum in spectra)
-    count = max(len(spectrum.x) for spectrum in spectra)
+    min_let = min(grid[0] for grid in grids)
+    max_let = max(grid[-1] for grid in grids)
+    count = max(map(len, grids))
 
     return _log_grid(min_let, max_let, count)
 
@@ -733,6 +736,30 @@ def _hze_let_table_for_z(
         raise ValueError(msg) from exc
 
 
+def _with_zero_al_hze_balance(aggregate: Spectrum1D, by_z: Mapping[int, Spectrum1D]) -> Spectrum1D:
+    """Keep the per-ion accounting visible in the persisted HZE aggregate.
+
+    The aggregate inherits its first ion's chain. Its single-ion ledger must
+    not be read as a total. Use the losslessly serialized final mapping ledgers;
+    never infer missing ions or off-table counts from the output histogram.
+    """
+    ledgers = []
+    for z in sorted(by_z):
+        step = by_z[z].transformation_chain[-1]
+        if step.name != GCR_ZERO_AL_POINT_LET_MODEL:
+            raise ValueError("A zero-Al HZE balance requires directly mapped point spectra.")
+        ledgers.append(dict(step.parameters))
+    keys = ("source_integral", "supported_integral", "outside_si_table_integral",
+            "below_let_window_integral", "above_let_window_integral", "mapped_integral")
+    return derive_spectrum(aggregate, transformation=TransformationStep(
+        name="gcr_zero_al_hze_let_balance", version="1", parameters=(
+            ("ledger_scope", "represented_ions_only"), ("charges", ",".join(map(str, sorted(by_z)))),
+            ("integral_unit", ledgers[0]["integral_unit"]),
+            *((k, repr(fsum(float(row[k]) for row in ledgers))) for k in keys),
+        ),
+    ))
+
+
 def calculate_gcr_let_products(
     *,
     proton: GcrProtonShieldingResult,
@@ -760,9 +787,19 @@ def calculate_gcr_let_products(
     )
 
     hze_let_raw_by_z: dict[int, Spectrum1D] = {}
+    point_inputs: dict[int, tuple[Spectrum1D, HzeSiLetTable]] = {}
+    grids = [proton_let_raw.x]
 
     for z, hze_result in sorted(hze_by_z.items()):
         table = _hze_let_table_for_z(tables=tables, z=z)
+        if is_gcr_zero_al_point_input(hze_result.spectrum):
+            # Keep source points *outside* the Si support: they bracket its exact
+            # endpoints. Map directly into the final LET bins, without rebinning
+            # an intermediate histogram (which would alter the shape).
+            point_inputs[z] = hze_result.spectrum, table
+            if let_centers is None:
+                grids.append(zero_al_point_let_centers(hze_result.spectrum, table))
+            continue
         hze_energy_for_let = _restrict_energy_spectrum_to_table_domain(
             hze_result.spectrum,
             minimum_energy=table.energy_mev_per_nucleon[0],
@@ -773,9 +810,9 @@ def calculate_gcr_let_products(
             spectrum=hze_energy_for_let,
             table=table,
         )
+        grids.append(hze_let_raw_by_z[z].x)
 
-    raw_spectra = (proton_let_raw, *tuple(hze_let_raw_by_z.values()))
-    output_centers = let_centers or _default_common_let_centers(raw_spectra)
+    output_centers = _default_common_let_centers(grids) if let_centers is None else let_centers
 
     proton_let = rebin_let_spectrum_to_grid(
         spectrum=proton_let_raw,
@@ -788,18 +825,24 @@ def calculate_gcr_let_products(
         )
         for z, spectrum in hze_let_raw_by_z.items()
     }
+    for z, (point_spectrum, table) in point_inputs.items():
+        hze_let_by_z[z] = hze_energy_spectrum_to_let_spectrum(
+            spectrum=point_spectrum, table=table, let_centers=output_centers,
+        )
 
     hze_spectra = tuple(hze_let_by_z[z] for z in sorted(hze_let_by_z))
     first_hze_model = hze_spectra[0].model
     hze_aggregate_let = combine_hze_let_spectra(
         hze_let_spectra=hze_spectra,
-        let_centers=output_centers,
+        let_centers=None if point_inputs else output_centers,
         model=_hze_aggregate_let_model(first_hze_model),
     )
+    if point_inputs and len(point_inputs) == len(hze_spectra):
+        hze_aggregate_let = _with_zero_al_hze_balance(hze_aggregate_let, hze_let_by_z)
     mixed_let_diagnostic = combine_proton_and_hze_let_spectra(
         proton_let=proton_let,
         hze_let_spectra=hze_spectra,
-        let_centers=output_centers,
+        let_centers=None if point_inputs else output_centers,
         model=_mixed_let_diagnostic_model(proton.total.model),
     )
 

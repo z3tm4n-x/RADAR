@@ -199,19 +199,22 @@ def zero_let_probe() -> dict[str, Any]:
                     raise ValueError("This comparison requires a point source and covering LET grid.")
                 edges = log_bin_edges_from_centers(restricted.x)
                 implicit_count = fsum(v*(right-left) for v, left, right in zip(restricted.y, edges, edges[1:]))
-                native = hze_energy_spectrum_to_let_spectrum(spectrum=restricted, table=si)
-                fixed = hze_energy_spectrum_to_let_spectrum(spectrum=restricted, table=si, let_centers=fixed_let)
+                # Only the historical estimator discards bracketing points.
+                # Both current paths must see the complete original point source.
+                native = hze_energy_spectrum_to_let_spectrum(spectrum=s, table=si)
+                fixed = hze_energy_spectrum_to_let_spectrum(spectrum=s, table=si, let_centers=fixed_let)
                 raw, in_fixed = (sp.integral_conserved() for sp in (native, fixed))
-                if not isclose(in_fixed, implicit_count, rel_tol=1e-12):
-                    raise ValueError("Covering fixed LET grid does not conserve the implicit input-bin count.")
+                ordinary = stage.let_results_by_kind[kind].hze_let_by_z[z].integral_conserved()
+                reference = _fixed_interval_integral(s.x, s.y, *bounds)
+                if not all(isclose(v, reference, rel_tol=1e-12) for v in (raw, in_fixed, ordinary)):
+                    raise ValueError("Point-source LET does not conserve the integral on the Si intersection.")
                 rows.append({"nodes": len(grid), "ion": matched[z], "mode": mode.value,
-                             "fixed_support_mev_per_nucleon": bounds, "implicit_energy_edges": (edges[0], edges[-1]),
+                             "fixed_support_mev_per_nucleon": bounds, "legacy_implicit_energy_edges": (edges[0], edges[-1]),
                              "whole_energy": s.integral_conserved(),
-                             "fixed_support_linear_energy": _fixed_interval_integral(s.x, s.y, *bounds),
-                             "implicit_energy_count": implicit_count, "fixed_let_axis_count": in_fixed,
-                             "species_native_let_count": raw,
-                             "ordinary_rebinned_let_count": stage.let_results_by_kind[kind].hze_let_by_z[z].integral_conserved()})
-    return {"schema": "radar.gcr-v4-zero-let-density-witness.v1", "source_version": VERSION,
+                             "fixed_support_linear_energy": reference,
+                             "legacy_implicit_energy_count": implicit_count, "fixed_let_axis_count": in_fixed,
+                             "species_native_let_count": raw, "ordinary_common_let_count": ordinary})
+    return {"schema": "radar.gcr-v4-zero-let-density-witness.v2", "source_version": VERSION,
             "orbit": "LEO", "Al_g_cm2": 0., "mission": asdict(config.mission),
             "status": "INCOMPLETE", "normative_export_allowed": False,
             "fixed_let_axis_mev_cm2_mg": fixed_let, "rows": rows}

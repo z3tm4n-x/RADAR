@@ -5,6 +5,7 @@ from dataclasses import replace
 from radar.core.products import SpectrumProduct
 from radar.core.spectra import ModelReference, ParticleSpecies, Spectrum1D
 from radar.core.types import (
+    AssessmentMode,
     LetSpectrumRole,
     Particle,
     RadiationProductKind,
@@ -12,7 +13,9 @@ from radar.core.types import (
     SpectrumAxisKind,
     SpectrumLocation,
     SpectrumCompleteness,
+    SpectrumOrdinateBasis,
     SpectrumQuantity,
+    TemporalBasis,
 )
 from radar.core.units import Unit
 from radar.gcr.shielding import (
@@ -22,9 +25,11 @@ from radar.gcr.shielding import (
     GCR_PROTON_AL_SHIELDING_MODEL,
     GCR_PROTON_NONELASTIC_SURVIVAL_OMITTED_REASON,
     GCR_PROTON_SECONDARY_OMITTED_REASON,
+    GcrLetProductsResult,
     calculate_gcr_combined_let_product,
     calculate_gcr_hze_shielding_product,
     calculate_gcr_hze_shielding_spectrum,
+    calculate_gcr_let_products,
     calculate_gcr_proton_shielding_product,
     calculate_gcr_proton_shielding_spectrum,
     calculate_gcr_shielding_products,
@@ -485,3 +490,141 @@ def test_gcr_let_rejects_mismatched_energy_quantities() -> None:
             tables=_tables(),
             let_centers=(1.0, 10.0, 100.0),
         )
+
+
+def _zero_al_analytic_let(
+    mode: AssessmentMode, *, energy: tuple[float, float] = (1.0, 9.0),
+    centers: tuple[float, ...] | None = (1.0, 4.0, 16.0),
+    peak_let: float = 4.0,
+) -> GcrLetProductsResult:
+    """Two ions with j_Fe(E)=E, j_He(E)=2E and an interior maximum of L(E)."""
+    cumulative = mode is AssessmentMode.CUMULATIVE
+    quantity = (SpectrumQuantity.DIFFERENTIAL_FLUENCE if cumulative
+                else SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)
+    proton_source = replace(
+        _proton_product(
+            kind=RadiationProductKind.MISSION_FLUENCE if cumulative else RadiationProductKind.MAXIMUM_FLUX,
+            quantity=quantity, y_unit=Unit.DIFFERENTIAL_FLUENCE if cumulative else Unit.DIFFERENTIAL_FLUX,
+        ).spectrum,
+        assessment_mode=mode, mission_duration_s=12345.0 if cumulative else None,
+        temporal_basis=TemporalBasis.MISSION_TOTAL if cumulative else TemporalBasis.SOURCE_MAXIMUM,
+        axis_kind=SpectrumAxisKind.KINETIC_ENERGY, species=ParticleSpecies("H", 1, 1),
+        location=SpectrumLocation.ON_ORBIT, ordinate_basis=SpectrumOrdinateBasis.POINT_SAMPLE,
+    )
+    fe = replace(
+        _hze_si_table(), energy_mev_per_nucleon=(2.0, 5.0, 8.0),
+        let_total_mev_cm2_mg=(1.0, peak_let, 1.0), let_electronic_mev_cm2_mg=(1.0, peak_let, 1.0),
+        let_nuclear_mev_cm2_mg=(0.0, 0.0, 0.0),
+    )
+    he = replace(fe, z=2, symbol="He", mass_number=4.0, mass_to_charge=2.0)
+    tables = replace(_tables(), hze_si_let_by_z={26: fe, 2: he})
+    hze = {}
+    for table, factor in ((fe, 1.0), (he, 2.0)):
+        source = replace(
+            proton_source, particle=Particle.HZE, model=f"analytic:{table.symbol}",
+            x=energy, y=tuple(factor * e for e in energy),
+            x_unit=Unit.MEV_PER_NUCLEON,
+            y_unit=(Unit.DIFFERENTIAL_FLUENCE_PER_NUCLEON_ENERGY if cumulative
+                    else Unit.DIFFERENTIAL_FLUX_PER_NUCLEON_ENERGY),
+            axis_kind=SpectrumAxisKind.KINETIC_ENERGY_PER_NUCLEON,
+            species=ParticleSpecies(table.symbol, table.z, int(table.mass_number)),
+        )
+        hze[table.z] = calculate_gcr_hze_shielding_spectrum(
+            z=table.z, spectrum=source, tables=tables, thickness_g_cm2=0.0,
+        )
+    proton = calculate_gcr_proton_shielding_spectrum(
+        spectrum=proton_source, tables=tables, thickness_g_cm2=0.0,
+    )
+    return calculate_gcr_let_products(proton=proton, hze_by_z=hze, tables=tables, let_centers=centers)
+
+
+def _let_counts(s: Spectrum1D) -> tuple[float, ...]:
+    assert s.bin_edges is not None
+    return tuple(y * (b - a) for y, a, b in zip(s.y, s.bin_edges[:-1], s.bin_edges[1:], strict=True))
+
+
+@pytest.mark.parametrize("mode", (AssessmentMode.PEAK, AssessmentMode.CUMULATIVE))
+def test_zero_al_point_gcr_let_products_use_all_preimages_and_preserve_time_units(mode: AssessmentMode) -> None:
+    products = _zero_al_analytic_let(mode)
+    cumulative = mode is AssessmentMode.CUMULATIVE
+    # L=E-1 on [2,5], then 9-E on [5,8]. With bin edge L=2 the first
+    # bin contains [2,3] and [7,8], hence 2.5+7.5 counts for Fe, not zero
+    # despite neither source endpoint being inside the table.
+    for s, scale in ((products.hze_let_by_z[26], 1), (products.hze_let_by_z[2], 2),
+                     (products.hze_aggregate_let, 3)):
+        assert _let_counts(s) == pytest.approx((10*scale, 20*scale, 0))
+        assert s.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE
+        assert s.x_unit is Unit.LET
+        assert s.y_unit is (Unit.DIFFERENTIAL_LET_FLUENCE if cumulative else Unit.DIFFERENTIAL_LET_FLUX)
+        assert s.quantity is (SpectrumQuantity.LET_DIFFERENTIAL_FLUENCE if cumulative
+                              else SpectrumQuantity.LET_DIFFERENTIAL_FLUX)
+        assert s.assessment_mode is mode
+        assert s.mission_duration_s == (12345.0 if cumulative else None)
+        assert s.completeness is SpectrumCompleteness.INCOMPLETE
+        assert any("energy domain incomplete" in reason for reason in s.incomplete_reasons)
+        assert any("quarantined" in reason for reason in s.incomplete_reasons)
+        step = s.transformation_chain[-1]
+        ledger = dict(step.parameters)
+        assert ledger["integral_unit"] == ("cm^-2" if cumulative else "cm^-2 s^-1")
+        for key, expected in (("source_integral", 40), ("outside_si_table_integral", 10),
+                              ("supported_integral", 30), ("mapped_integral", 30),
+                              ("below_let_window_integral", 0), ("above_let_window_integral", 0)):
+            assert float(ledger[key]) == pytest.approx(expected * scale)
+        if s is products.hze_aggregate_let:
+            assert step.name == "gcr_zero_al_hze_let_balance"
+            assert ledger["ledger_scope"] == "represented_ions_only"
+            assert ledger["charges"] == "2,26"
+        else:
+            assert step.name == "gcr_zero_al_point_to_si_let"
+            assert ledger["energy_overlap_MeV_per_nucleon"] == "2..8"
+    # Proton counts belong only to the mixed diagnostic curve.
+    assert _let_counts(products.mixed_let_diagnostic) == pytest.approx(tuple(
+        h+p for h, p in zip(_let_counts(products.hze_aggregate_let), _let_counts(products.proton_let), strict=True)
+    ))
+
+
+def test_zero_al_point_gcr_let_limited_output_window_marks_both_tails() -> None:
+    products = _zero_al_analytic_let(AssessmentMode.PEAK, centers=(2.0, 2.5))
+    # j_Fe(L)=j(L+1)+j(9-L)=10 on [1,4]. The geometric display bins
+    # have edges 2/sqrt(1.25), sqrt(5), 2.5*sqrt(1.25).
+    low, middle, high = 2/1.25**0.5, 5**0.5, 2.5*1.25**0.5
+    for s, scale in ((products.hze_let_by_z[26], 1), (products.hze_aggregate_let, 3)):
+        assert _let_counts(s) == pytest.approx((10*scale*(middle-low), 10*scale*(high-middle)))
+        ledger = dict(s.transformation_chain[-1].parameters)
+        assert float(ledger["below_let_window_integral"]) == pytest.approx(10*scale*(low-1))
+        assert float(ledger["above_let_window_integral"]) == pytest.approx(10*scale*(4-high))
+        assert float(ledger["mapped_integral"]) == pytest.approx(10*scale*(high-low))
+        assert float(ledger["outside_si_table_integral"]) == pytest.approx(10*scale)
+        assert s.completeness is SpectrumCompleteness.INCOMPLETE
+        assert any("LET window excludes" in reason for reason in s.incomplete_reasons)
+
+
+def test_zero_al_point_gcr_empty_energy_overlap_is_not_an_extrapolated_product() -> None:
+    products = _zero_al_analytic_let(AssessmentMode.CUMULATIVE, energy=(9.0, 11.0), centers=None)
+    for s, scale in ((products.hze_let_by_z[26], 1), (products.hze_aggregate_let, 3)):
+        assert not any(_let_counts(s))
+        assert s.completeness is SpectrumCompleteness.INCOMPLETE
+        assert any("energy domain incomplete" in reason for reason in s.incomplete_reasons)
+        ledger = dict(s.transformation_chain[-1].parameters)
+        assert float(ledger["source_integral"]) == pytest.approx(20*scale)
+        assert float(ledger["outside_si_table_integral"]) == pytest.approx(20*scale)
+        for key in ("supported_integral", "mapped_integral", "below_let_window_integral", "above_let_window_integral"):
+            assert float(ledger[key]) == 0.0
+    single_ion_ledger = dict(products.hze_let_by_z[26].transformation_chain[-1].parameters)
+    assert single_ion_ledger["energy_overlap_MeV_per_nucleon"] == "empty"
+
+
+def test_zero_al_point_gcr_automatic_common_grid_covers_interior_si_maximum() -> None:
+    # L=40 only at interior Si knot E=5. Neither the source endpoints nor
+    # the proton LET curve reaches it. The exact Fe density is 10/13 on [1,40].
+    products = _zero_al_analytic_let(AssessmentMode.PEAK, centers=None, peak_let=40.0)
+    fe = products.hze_let_by_z[26]
+    assert fe.bin_edges is not None
+    assert fe.bin_edges[0] <= 1.0 and fe.bin_edges[-1] >= 40.0
+    assert _let_counts(fe) == pytest.approx(tuple(
+        (10/13)*max(0.0, min(b, 40.0)-max(a, 1.0))
+        for a, b in zip(fe.bin_edges, fe.bin_edges[1:])
+    ))
+    ledger = dict(fe.transformation_chain[-1].parameters)
+    assert float(ledger["mapped_integral"]) == pytest.approx(30.0)
+    assert float(ledger["above_let_window_integral"]) == 0.0

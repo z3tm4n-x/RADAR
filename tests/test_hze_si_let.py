@@ -1,12 +1,16 @@
 ﻿from pathlib import Path
 
+from dataclasses import replace
+from math import nextafter
+
 import pytest
 
-from radar.core.spectra import ParticleSpecies, Spectrum1D
+from radar.core.spectra import ParticleSpecies, ShieldingDescriptor, Spectrum1D
 from radar.core.types import (
     Particle,
     RadiationSource,
     SpectrumAxisKind,
+    SpectrumLocation,
     SpectrumQuantity,
 )
 from radar.core.units import Unit
@@ -53,6 +57,16 @@ def test_hze_si_let_table_interpolates() -> None:
     table = _table()
 
     assert table.total_let_at_energy(55.0) == pytest.approx(35.0)
+
+
+def test_zero_al_native_let_axis_handles_a_nearly_constant_image() -> None:
+    source = replace(_spectrum(), source=RadiationSource.GCR, location=SpectrumLocation.BEHIND_SHIELD,
+                     shielding=ShieldingDescriptor("aluminium", 0.0))
+    low, high = 10.0, nextafter(10.0, 11.0)
+    table = replace(_table(), let_total_mev_cm2_mg=(low, low, high, high))
+    out = hze_energy_spectrum_to_let_spectrum(spectrum=source, table=table)
+    assert out.bin_edges is not None and out.bin_edges[0] < low < high < out.bin_edges[-1]
+    assert out.integral_conserved() == pytest.approx(source.integral_conserved(), rel=2e-15)
 
 
 def test_hze_energy_spectrum_to_let_fluence_spectrum() -> None:
