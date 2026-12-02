@@ -4,7 +4,12 @@ This note records what is reproducible today and what remains ineligible for a
 normative OST 134-1044-2007 release.  A successful numerical calculation is not
 by itself evidence that an input table is release eligible.
 
-Latest numerical follow-up (2026-12-01): [event-aware source-grid integration](stage4_event_grid_integration.md)
+Source normalization change (2026-12-02): [OST main GCR v4](ost_main_gcr_normalization.md)
+restores the area conversion for В.1. Earlier v3 GCR spectra and derived LET/dose
+numbers in the archived checks below are historical, not v4 validation data.
+This does not change the stopping tables or the release restrictions.
+
+Previous numerical follow-up (2026-12-01): [event-aware source-grid integration](stage4_event_grid_integration.md)
 addresses the diagnosed annual-lag interpolation issue without changing source
 coefficients, stopping data or the solar timeline. It does not remove the
 physical/source-provenance release restrictions listed below.

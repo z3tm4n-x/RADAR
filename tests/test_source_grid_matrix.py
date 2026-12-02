@@ -532,6 +532,14 @@ def test_actual_opt_in_models_preserve_sep_and_re_evaluate_gcr_guard_values(
             assert len(s.x) > len(old.spectrum.x)
             assert tuple(s.y[s.x.index(e)] for e in old.spectrum.x) == old.spectrum.y
             assert s.incomplete_reasons == old.spectrum.incomplete_reasons
-    fe = runner._index(coarse)["gcr:peak:26"].spectrum
     left, right = 28.263817482602366, 28.26381748260237
-    assert fe.y[fe.x.index(right)] / fe.y[fe.x.index(left)] > 1.29
+    # A boundary in a monthly lag state need not create a jump in the
+    # maximum of total flux over 60 months. Evaluate each guard as an explicit
+    # ordinary source node and compare both physical mission products exactly.
+    monkeypatch.setattr(runner, "DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON", (left, right))
+    explicit = runner._index(runner._selected(runner._source_products(1)))
+    guarded = runner._index(coarse)
+    for key in ("gcr:peak:26", "gcr:cumulative:26"):
+        fe = guarded[key].spectrum
+        assert explicit[key].spectrum.x == (left, right)
+        assert tuple(fe.y[fe.x.index(e)] for e in (left, right)) == explicit[key].spectrum.y

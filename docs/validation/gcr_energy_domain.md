@@ -1,5 +1,12 @@
 # GCR source and shielding energy-domain contract
 
+**Version note (2026-12-02):** Numerical percentages below predate the
+[OST main GCR normalization fix](ost_main_gcr_normalization.md#открытая-проверка-нижней-границы).
+With source v4 the lower-bound extension is not below 1% for the external
+H/He/Si/Fe spectra, or for He behind the thinnest shield. Even with fixed
+endpoints the 81-to-161 comparison exceeds 1% for He behind thin Al. Do not use the
+historical domain or density checks as v4 acceptance evidence.
+
 ## Evidence for the production source domain
 
 - OST 134-1044-2007 Appendix V defines the analytical differential GCR

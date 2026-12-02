@@ -8,7 +8,6 @@ from radar.gcr.components import (
     GOST_WOLF_1_MODULATION_SLOPE_GV,
     GOST_WOLF_2_MODULATION_SLOPE_GV,
     OST_MAIN_GCR_UNITS_NOTE,
-    OST_MAIN_GCR_NORMALIZATION,
     GostGcrSolarState,
     OstGcrSolarState,
     gost_main_gcr_differential_flux_directional_m2_s_sr_gev,
@@ -188,7 +187,7 @@ def test_ost_main_gcr_formula_matches_manual_calculation() -> None:
     rigidity_power = rigidity**1.15
     modulation = (rigidity_power / (rigidity_power + r0)) ** delta
     expected = (
-        OST_MAIN_GCR_NORMALIZATION
+        (1 / 1000) * (1 / 10000)  # independently: per GeV to per MeV; per m² to per cm²
         * parameters.c
         * parameters.mass_to_charge
         * beta ** (parameters.alpha - 1.0)
@@ -203,10 +202,9 @@ def test_ost_main_gcr_formula_matches_manual_calculation() -> None:
     ) == pytest.approx(expected)
 
 
-def test_ost_main_gcr_units_note_documents_literal_normative_units() -> None:
-    assert "1e-3 normalization" in OST_MAIN_GCR_UNITS_NOTE
-    assert "cm^-2 sr^-1 s^-1" in OST_MAIN_GCR_UNITS_NOTE
-    assert "No GOST m^-2/GeV conversion" in OST_MAIN_GCR_UNITS_NOTE
+def test_ost_main_gcr_documents_engineering_area_interpretation() -> None:
+    assert "not official errata" in OST_MAIN_GCR_UNITS_NOTE
+    assert "NEK and AKL have their own normalization" in OST_MAIN_GCR_UNITS_NOTE
 
 
 def test_ost_nek_formula_uses_corrected_he_parameter() -> None:

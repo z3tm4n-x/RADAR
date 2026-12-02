@@ -17,6 +17,7 @@ from radar.core.products import SpectrumProduct
 from radar.core.spectra import ModelReference, ParticleSpecies, Spectrum1D, TransformationStep
 from radar.core.types import AssessmentMode, RadiationProductKind, SpectrumCompleteness, SpectrumLocation
 from radar.gcr.event_grid import EVENT_GRID_POLICY, EVENT_GRID_TRACE_NAME, grid_sha256
+from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
 from radar.validation.proton_grid_sources import (
     SOURCE_REPORT_SCHEMA, load_proton_grid_sources, spectrum_from_json,
 )
@@ -131,6 +132,9 @@ def test_six_sources_load_losslessly_without_running_models(tmp_path: Path, monk
     assert result.metadata["report_sha256"] == pin
     assert result.metadata["nesting_exact"] is True
     assert result.metadata["normative_export_allowed"] is False
+    assert result.metadata["saved_gcr_source_version"] == "test"
+    assert result.metadata["installed_gcr_source_version"] == OST_GCR_SOURCE_VERSION
+    assert result.metadata["gcr_source_version_matches_installed"] is False
     for level_index, level in enumerate((1, 2, 4)):
         for mode_index, mode in enumerate(AssessmentMode):
             raw = report["scenarios"][0]["levels"][level_index]["on_orbit_sources"][mode_index]["product"]["spectrum"]
@@ -139,6 +143,37 @@ def test_six_sources_load_losslessly_without_running_models(tmp_path: Path, monk
         result.sources[(1, AssessmentMode.PEAK)] = baseline[AssessmentMode.PEAK]  # type: ignore[index]
     with pytest.raises(TypeError):
         result.metadata["normative_export_allowed"] = True  # type: ignore[index]
+
+
+def test_archived_source_versions_remain_replayable_but_are_not_current(tmp_path: Path) -> None:
+    report, _ = _fixture()
+    path, pin = _write(tmp_path, report)
+    with pytest.raises(ValueError, match="differs from installed"):
+        load_proton_grid_sources(path, pin, require_current_source_version=True)
+    # Even six fully nested sources must not mix two normalizations by mode.
+    for level in report["scenarios"][0]["levels"]:
+        for item in level["on_orbit_sources"]:
+            raw = item["product"]["spectrum"]
+            if raw["assessment_mode"] == "peak":
+                raw["model_reference"]["version"] = OST_GCR_SOURCE_VERSION
+                raw["transformation_chain"][0]["version"] = OST_GCR_SOURCE_VERSION
+    path, pin = _write(tmp_path, report)
+    with pytest.raises(ValueError, match="different GCR source versions"):
+        load_proton_grid_sources(path, pin)
+
+    for level in report["scenarios"][0]["levels"]:
+        for item in level["on_orbit_sources"]:
+            raw = item["product"]["spectrum"]
+            raw["model_reference"]["version"] = OST_GCR_SOURCE_VERSION
+            raw["transformation_chain"][0]["version"] = OST_GCR_SOURCE_VERSION
+    path, pin = _write(tmp_path, report)
+    result = load_proton_grid_sources(path, pin, require_current_source_version=True)
+    assert result.metadata["gcr_source_version_matches_installed"] is True
+    assert result.metadata["normative_export_allowed"] is False
+    _raw_source(report)["transformation_chain"][0]["version"] = "inconsistent"
+    path, pin = _write(tmp_path, report)
+    with pytest.raises(ValueError, match="source trace and model reference"):
+        load_proton_grid_sources(path, pin)
 
 
 @pytest.mark.parametrize("bad", ("", "A" * 64, "0" * 63, "z" * 64, None))

@@ -33,6 +33,7 @@ from radar.gcr.event_grid import (
     EVENT_GRID_POLICY, EVENT_GRID_TRACE_NAME, MAX_EVENT_GRID_CANDIDATES_PER_MASS_TO_CHARGE,
     MAX_EVENT_GRID_NODES_PER_ION, grid_sha256,
 )
+from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
 from radar.solar_activity.model import OST_G1_ANNUAL_STEP_MONTHLY_POLICY
 from radar.validation.source_grid_matrix import refine_grid
 
@@ -262,6 +263,8 @@ def _check_source(spectrum: Spectrum1D, mode: AssessmentMode) -> None:
     ):
         raise ValueError("Saved source lacks the declared source/mission/orbit provenance chain.")
     source, _, mission, orbit = spectrum.transformation_chain
+    if source.version != spectrum.model_reference.version:
+        raise ValueError("Saved GCR source version differs between its source trace and model reference.")
     source_parameters = dict(source.parameters)
     mission_parameters = dict(mission.parameters)
     orbit_parameters = dict(orbit.parameters)
@@ -315,6 +318,7 @@ def _guard_info(spectrum: Spectrum1D, level: int) -> dict[str, str]:
 def load_proton_grid_sources(
     path: Path, expected_sha256: str, *,
     baseline_sources: Mapping[AssessmentMode, Spectrum1D] | None = None,
+    require_current_source_version: bool = False,
     max_compressed_bytes: int = MAX_COMPRESSED_BYTES,
     max_decoded_bytes: int = MAX_DECODED_BYTES,
 ) -> ProtonGridSources:
@@ -322,9 +326,14 @@ def load_proton_grid_sources(
 
     ``baseline_sources`` optionally requires exact full-spectrum matches at
     level 1 in both modes. Report paths are supplied by callers, never inferred.
+    Pinned historical versions can be replayed as such. Set
+    ``require_current_source_version`` to reject a different source model version;
+    a version match alone is not evidence that the whole calculation is current.
     Common source ordinates are required to nest exactly (the checked GEO data
     meet this stronger condition, although generic orbit checks allow roundoff).
     """
+    if type(require_current_source_version) is not bool:
+        raise ValueError("The source version check must be boolean.")
     report = _read_report(path, expected_sha256, max_compressed_bytes, max_decoded_bytes)
     try:
         levels = _geo_levels(report)
@@ -356,6 +365,14 @@ def load_proton_grid_sources(
                 index = (row["level"], mode)
                 sources[index] = spectrum
                 trace[index] = _guard_info(spectrum, row["level"])
+        versions = {s.transformation_chain[0].version for s in sources.values()}
+        if len(versions) != 1:
+            raise ValueError("Cannot combine different GCR source versions across levels or modes.")
+        saved_version, = versions
+        if require_current_source_version and saved_version != OST_GCR_SOURCE_VERSION:
+            raise ValueError(
+                f"Saved GCR source version {saved_version} differs from installed {OST_GCR_SOURCE_VERSION}."
+            )
         varying = {"base_grid_sha256", "base_node_count", "final_node_count", "inserted_guard_node_count"}
         first = trace[(1, AssessmentMode.PEAK)]
         invariant_trace = {k: v for k, v in first.items() if k not in varying}
@@ -393,6 +410,8 @@ def load_proton_grid_sources(
         raise ValueError("Malformed saved proton source report.") from exc
     metadata: dict[str, object] = {
         "report_sha256": expected_sha256, "schema_version": SOURCE_REPORT_SCHEMA,
+        "saved_gcr_source_version": saved_version, "installed_gcr_source_version": OST_GCR_SOURCE_VERSION,
+        "gcr_source_version_matches_installed": saved_version == OST_GCR_SOURCE_VERSION,
         "scenario": "GEO", "levels": LEVELS,
         "source_node_counts": tuple((level, mode.value, len(sources[(level, mode)].x))
                                     for level in LEVELS for mode in AssessmentMode),

@@ -55,6 +55,24 @@ def _ost_state() -> OstGcrSolarState:
     )
 
 
+def test_v1_area_conversion_provenance_follows_component_not_caller_version() -> None:
+    ost = calculate_ost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=(10.0, 100.0), solar_state=_ost_state(),
+        nek_wolf_number=60.0, akl_years_from_cycle_start=2.0,
+        symbols=("C",), version="custom-run",
+    ).ion("C")
+    gost = calculate_gost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=(10.0, 100.0), solar_state=_gost_state(),
+        nek_wolf_number=60.0, akl_years_from_cycle_start=2.0,
+        symbols=("C",), version="custom-run",
+    ).ion("C")
+    key = "ost_v1_main_conversion_to_omni_cm2_per_mev"
+    for spectrum in (ost.main, ost.total):
+        assert dict(spectrum.transformation_chain[0].parameters)[key] == "4*pi*1e-7"
+    for spectrum in (ost.nek, ost.akl, gost.main, gost.nek, gost.akl, gost.total):
+        assert key not in dict(spectrum.transformation_chain[0].parameters)
+
+
 def test_gost_gcr_source_spectra_build_total_proton_from_main_and_nek() -> None:
     energy_grid = (10.0, 100.0)
     nek_wolf = 70.0

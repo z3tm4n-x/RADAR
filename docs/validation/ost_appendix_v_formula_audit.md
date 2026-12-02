@@ -11,7 +11,7 @@ rest-energy constant or gamma guard was changed by this audit.
 
 | Formula / printed page | Code mapping and evidence | Status / limits |
 |---|---|---|
-| В.1 / 102 | `ost_main_gcr_differential_flux_directional_cm2_s_sr_mev`: `1e-3 (A/Z) C beta^(alpha-1) R^(-gamma) [R^1.15/(R^1.15+R0)]^Delta`. | Algebra and explicit normalization match. The section states directional per-nucleon units; no GOST m^-2/GeV conversion is applied. |
+| В.1 / 102 | Historical v3: `1e-3 (A/Z) C beta^(alpha-1) R^(-gamma) [R^1.15/(R^1.15+R0)]^Delta`. | The earlier conclusion that no area conversion was needed is superseded. The energy factor alone does not convert m^-2 to cm^-2; see the [v4 dimensional analysis and absolute controls](ost_main_gcr_normalization.md). |
 | В.2-В.3 / 102 | `gcr_rigidity_gv_from_mev_per_nucleon`, `gcr_beta_from_mev_per_nucleon`: relativistic square root and A/Z match. | Code uses 938.2720813 MeV instead of the printed rounded 938 MeV; see below. |
 | В.4 / 103 | `ost_delta_exponent`: `5.5 + 1.13 M x exp(-x)`, `x=beta R/R0`. | Algebra matches. |
 | В.5-В.6 / 103 | `ost_gcr_drift_m`: parity `(-1)^(n-1)` and S before/after reversal match. | Code additionally clamps `(W-Wmin)/(Wmax-Wmin)` to [0,1]. Calendar discretization of the maximum is declared in the model metadata. |
@@ -51,8 +51,8 @@ allow exponential growth with energy. The guard is therefore retained and,
 when active, contributes a second explicit `INCOMPLETE` reason to AKL and
 total. A zero guarded spectrum is not a confirmed absence of AKL.
 
-Provenance versions are `ost_134_1044_2007_change_2_appendix_v_v3` and
-`gost_gcr_draft_main_plus_ost_appendix_v_v2`; the numerical arrays are unchanged.
+Provenance versions at the time of this audit were `ost_134_1044_2007_change_2_appendix_v_v3` and
+`gost_gcr_draft_main_plus_ost_appendix_v_v2`; the audit itself did not change those arrays.
 
 ## Transparent remaining numerical assumptions
 

@@ -132,9 +132,16 @@ def test_guards_are_re_evaluated_and_old_differential_nodes_are_exact() -> None:
     assert new_by_identity[("Fe", SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)].x != new_by_identity[("Mn", SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)].x
     fe = new_by_identity[("Fe", SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)]
     left, right = 28.263817482602366, 28.26381748260237
-    assert fe.y[fe.x.index(left)] == pytest.approx(0.002042531691343687, rel=1e-14)
-    assert fe.y[fe.x.index(right)] == pytest.approx(0.0026432609457607563, rel=1e-14)
-    assert fe.y[fe.x.index(right)] / fe.y[fe.x.index(left)] > 1.29
+    # This boundary changes W(t - delay) in month 59. Keep the jump check
+    # on the monthly main component; the peak of main+NEK+AKL need not jump.
+    direct = OstGcrModel(energy_grid_mev_per_nucleon=(left, right), symbols=("Fe",))
+    assert inp.solar_activity is not None
+    by_month = [direct._source_spectra_for_month(inp.solar_activity, i).ion("Fe")
+                for i in range(inp.solar_activity.mission_month_count)]
+    main_left, main_right = by_month[59].main.y
+    assert main_right / main_left > 1.29
+    for j, energy in enumerate((left, right)):
+        assert fe.y[fe.x.index(energy)] == max(s.total.y[j] for s in by_month)
 
 
 def test_full_roster_does_not_acquire_singleton_roster_warnings(monkeypatch: pytest.MonkeyPatch) -> None:

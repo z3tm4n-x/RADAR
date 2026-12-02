@@ -11,8 +11,11 @@ from radar.physics.rigidity import ion_kinetic_energy_per_nucleon_to_rigidity_gv
 MEV_PER_GEV: Final[float] = 1000.0
 OMNIDIRECTIONAL_4PI_FACTOR: Final[float] = 4.0 * pi
 
+# A differential intensity per m² per GeV becomes per cm² per MeV.
+# This factor contains no solid angle and is not applicable to NEK/AKL.
+MAIN_GCR_M2_GEV_TO_CM2_MEV_FACTOR: Final[float] = 1.0e-7
 MAIN_GCR_DIRECTIONAL_M2_GEV_TO_OMNI_CM2_MEV_FACTOR: Final[float] = (
-    OMNIDIRECTIONAL_4PI_FACTOR * 1.0e-7
+    OMNIDIRECTIONAL_4PI_FACTOR * MAIN_GCR_M2_GEV_TO_CM2_MEV_FACTOR
 )
 LOW_ENERGY_DIRECTIONAL_CM2_MEV_TO_OMNI_CM2_MEV_FACTOR: Final[float] = OMNIDIRECTIONAL_4PI_FACTOR
 
@@ -142,6 +145,7 @@ def low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
 
 
 __all__ = [
+    "MAIN_GCR_M2_GEV_TO_CM2_MEV_FACTOR",
     "LOW_ENERGY_DIRECTIONAL_CM2_MEV_TO_OMNI_CM2_MEV_FACTOR",
     "MAIN_GCR_DIRECTIONAL_M2_GEV_TO_OMNI_CM2_MEV_FACTOR",
     "MEV_PER_GEV",

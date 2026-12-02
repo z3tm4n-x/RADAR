@@ -7,6 +7,7 @@ from math import exp, isfinite
 from typing import Final, Literal, cast
 
 from radar.gcr.kinematics import (
+    MAIN_GCR_M2_GEV_TO_CM2_MEV_FACTOR,
     MEV_PER_GEV,
     gcr_beta_from_mev_per_nucleon,
     gcr_rigidity_gv_from_mev_per_nucleon,
@@ -21,12 +22,13 @@ GOST_WOLF_2_MODULATION_SLOPE_GV: Final[float] = 4.4e-3
 GOST_MODULATION_EXPONENT: Final[float] = 4.5
 
 OST_MAIN_GCR_UNITS_NOTE: Final[str] = (
-    "OST 134-1044-2007 Appendix V.2.1 is evaluated literally: formula (V.1) "
-    "contains the 1e-3 normalization and returns directional differential flux "
-    "in cm^-2 sr^-1 s^-1 (MeV/nucleon)^-1. No GOST m^-2/GeV conversion is "
-    "applied to the strict OST branch."
+    "Engineering interpretation of OST (V.1), not official errata: the main "
+    "rigidity-spectrum coefficients are on a m^-2 basis. The printed 1e-3 "
+    "converts GeV^-1 to MeV^-1, not m^-2 to cm^-2. Apply another 1e-4 "
+    "for the area exactly once. NEK and AKL have their own normalization."
 )
-OST_MAIN_GCR_NORMALIZATION: Final[float] = 1.0e-3
+# Retained public name: net conversion to the directional cm²/MeV API.
+OST_MAIN_GCR_NORMALIZATION: Final[float] = MAIN_GCR_M2_GEV_TO_CM2_MEV_FACTOR
 
 OST_R0_WOLF_LOW_EXPONENT: Final[float] = 0.09
 OST_R0_WOLF_HIGH_COEFFICIENT: Final[float] = 4.0e-4
@@ -308,21 +310,13 @@ def ost_delta_exponent(
     return OST_DELTA_BASE + OST_DELTA_DRIFT_COEFFICIENT * drift_m * argument * exp(-argument)
 
 
-def ost_main_gcr_differential_flux_directional_cm2_s_sr_mev(
+def ost_main_gcr_differential_flux_directional_m2_s_sr_gev(
     *,
     kinetic_energy_gev_per_nucleon: float,
     parameters: GcrIonParameters,
     solar_state: OstGcrSolarState,
 ) -> float:
-    """Return OST main GCR directional differential flux.
-
-    Units:
-        cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1
-
-    The explicit ``1e-3`` multiplier is part of OST formula (V.1). It must
-    not be replaced by the GOST m^-2/GeV conversion: the OST section states
-    the same cm^-2/MeV units as the formula normalization.
-    """
+    """Main (V.1) intensity per m², s, sr and GeV/nucleon, before unit conversion."""
 
     if parameters.c == 0.0:
         return 0.0
@@ -345,12 +339,26 @@ def ost_main_gcr_differential_flux_directional_cm2_s_sr_mev(
 
     return cast(
         float,
-        OST_MAIN_GCR_NORMALIZATION
-        * parameters.c
+        parameters.c
         * parameters.mass_to_charge
         * beta ** (parameters.alpha - 1.0)
         * rigidity_gv ** (-parameters.gamma)
         * modulation,
+    )
+
+
+def ost_main_gcr_differential_flux_directional_cm2_s_sr_mev(
+    *,
+    kinetic_energy_gev_per_nucleon: float,
+    parameters: GcrIonParameters,
+    solar_state: OstGcrSolarState,
+) -> float:
+    """Main (V.1) intensity per cm², s, sr and MeV/nucleon, without 4π."""
+
+    return OST_MAIN_GCR_NORMALIZATION * ost_main_gcr_differential_flux_directional_m2_s_sr_gev(
+        kinetic_energy_gev_per_nucleon=kinetic_energy_gev_per_nucleon,
+        parameters=parameters,
+        solar_state=solar_state,
     )
 
 
@@ -457,6 +465,7 @@ __all__ = [
     "ost_gcr_delay_months",
     "ost_gcr_drift_m",
     "ost_main_gcr_differential_flux_directional_cm2_s_sr_mev",
+    "ost_main_gcr_differential_flux_directional_m2_s_sr_gev",
     "ost_modulation_potential_r0_gv",
     "ost_nek_differential_flux_directional_cm2_s_sr_mev",
 ]

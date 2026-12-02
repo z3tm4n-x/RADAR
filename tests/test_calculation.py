@@ -194,7 +194,7 @@ def test_execute_calculation_records_model_information(
         "ost_134_1044_2007_change_2_appendix_b_v1"
     )
     assert model_versions["ost_gcr_model"] == (
-        "ost_134_1044_2007_change_2_appendix_v_v3"
+        "ost_134_1044_2007_change_2_appendix_v_v4"
     )
     assert model_versions["ost_erb_model"] == "ost_appendix_a_v3"
     assert model_versions["erb_al_shielding"] == (

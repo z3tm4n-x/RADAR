@@ -26,7 +26,7 @@ from radar.gcr.components import (
     gost_main_gcr_differential_flux_directional_m2_s_sr_gev,
     ost_akl_differential_flux_directional_cm2_s_sr_mev,
     ost_akl_gamma,
-    ost_main_gcr_differential_flux_directional_cm2_s_sr_mev,
+    ost_main_gcr_differential_flux_directional_m2_s_sr_gev,
     ost_nek_differential_flux_directional_cm2_s_sr_mev,
 )
 from radar.gcr.kinematics import (
@@ -55,7 +55,7 @@ GCR_NEK_COMPONENT: Final[str] = "nek"
 GCR_AKL_COMPONENT: Final[str] = "akl"
 GCR_TOTAL_COMPONENT: Final[str] = "total"
 
-OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v3"
+OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v4"
 GOST_GCR_SOURCE_VERSION: Final[str] = "gost_gcr_draft_main_plus_ost_appendix_v_v2"
 GCR_WOLF_DATASET_REF: Final[str] = "ost_134_1044_2007/table_g_1_wolf_numbers.csv"
 GOST_GCR_DRAFT_INCOMPLETE_REASON: Final[str] = (
@@ -78,10 +78,10 @@ OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON: Final[str] = (
 
 GCR_SOURCE_SPECTRA_UNITS_NOTE: Final[str] = (
     "GCR source spectra are returned in RADAR omnidirectional differential-flux "
-    "units cm^-2 s^-1 (MeV/nucleon)^-1 on a MeV/nucleon energy grid. The GOST "
-    "main component is converted from m^-2 s^-1 sr^-1 (GeV/nucleon)^-1 with "
-    "4*pi*1e-7. OST components are evaluated under the directional "
-    "cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1 convention and converted only with 4*pi. "
+    "units cm^-2 s^-1 (MeV/nucleon)^-1 on a MeV/nucleon energy grid. The "
+    "OST and GOST main components are converted from m^-2 s^-1 sr^-1 (GeV/nucleon)^-1 "
+    "with 4*pi*1e-7. Only NEK and AKL use the directional "
+    "cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1 convention and are converted only with 4*pi. "
     "For AKL, this angular/energy convention and time in years are provisional: "
     "the supplied V.13 prints cm^-2 s^-1 MeV^-1 and no time unit."
 )
@@ -424,7 +424,7 @@ def _ost_main_values(
             if solar_state_for_energy is not None
             else solar_state
         )
-        directional_flux = ost_main_gcr_differential_flux_directional_cm2_s_sr_mev(
+        directional_flux = ost_main_gcr_differential_flux_directional_m2_s_sr_gev(
             kinetic_energy_gev_per_nucleon=mev_per_nucleon_to_gev_per_nucleon(
                 energy_mev_per_nucleon,
             ),
@@ -432,7 +432,7 @@ def _ost_main_values(
             solar_state=energy_solar_state,
         )
         values.append(
-            low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
+            main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev(
                 directional_flux,
             )
         )
@@ -566,6 +566,14 @@ def _build_ion_source_spectra(
     )
     akl_completeness = SpectrumCompleteness.INCOMPLETE if akl_reasons else completeness
     combined_akl_reasons = tuple(dict.fromkeys((*incomplete_reasons, *akl_reasons)))
+    main_metadata = (
+        (
+            ("ost_v1_main_normalization", "engineering_m2_per_gev"),
+            ("ost_v1_main_conversion_to_omni_cm2_per_mev", "4*pi*1e-7"),
+        )
+        if model == OST_GCR_SOURCE_SPECTRA_MODEL
+        else ()
+    )
 
     return GcrIonSourceSpectra(
         symbol=parameters.symbol,
@@ -580,6 +588,7 @@ def _build_ion_source_spectra(
             document_refs=document_refs,
             completeness=completeness,
             incomplete_reasons=incomplete_reasons,
+            additional_transformation_parameters=main_metadata,
             model=_component_model_name(
                 model=model,
                 symbol=parameters.symbol,
@@ -629,7 +638,7 @@ def _build_ion_source_spectra(
             document_refs=document_refs,
             completeness=akl_completeness,
             incomplete_reasons=combined_akl_reasons,
-            additional_transformation_parameters=akl_metadata,
+            additional_transformation_parameters=(*main_metadata, *akl_metadata),
             model=_component_model_name(
                 model=model,
                 symbol=parameters.symbol,
