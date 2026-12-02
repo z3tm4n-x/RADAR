@@ -1,6 +1,13 @@
 # Stage 4 spectrum acceptance harness
 
 Latest implementation/validation follow-up (2026-12-02):
+[three-orbit GCR secondary proton control](secondary_three_orbit_replay.md)
+covers LEO/GEO/HEO, both modes and source grid factors 1/2/4 at 0.1 g/cm²
+Al. All six 2-to-4 source refinements pass the integral criterion for the
+represented secondary component; the high-energy contribution outside nuclear
+data support remains unknown.
+
+Previous implementation/validation follow-up (2026-12-02):
 [full-source bin-local depth control](secondary_full_source_bin_depth.md)
 completes 1916 shared responses and all six saved GEO GCR spectra at 0.1 g/cm2.
 All six crossing-effect integral/L1 comparisons and source-grid 2-to-4 integral

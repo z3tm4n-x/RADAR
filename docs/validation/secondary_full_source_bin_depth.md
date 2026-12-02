@@ -172,12 +172,9 @@ and finite nuclear/stopping-data limitations remain separate; passing numerical
 comparisons neither removes them nor authorizes normative export or completes
 Stage 4.
 
-The next matrix step can investigate reusing these same pure K(E) responses
-for the saved LEO/HEO GCR sources at 0.1 g/cm2. This requires a **new** source
-manifest and exact energy/plan matching, while retaining the original GEO
-checkpoint provenance. Nested source grids alone do not ensure matching GL4
-nodes: the same shared outer partition of all three levels must be preserved.
-An 18-source batch retaining the six GEO controls and adding twelve LEO/HEO
-records is a candidate; those additional records have not yet been validated
-or computed in this follow-up. Other shields, output bins or quadrature
-settings require their own response inventories and checks.
+The [subsequent three-orbit control](secondary_three_orbit_replay.md) has
+completed the twelve additional LEO/HEO records at this shield while preserving
+all six original GEO control records exactly. Reuse required the same shared
+outer partition, exact energy/plan matching and the original checkpoint
+provenance. Other shields, output bins or quadrature settings require their
+own response inventories and checks.
