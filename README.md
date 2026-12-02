@@ -88,6 +88,8 @@ RADAR — Radiation Analysis and Design Assessment Resource.
 Для текущего источника ГКЛ ОСТ v4 [отдельный контроль на LEO за 1 г/см²
 Al](docs/validation/gcr_v4_secondary_source_grid.md) разделяет влияние исходной
 энергетической сетки и способа интегрирования вторичных протонов.
+Для того же случая [проверены выходные бины 161→321 и разбиение полосы
+100–200 МэВ у границы данных MT3](docs/validation/gcr_v4_secondary_exit_grid.md).
 
 ## Установка для разработки
 
