@@ -1,5 +1,8 @@
 # Secondary protons: integrating the original point source
 
+Follow-up: the [depth-integration check](secondary_depth_probe.md) keeps this
+incident-energy rule fixed and tests the next independent numerical axis.
+
 ## Scope and reason for the change
 
 This continues the [independent proton grid probe](stage4_proton_grid_probe.md).

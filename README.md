@@ -49,6 +49,8 @@ RADAR — Radiation Analysis and Design Assessment Resource.
 [интегратор исходного спектра](docs/validation/secondary_original_source_panels.md).
 Это диагностическая опция; штатный расчёт и ограничения нормативного выпуска
 не переключены.
+Её [проверка интегрирования по глубине](docs/validation/secondary_depth_probe.md)
+отдельно сравнивает 24/48 шагов и оценивает учёт пересечений табличных границ.
 
 ## Установка для разработки
 

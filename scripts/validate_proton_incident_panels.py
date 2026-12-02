@@ -16,6 +16,7 @@ from time import perf_counter
 from typing import Any
 
 from radar.core.types import AssessmentMode
+from radar.shielding.proton_al import log_bin_edges_from_centers
 from radar.shielding.proton_incident_panels import (
     IncidentPanelQuadrature, calculate_secondary_panel_spectra,
 )
@@ -73,6 +74,7 @@ def main() -> None:
     parser.add_argument("--source-report", required=True, type=Path)
     parser.add_argument("--source-sha256", required=True)
     parser.add_argument("--subdivisions", type=int, choices=(1, 2, 4), required=True)
+    parser.add_argument("--depth-steps", type=int, choices=(24, 48), default=24)
     parser.add_argument("--max-responses", type=int, default=8192)
     parser.add_argument("--max-seconds", type=float, default=600.)
     parser.add_argument("--output", type=Path, required=True)
@@ -99,14 +101,15 @@ def main() -> None:
         ):
             raise ValueError("Source does not exactly reproduce the legacy reference.")
     tables = load_normative_shielding_tables(include_hze=False)
-    print(f"Starting shared vector response for {len(sources)} sources, panels x{args.subdivisions}",
+    print(f"Starting shared vector response for {len(sources)} sources, "
+          f"panels x{args.subdivisions}, depth steps {args.depth_steps}",
           flush=True)
     start = perf_counter()
     batch = calculate_secondary_panel_spectra(
         sources=sources, stopping_table=tables.proton_al_range,
         kernel=tables.secondary_proton_kernel, thickness_g_cm2=.1,
         output_energy_centers_mev=centers, options=options,
-        depth_steps=24, survival_integration_steps=64,
+        depth_steps=args.depth_steps, survival_integration_steps=64,
     )
     elapsed = perf_counter() - start
     if elapsed > args.max_seconds:
@@ -123,8 +126,10 @@ def main() -> None:
             "incomplete spectra cannot be released as production results",
         ) or not set(source.incomplete_reasons) <= set(output.incomplete_reasons):
             raise ValueError("Output contract or inherited warnings changed.")
-        if output.x != centers:
+        if output.x != centers or output.bin_edges != log_bin_edges_from_centers(centers):
             raise ValueError("Output grid changed.")
+        if output.transformation_chain[:-1] != source.transformation_chain:
+            raise ValueError("Output no longer matches its paired source transformation chain.")
         metrics = bin_average_fixed_window_metrics(output, *window)
         if not metrics["fully_covered"]:
             raise ValueError("Output does not cover the fixed comparison window.")
@@ -154,7 +159,7 @@ def main() -> None:
         "source_comparisons": source_comparisons, "diagnostics": batch.diagnostics,
         "source_metadata": dict(bundle.metadata), "options": asdict(options),
         "output_centers": centers, "comparison_window": window, "shield_g_cm2": .1,
-        "depth_steps": 24, "survival_integration_steps": 64, "elapsed_s": elapsed,
+        "depth_steps": args.depth_steps, "survival_integration_steps": 64, "elapsed_s": elapsed,
         "input_sha256": pins, "hashes_unchanged": True, "status": "INCOMPLETE",
         "source_grids_remapped": False, "implicit_time_factor_applied": False,
         "physical_accuracy_verified": False, "depth_quadrature_convergence_verified": False,

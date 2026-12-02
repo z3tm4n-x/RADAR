@@ -1,6 +1,13 @@
 # Stage 4 spectrum acceptance harness
 
-Latest implementation/validation follow-up (2026-12-01):
+Latest implementation/validation follow-up (2026-12-02):
+[secondary depth probe](secondary_depth_probe.md) compares 24/48 base depth
+steps with identical six-source inputs and separately inventories crossing
+geometry. Its five-energy crossing pilot completed across two bounded runs.
+Small base-depth/local-response differences do not clear full-source,
+omitted-crossing or physical-model restrictions.
+
+Previous implementation/validation follow-up (2026-12-01):
 [original-source secondary panels](secondary_original_source_panels.md) address
 the incident-cell boundary weighting with an explicit piecewise-linear-source
 integral. This is an opt-in numerical operator, not a production/default switch
