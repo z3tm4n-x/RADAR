@@ -1,6 +1,14 @@
 # Stage 4 spectrum acceptance harness
 
 Latest implementation/validation follow-up (2026-12-02):
+[full-source bin-local depth control](secondary_full_source_bin_depth.md)
+completes 1916 shared responses and all six saved GEO GCR spectra at 0.1 g/cm2.
+All six crossing-effect integral/L1 comparisons and source-grid 2-to-4 integral
+comparisons are below 1%; source records, units and model warnings are preserved.
+This is numerical evidence for that fixed case, not full depth/output refinement,
+the complete orbit/shield matrix or normative release.
+
+Previous implementation/validation follow-up (2026-12-02):
 [original-bin depth scheduling](secondary_bin_local_depth.md) retains each
 bin's full reachable crossings without applying every other bin's events to it.
 The authenticated five-energy pilot passes all 15 local comparisons, with

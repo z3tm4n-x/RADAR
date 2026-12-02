@@ -180,11 +180,19 @@ full repository test suite was **not** rerun at this checkpoint.
 JUnit `outputs/validation/proton_bin_depth_final_regression_20261202.xml`:
 `08e19ed9bb7d2256c3827daed5992667264f2c666c68f4133c867d5406406ed7`.
 
+## Completed full-source follow-up
+
+The subsequent [full-source GEO control](secondary_full_source_bin_depth.md)
+has now calculated all 1916 responses and replayed all six original sources.
+All six shared-policy-to-bin-local integral/L1 comparisons are below 1%, with
+independent cache, source-order and warning audits. This closes the missing
+full-source crossing-effect comparison for that fixed case, not the remaining
+refinement, physical-model or orbit/shield acceptance gates.
+
 ## Qualification boundary
 
-A local five-energy match is not a full-source convergence result. The next
-step is the actual 1916-energy shared-source calculation with an explicit
-wall-clock watchdog and the now-known work limits. Source/output/depth refinement
+A local five-energy match is not a full-source convergence result. The linked
+full-source calculation is a separate subsequent result. Source/output/depth refinement
 and the approved orbit/shield matrix remain separate checks. CM-to-LAB
 transformation, angular path lengths, later generations and finite data support
 remain unresolved physical/model limitations. No numerical agreement here
