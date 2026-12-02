@@ -5,6 +5,7 @@ Analytic stopping witnesses test wiring and accounting, not physical accuracy.
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -78,11 +79,46 @@ def test_catima_runtime_all_shields_modes_and_provider_identity(
         assert calc.component_status(f"{source.value}_{suffix}") is ComponentStatus.INCOMPLETE
     with pytest.raises(ValueError):
         result.production_release_products()
-    native_tables = tuple(t for t in calc.output_tables if "_catima_al_" in t.table_id)
-    assert len(native_tables) == (energy_count + 3) * len(SHIELDS)
+    native_tables = {t.table_id: t for t in calc.output_tables if "_catima_al_" in t.table_id}
     assert len({t.table_id for t in calc.output_tables}) == len(calc.output_tables)
     assert not any("_srim_al_" in t.table_id for t in calc.output_tables)
-    for output in native_tables:
+    source_kind = ("mission_fluence" if mode is AssessmentMode.CUMULATIVE else
+                   "peak_flux" if source is RadiationSource.SEP else "maximum_flux")
+    expected_ids: set[str] = set()
+    for thickness in SHIELDS:
+        prefix = f"{source.value}_catima_al_{thickness!r}_{mode.value}_"
+        spectra = {*(f"energy_{i}" for i in range(energy_count)), "let_0",
+                   f"let_z26_{source_kind}", f"{source.value}_proton_let_behind_al"}
+        expected_ids.update(prefix + suffix for suffix in (*spectra, "support_ledger"))
+        for suffix in spectra:
+            assert native_tables[prefix + suffix].kind is OutputTableKind.SPECTRUM
+        assert native_tables[prefix + "support_ledger"].kind is OutputTableKind.SUMMARY
+        assert dict(native_tables[prefix + "energy_0"].metadata)["particle"] == "hze"
+        aggregate = native_tables[prefix + "let_0"]
+        individual = native_tables[prefix + f"let_z26_{source_kind}"]
+        assert dict(aggregate.metadata)["let_role"] == "hze_direct_ion"
+        assert dict(individual.metadata)["let_role"] == "hze_species"
+        assert dict(individual.metadata)["assessment_aggregate"] == "false"
+        assert aggregate.rows == individual.rows  # the only HZE in this fixture is Fe
+
+        # A separate diagnostic table exists even when no proton input exists.
+        # Only the cumulative SEP fixture supplies a (deliberately zero) proton spectrum.
+        proton = native_tables[prefix + f"{source.value}_proton_let_behind_al"]
+        pm = dict(proton.metadata)
+        assert pm["let_role"] == "proton_diagnostic" and pm["diagnostic_only"] == "true"
+        assert pm["input_component"] == f"{source.value}_proton_total_energy_behind_al"
+        if source is RadiationSource.SEP and mode is AssessmentMode.CUMULATIVE:
+            assert pm["input_table_id"] == prefix + "energy_1"
+            assert dict(native_tables[pm["input_table_id"]].metadata)["particle"] == "proton"
+            assert proton.rows and all(row.cells[1] == 0. for row in proton.rows)
+        else:
+            assert not proton.rows and pm["availability"] == "unavailable"
+            assert "input_table_id" not in pm
+            assert json.loads(pm["incomplete_reasons"]) == [
+                f"expected one selected shielded TOTAL {source.value} proton input; found 0"
+            ]
+    assert set(native_tables) == expected_ids
+    for output in native_tables.values():
         metadata = dict(output.metadata)
         assert metadata["hze_backend"] == "catima_bounded"
         assert metadata["assessment_mode"] == mode.value
@@ -91,7 +127,10 @@ def test_catima_runtime_all_shields_modes_and_provider_identity(
         if output.kind is OutputTableKind.SUMMARY:
             row = _row(output)
             expected = 140. - max(0., 2 * (float(metadata["thickness_g_cm2"]) + .01 - 10.))
+            assert row["z"] == 26 and row["kind"] == source_kind
             assert row["source_integral"] == pytest.approx(140.)
+            assert row["supported_exit_integral"] == pytest.approx(expected)
+            assert row["unresolved_low_residual_integral"] == pytest.approx(140. - expected)
             assert row["mapped_let_integral"] == pytest.approx(expected)
             assert row["outside_al_fraction"] == 0.
             assert row["status"] == "INCOMPLETE"
