@@ -13,8 +13,10 @@ from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig, Sh
 from radar.core.result import InputDataInfo
 from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, SolarActivityLevel
 from radar.core.units import Unit
+from radar.output_tables import TableCell
 from radar.project_file import ProjectFile
 from radar.project_io import calculate_project_file, read_project_file, save_project_file
+from radar.proton_si_support_output import SUPPORT_TABLE_ID
 from radar.shielding.hze_policy import CatimaHzeTransportOptions, SrimHzeTransportOptions
 from radar.spectral_coverage import COVERAGE_TABLE_ID
 
@@ -221,9 +223,14 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         type=Path,
         help="файл проекта RADAR",
     )
-    show_parser.add_argument(
+    show_detail = show_parser.add_mutually_exclusive_group()
+    show_detail.add_argument(
         "--spectral-coverage", action="store_true",
         help="показать сохранённые спектральные выходы по ТЗ и причины неполноты, без пересчёта",
+    )
+    show_detail.add_argument(
+        "--proton-dose-support", action="store_true",
+        help="показать покрытие энергий таблицами торможения и частичную дозу протонов в Si",
     )
 
     return parser
@@ -405,10 +412,72 @@ def _print_project_summary(project_file: ProjectFile) -> None:
         print("Выходные таблицы: отсутствуют")
 
 
+def _support_value(value: TableCell, unit: str) -> str:
+    """Keep absent estimates distinct from numerical zeros."""
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{value:.8g} {unit}"
+    return "н/д"
+
+
+def _print_proton_dose_support(project_file: ProjectFile) -> None:
+    """Show only recorded diagnostics; never recalculate a dose from a saved spectrum."""
+
+    if project_file.calculation_config.assessment_mode is AssessmentMode.PEAK:
+        print("Пиковый режим: эта диагностика относится к накопленной дозе, не к мощности дозы.")
+        return
+    result = project_file.calculation_result
+    tables = result.output_tables if result is not None else ()
+    support = next((t for t in tables if t.table_id == SUPPORT_TABLE_ID), None)
+    if support is None:
+        print("В файле нет сохранённой таблицы покрытия протонной дозы. Нужен новый расчёт.")
+        return
+    keys = tuple(col.key for col in support.columns)
+    required = {"source", "thickness_g_cm2", "table", "status", "fluence_above_cm2",
+                "uncovered_fluence_percent", "covered_dose_rad"}
+    if not required.issubset(keys):
+        msg = "В сохранённой таблице покрытия протонной дозы отсутствуют обязательные столбцы."
+        raise ValueError(msg)
+    if not support.rows:
+        print("Сохранённая таблица покрытия протонной дозы пуста; численных оценок нет.")
+        return
+    print("Накопленная протонная доза в Si: диагностика по источникам и таблицам торможения.")
+    print("Процент относится к флюенсу, не к дозе. Неизвестный вклад вне диапазона "
+          "в дозу не включён. Строки разных таблиц не суммируются.")
+    source_names = {"sep": "СКЛ", "gcr": "ГКЛ", "erb": "ЕРПЗ"}
+    for row in support.rows:
+        fields = dict(zip(keys, row.cells, strict=True))
+        source = str(fields["source"])
+        print(f"Al {_support_value(fields['thickness_g_cm2'], 'г/см²')} | "
+              f"{source_names.get(source.lower(), source)} | {fields['table']} | {fields['status']}")
+        if fields.get("upstream_completeness"):
+            print(f"  Статус входного спектра: {fields['upstream_completeness']}")
+        if fields.get("reason"):
+            print(f"  Причина: {fields['reason']}")
+        parts = []
+        if fields.get("table_min_mev") is not None and fields.get("table_max_mev") is not None:
+            parts.append(f"диапазон: {fields['table_min_mev']}–{fields['table_max_mev']} МэВ")
+        if "fluence_below_cm2" in fields:
+            parts.append("флюенс ниже диапазона: "
+                         + _support_value(fields['fluence_below_cm2'], 'см⁻²'))
+        parts.extend((
+            f"флюенс выше диапазона: {_support_value(fields['fluence_above_cm2'], 'см⁻²')}",
+            f"вне диапазона: {_support_value(fields['uncovered_fluence_percent'], '% флюенса')}",
+            f"доза на покрытой части: {_support_value(fields['covered_dose_rad'], 'рад(Si)')}",
+        ))
+        print("  " + "; ".join(parts))
+        if fields.get("common_min_mev") is not None and fields.get("common_max_mev") is not None:
+            print(f"  Доза в общем диапазоне {fields['common_min_mev']}–{fields['common_max_mev']} "
+                  f"МэВ: {_support_value(fields.get('common_window_dose_rad'), 'рад(Si)')}")
+
+
 def _run_show_command(args: argparse.Namespace) -> int:
     """Run show command."""
 
     project_file = read_project_file(args.input)
+    if args.proton_dose_support:
+        _print_proton_dose_support(project_file)
+        return 0
     if args.spectral_coverage:
         result = project_file.calculation_result
         tables = result.output_tables if result is not None else ()

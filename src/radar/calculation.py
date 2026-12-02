@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from radar.aggregate_outputs import aggregate_spectral_output_tables
 from radar.spectral_coverage import coverage_blocks_required_spectra, spectral_coverage_table
+from radar.core.display_units import seconds_for_mission_years
 from radar.core.log import LogLevel
 from radar.core.profiles import MethodologyProfile
 from radar.core.project import CalculationConfig
@@ -20,7 +21,9 @@ from radar.model_registry import SourceModelRegistration, source_model_bundle_fo
 from radar.pipelines.dose import (
     DosePipelineIncompleteError,
     DosePipelineResult,
-    calculate_dose_pipeline_from_pipeline_results,
+    calculate_dose_pipeline_from_products,
+    diagnostic_let_products_by_thickness_from_pipeline_results,
+    shielded_products_by_thickness_from_pipeline_results,
 )
 from radar.pipelines.erb import ERB_PIPELINE_COMPONENT, ErbPipelineResult
 from radar.pipelines.execution import (
@@ -583,19 +586,44 @@ def _set_dose_pipeline_state(
             },
         )
 
+    # Keep the optional reference out of package initialization and PEAK runs.
+    from radar.proton_si_support_output import (
+        erb_electron_assessment_issues, prepare_proton_dose_assessment,
+    )
+
+    grouped = shielded_products_by_thickness_from_pipeline_results(
+        sep_result=sep_pipeline_result, gcr_result=gcr_pipeline_result, erb_result=erb_pipeline_result,
+    )
+    duration = seconds_for_mission_years(config.mission.lifetime_years)
+    checked = prepare_proton_dose_assessment(
+        thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
+        products_by_thickness=grouped, mission_duration_s=duration,
+    )
+    result = result.set_output_table(checked.report)
+    electrons = () if erb_pipeline_result is None else erb_pipeline_result.on_orbit_products
     try:
-        dose_result = calculate_dose_pipeline_from_pipeline_results(
-            config=config,
-            sep_result=sep_pipeline_result,
-            gcr_result=gcr_pipeline_result,
-            erb_result=erb_pipeline_result,
+        reasons = checked.refusal_reasons + erb_electron_assessment_issues(
+            electrons, mission_duration_s=duration,
+        )
+        if reasons:
+            raise DosePipelineIncompleteError(*reasons)
+        # Consume the exact product mapping and the working table just checked;
+        # low-level subset calculations remain available outside this boundary.
+        assert checked.working_table is not None
+        dose_result = calculate_dose_pipeline_from_products(
+            thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
+            erb_on_orbit_products=electrons, shielded_products_by_thickness=grouped,
+            let_products_by_thickness=diagnostic_let_products_by_thickness_from_pipeline_results(
+                sep_result=sep_pipeline_result, gcr_result=gcr_pipeline_result,
+            ),
+            proton_si_let_table=checked.working_table,
         )
     except DosePipelineIncompleteError as exc:
         result = result.set_component_status(component, ComponentStatus.INCOMPLETE)
         return result.add_log_entry(
             LogLevel.WARNING,
             component,
-            "Dose pipeline did not emit a partial result because an input domain is unsupported.",
+            "The complete accumulated dose was not emitted; required dose inputs are incomplete.",
             {
                 "status": "incomplete",
                 "reasons": "; ".join(exc.incomplete_reasons),

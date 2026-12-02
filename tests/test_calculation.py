@@ -231,6 +231,11 @@ def test_execute_calculation_omits_partial_dose_but_keeps_spectral_output_tables
 ) -> None:
     output_table_ids = {table.table_id for table in calculation_result.output_tables}
     assert "single_event_effects" in output_table_ids
+    support = next(t for t in calculation_result.output_tables if t.table_id == "proton_si_dose_support")
+    assert support.kind.value == "summary" and ("included_in_total", "false") in support.metadata
+    assert len(support.rows) == 6 * len(calculation_result.config.shielding.thicknesses_g_cm2)
+    keys = [c.key for c in support.columns]
+    assert all(r.cells[keys.index("status")] != "unavailable" for r in support.rows)
     assert {
         "dose_by_thickness",
         "source_contributions",
@@ -290,6 +295,7 @@ def test_peak_calculation_outputs_only_peak_spectra_and_never_relabels_dose(
 
     assert peak_calculation_result.config == _peak_config()
     assert peak_calculation_result.component_status("dose_pipeline") is ComponentStatus.SKIPPED
+    assert "proton_si_dose_support" not in output_table_ids
     assert not peak_calculation_result.is_release_ready()
     assert "dose_by_thickness" not in output_table_ids
     assert "source_contributions" not in output_table_ids

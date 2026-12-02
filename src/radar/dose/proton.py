@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from math import exp, isfinite, log
 
 from radar.core.products import SpectrumProduct
-from radar.core.types import Particle, RadiationProductKind, SpectrumQuantity
+from radar.core.types import Particle, RadiationProductKind, SpectrumOrdinateBasis, SpectrumQuantity
 from radar.core.units import Unit
 from radar.dose.constants import MEV_PER_MG_TO_MEV_PER_G, MEV_TO_RAD
 from radar.dose.inputs import select_proton_dose_inputs
@@ -19,7 +19,7 @@ PROTON_SHIELDED_DOSE_MODEL = "proton_shielded_fluence_si_electronic_stopping_dos
 
 
 class ProtonDoseDomainError(ValueError):
-    """Raised when the Si stopping table cannot support a dose quadrature node."""
+    """Raised when the Si table cannot support represented positive fluence."""
 
     energy_mev: float
     minimum_mev: float
@@ -31,13 +31,14 @@ class ProtonDoseDomainError(ValueError):
         energy_mev: float,
         minimum_mev: float,
         maximum_mev: float,
+        coordinate_kind: str = "quadrature energy",
     ) -> None:
         self.energy_mev = energy_mev
         self.minimum_mev = minimum_mev
         self.maximum_mev = maximum_mev
         super().__init__(
             "proton Si electronic LET dose domain is incomplete: "
-            f"quadrature energy {energy_mev:.17g} MeV is outside the "
+            f"{coordinate_kind} {energy_mev:.17g} MeV is outside the "
             f"tabulated support [{minimum_mev:.17g}, {maximum_mev:.17g}] MeV"
         )
 
@@ -161,7 +162,7 @@ def _validate_proton_dose_product(product: SpectrumProduct) -> None:
         msg = "Proton dose requires differential fluence y unit."
         raise ValueError(msg)
 
-    if len(spectrum.x) < 2:
+    if len(spectrum.x) < 2 and spectrum.bin_edges is None:
         msg = "Proton dose requires at least two energy points."
         raise ValueError(msg)
 
@@ -171,21 +172,34 @@ def integrate_proton_energy_deposition_MeV_per_mg(
     product: SpectrumProduct,
     table: ProtonSiLetTable,
 ) -> float:
-    """Return ? Phi(E) * S_e,Si(E) dE in MeV/mg."""
+    """Return the centre-rule integral of Phi(E) * S_e,Si(E) in MeV/mg.
+
+    Explicit bin averages represent fluence throughout the bin: supporting a
+    positive centre alone is not sufficient. For legacy point samples retain
+    the previous node quadrature (its implicit widths are not physical bins).
+    """
 
     _validate_proton_dose_product(product)
 
     spectrum = product.spectrum
     edges = spectrum.bin_edges or _log_edges_from_centers(spectrum.x)
-
-    return sum(
-        fluence_density
-        * _electronic_let_at_energy(table=table, energy_mev=energy_mev)
-        * (edges[index + 1] - edges[index])
-        for index, (energy_mev, fluence_density) in enumerate(
-            zip(spectrum.x, spectrum.y),
-        )
-    )
+    minimum, maximum = table.energy_mev[0], table.energy_mev[-1]
+    terms: list[float] = []
+    for left, center, right, density in zip(
+        edges[:-1], spectrum.x, edges[1:], spectrum.y, strict=True,
+    ):
+        if density == 0:
+            continue
+        if spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE:
+            if left < minimum or right > maximum:
+                raise ProtonDoseDomainError(
+                    energy_mev=left if left < minimum else right,
+                    minimum_mev=minimum, maximum_mev=maximum,
+                    coordinate_kind="positive-fluence bin edge",
+                )
+        terms.append(density * _electronic_let_at_energy(table=table, energy_mev=center)
+                     * (right - left))
+    return sum(terms)
 
 
 def calculate_proton_dose_from_shielded_fluence(
