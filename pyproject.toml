@@ -39,6 +39,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "radar.data.normative" = ["*.json", "*/*.json", "*/*.csv", "*/*.txt", "*/*.asc"]
 "radar.data.shieldose2" = ["*.dat"]
+"radar.validation" = ["reference/pstar_silicon_1_2.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
