@@ -826,7 +826,7 @@ def calculate_gcr_pipeline(
             calculation_result = calculation_result.add_log_entry(
                 level=LogLevel.WARNING, stage=GCR_SHIELDING_COMPONENT,
                 message=(f"{selected_hze.display_name} HZE transport selected; no legacy HZE fallback or release approval. "
-                         "Proton/mixed LET diagnostics are not generated on this path."),
+                         "Proton LET is report-only; mixed LET is not generated on this path."),
                 details={"dataset_sha256": selected_hze.dataset.sha256,
                          "hze_backend": selected_hze.backend_id,
                          "normative_export_allowed": "false",

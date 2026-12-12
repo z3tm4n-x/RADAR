@@ -196,9 +196,24 @@ reference mission their point-sample spectra are proportional at every node
 replace an explicit run of the full two-mode, five-shield, four-component
 acceptance matrix. During the subsequent full regression run on 2026-10-02,
 `test_gcr_protected_energy_and_canonical_hze_let_converge_below_one_percent`
-passed all 40 comparisons on the current 81-to-161-centre grids. This checks
+passed all 40 comparisons on the then-current 81-to-161-centre grids. This checks
 source-to-shield transport for H, He, Fe and canonical HZE LET, not a complete
 LEO/GEO/HEO orbit-and-transport reference calculation or all-ion coverage.
+
+**Recheck, 2026-12-12 — the historical 40/40 is not current acceptance.**
+The legacy-table control now separates an added source interval from refinement:
+extending the lower boundary from 1 to 0.7943 MeV/n changes the integration domain.
+Refining 81 to 161 centres also moves the native lower exit edge from 0.933641 to
+0.966251 MeV/n. The unadjusted He integral behind 0.01 g/cm² changes by 2.24557%
+and both spectra are still incomplete.
+
+On a fixed exit interval (HZE exit energy ≥ 1 MeV/n), the remaining 81→161
+changes are 1.071369% for He and 1.071287% for the He+Fe LET count at that
+depth in both modes. Thus **4/40 fail** the strict 1% criterion. The separate
+161→321 HZE refinement passes 30/30 (maximum 0.268094%). These are total counts
+selected by exit energy, not LET-bin or threshold convergence. Tests track the
+unresolved baseline as well as the refined control. They neither switch the
+production grid nor qualify CATIMA.
 
 The isolated secondary-proton integral at 0.01 g/cm2 still changes by
 7.311354% between 81 and 161 centres.  Its share of the total is only about

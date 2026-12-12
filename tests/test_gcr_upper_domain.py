@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import sqrt
 
+import numpy as np
 import pytest
+from scipy.integrate import trapezoid  # type: ignore[import-untyped]
 
 from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
@@ -143,57 +145,14 @@ def shielding_tables() -> ShieldingNormativeTables:
     return load_normative_shielding_tables()
 
 
-def _protected_results_for_grid(
-    *,
-    energy_grid: tuple[float, ...],
-    tables: ShieldingNormativeTables,
-    full_proton_transport: bool = True,
-) -> Mapping[float, GcrShieldingLetPipelineProducts]:
-    products = _assessment_products(energy_grid)
-    return {
-        thickness: calculate_gcr_shielding_let_products_for_thickness(
-            products=products,
-            tables=tables,
-            thickness_g_cm2=thickness,
-            include_nonelastic_survival=full_proton_transport,
-            include_secondary_protons=full_proton_transport,
-            include_mixed_let_diagnostic=False,
-        )
-        for thickness in _THICKNESSES_G_CM2
-    }
-
-
-@pytest.fixture(scope="module")
-def protected_grid_results(
-    shielding_tables: ShieldingNormativeTables,
-) -> Mapping[
-    float,
-    tuple[GcrShieldingLetPipelineProducts, GcrShieldingLetPipelineProducts],
-]:
-    production = _protected_results_for_grid(
-        energy_grid=DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
-        tables=shielding_tables,
-    )
-    refined = _protected_results_for_grid(
-        energy_grid=_geometric_midpoint_refinement(
-            DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
-        ),
-        tables=shielding_tables,
-    )
-    return {
-        thickness: (production[thickness], refined[thickness])
-        for thickness in _THICKNESSES_G_CM2
-    }
-
-
-def _integral(product: SpectrumProduct) -> float:
+def _integral(product: SpectrumProduct, *, first_node: int = 0) -> float:
     spectrum = product.spectrum
     return integrate_differential_spectrum_finite_upper_bound(
         energies=spectrum.x,
         differential_values=spectrum.y,
         upper_energy_bound=GCR_REFERENCE_UPPER_BOUND_MEV_PER_NUCLEON,
         context="GCR upper-domain convergence",
-    )[0]
+    )[first_node]
 
 
 def _shielded_spectrum(
@@ -201,6 +160,7 @@ def _shielded_spectrum(
     *,
     tables: ShieldingNormativeTables,
     thickness_g_cm2: float,
+    proton_output_grid: tuple[float, ...] | None = None,
 ) -> Spectrum1D:
     spectrum = product.spectrum
     if spectrum.particle is Particle.PROTON:
@@ -208,6 +168,7 @@ def _shielded_spectrum(
             spectrum=spectrum,
             tables=tables,
             thickness_g_cm2=thickness_g_cm2,
+            proton_output_energy_centers_mev=proton_output_grid,
         ).total
 
     species = spectrum.species
@@ -263,42 +224,81 @@ def _bin_average_at_energy(spectrum: Spectrum1D, energy: float) -> float:
     )
 
 
-def _protected_grid_integral_pairs(
-    results: Mapping[
-        float,
-        tuple[GcrShieldingLetPipelineProducts, GcrShieldingLetPipelineProducts],
-    ],
-) -> dict[str, tuple[float, float]]:
-    pairs: dict[str, tuple[float, float]] = {}
-    for thickness, (production, refined) in results.items():
-        for kind in _ASSESSMENT_KINDS:
-            for symbol in _GRID_DENSITY_SYMBOLS:
-                label = f"{kind.value}/{symbol}/{thickness:g}g_cm2"
-                pairs[label] = (
-                    _energy_spectrum(
-                        production,
-                        kind=kind,
-                        symbol=symbol,
-                    ).integral_conserved(),
-                    _energy_spectrum(
-                        refined,
-                        kind=kind,
-                        symbol=symbol,
-                    ).integral_conserved(),
-                )
+def _low_exit_band(
+    source: Spectrum1D,
+    output: Spectrum1D,
+    tables: ShieldingNormativeTables,
+    thickness: float,
+    cut: float,
+) -> float:
+    """Count the partial exit interval by inverse CSDA, not a fraction of a bin."""
+    assert source.species is not None and source.species.atomic_number is not None
+    table = tables.hze_al_ranges_by_z[source.species.atomic_number]
+    assert output.bin_edges is not None
+    lo = table.energy_at_range(table.range_at_energy(output.bin_edges[0]) + thickness)
+    hi = table.energy_at_range(table.range_at_energy(cut) + thickness)
+    # Both preimages lie in the original source domain, even in the
+    # lower-extended run. Never extrapolate the source or the range table.
+    assert max(source.x[0], GCR_PRODUCTION_FIRST_CENTER_MEV_PER_NUCLEON) <= lo < hi <= source.x[-1]
+    knots = (lo, *(x for x in source.x if lo < x < hi), hi)
+    return float(trapezoid(np.interp(knots, source.x, source.y), x=knots))
 
-            label = f"{kind.value}/canonical_hze_let/{thickness:g}g_cm2"
-            pairs[label] = (
-                _canonical_hze_let_spectrum(
-                    production,
-                    energy_kind=kind,
-                ).integral_conserved(),
-                _canonical_hze_let_spectrum(
-                    refined,
-                    energy_kind=kind,
-                ).integral_conserved(),
-            )
-    return pairs
+
+def _protected_integrals(
+    grid: tuple[float, ...],
+    tables: ShieldingNormativeTables,
+    *,
+    include_protons: bool,
+) -> dict[str, float]:
+    """Full proton transport on a fixed output grid; HZE counts for E_exit >= 1."""
+    products = _assessment_products(grid)
+    sources = {
+        (p.kind, p.spectrum.species.symbol): p.spectrum
+        for p in products if p.spectrum.species is not None
+    }
+    integrals: dict[str, float] = {}
+    for thickness in _THICKNESSES_G_CM2:
+        # The legacy pipeline needs a proton product to construct its HZE-only
+        # aggregate. On the extra HZE refinement do not score or recompute
+        # secondary protons; they are not a constituent of that aggregate.
+        result = calculate_gcr_shielding_let_products_for_thickness(
+            products=products,
+            tables=tables,
+            thickness_g_cm2=thickness,
+            include_nonelastic_survival=include_protons,
+            include_secondary_protons=include_protons,
+            include_mixed_let_diagnostic=False,
+            proton_output_energy_centers_mev=DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
+        )
+        for kind in _ASSESSMENT_KINDS:
+            if include_protons:
+                proton = _energy_spectrum(result, kind=kind, symbol="H")
+                integrals[f"{kind.value}/H/{thickness:g}"] = proton.integral_conserved()
+            native_total = low_total = 0.0
+            for symbol in ("He", "Fe"):
+                energy = _energy_spectrum(result, kind=kind, symbol=symbol)
+                source = sources[kind, symbol]
+                assert source.species is not None and source.species.atomic_number is not None
+                z = source.species.atomic_number
+                assert energy.bin_edges is not None
+                # Above the low cut, the same Al table limits the upper
+                # support on all grids. Only the lowest edge needs correction.
+                assert tables.hze_al_ranges_by_z[z].energy_mev_per_nucleon[-1] < grid[-1]
+                native = energy.integral_conserved()
+                low = _low_exit_band(source, energy, tables, thickness, grid[0])
+                # A cut in exit energy is not a cut in LET. Subtract the same
+                # count only after checking full conservation for each ion.
+                ion_let = result.let_results_by_kind[kind].hze_let_by_z[z]
+                assert ion_let.integral_conserved() == pytest.approx(native, rel=1e-12)
+                native_total += native
+                low_total += low
+                integrals[f"{kind.value}/{symbol}/{thickness:g}"] = native - low
+
+            aggregate = _canonical_hze_let_spectrum(result, energy_kind=kind)
+            count = aggregate.integral_conserved()
+            assert count == pytest.approx(native_total, rel=1e-12)
+            integrals[f"{kind.value}/canonical_hze_let/{thickness:g}"] = count - low_total
+    return integrals
 
 
 def test_production_gcr_grid_uses_cosrad_last_center_inside_reference_domain() -> None:
@@ -399,7 +399,7 @@ def test_production_gcr_source_upper_bound_converges_below_one_percent(
         assert abs(extended_integral - production_integral) / extended_integral < 0.01
 
 
-def test_production_gcr_source_lower_bound_converges_below_one_percent(
+def test_gcr_lower_extension_adds_a_band_but_preserves_common_source(
     domain_products: tuple[
         Mapping[str, SpectrumProduct],
         Mapping[str, SpectrumProduct],
@@ -408,17 +408,21 @@ def test_production_gcr_source_lower_bound_converges_below_one_percent(
     ],
 ) -> None:
     _, production, _, lower_extended = domain_products
+    refined = _mission_products_by_symbol(
+        _geometric_midpoint_refinement(DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON)
+    )
 
     for symbol in _REPRESENTATIVE_SYMBOLS:
-        production_integral = _integral(production[symbol])
-        lower_extended_integral = _integral(lower_extended[symbol])
-
-        assert lower_extended_integral > 0.0
-        assert (
-            abs(lower_extended_integral - production_integral)
-            / lower_extended_integral
-            < 0.01
-        )
+        original, extended = production[symbol], lower_extended[symbol]
+        assert extended.spectrum.x == (10.0**-0.1, *original.spectrum.x)
+        assert extended.spectrum.y[1:] == original.spectrum.y
+        common = _integral(extended, first_node=1)
+        assert common == _integral(original)
+        # This is an added 0.7943--1 MeV/n interval, not quadrature error.
+        widened = _integral(extended)
+        assert (widened - common) / widened > 0.01
+        dense = _integral(refined[symbol])
+        assert dense > 0 and abs(common - dense) / dense < 0.01, symbol
 
 
 def test_gcr_proton_source_reconstruction_converges_below_one_percent() -> None:
@@ -523,7 +527,7 @@ def test_gcr_upper_bound_converges_at_every_stage4_shield_depth(
                 )
 
 
-def test_gcr_lower_bound_converges_at_every_stage4_shield_depth(
+def test_gcr_lower_extension_on_common_exit_window_at_every_stage4_depth(
     domain_products: tuple[
         Mapping[str, SpectrumProduct],
         Mapping[str, SpectrumProduct],
@@ -545,10 +549,22 @@ def test_gcr_lower_bound_converges_at_every_stage4_shield_depth(
                 lower_extended[symbol],
                 tables=shielding_tables,
                 thickness_g_cm2=thickness_g_cm2,
+                proton_output_grid=DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
             )
             production_integral = production_spectrum.integral_conserved()
             lower_extended_integral = lower_extended_spectrum.integral_conserved()
-
+            if symbol == "H":
+                assert production_spectrum.bin_edges == lower_extended_spectrum.bin_edges
+            else:
+                assert production_spectrum.bin_edges is not None
+                band = _low_exit_band(
+                    lower_extended[symbol].spectrum, lower_extended_spectrum,
+                    shielding_tables, thickness_g_cm2, production_spectrum.bin_edges[0],
+                )
+                if symbol == "He" and thickness_g_cm2 == 0.01:
+                    assert band / lower_extended_integral > 0.01
+                lower_extended_integral -= band
+                assert lower_extended_integral == pytest.approx(production_integral, rel=1e-12)
             assert lower_extended_integral > 0.0
             assert (
                 abs(lower_extended_integral - production_integral)
@@ -557,39 +573,57 @@ def test_gcr_lower_bound_converges_at_every_stage4_shield_depth(
             )
 
 
-def test_gcr_protected_energy_and_canonical_hze_let_converge_below_one_percent(
-    protected_grid_results: Mapping[
-        float,
-        tuple[GcrShieldingLetPipelineProducts, GcrShieldingLetPipelineProducts],
-    ],
+def test_legacy_native_grid_retains_unresolved_exit_interval(
+    shielding_tables: ShieldingNormativeTables,
 ) -> None:
-    """Check both user modes at every Stage-4 shield depth.
-
-    The HZE LET tables remain quarantined, so this is a numerical convergence
-    test of the explicitly diagnostic calculation, not a release-eligibility
-    assertion.
-    """
-
-    pairs = _protected_grid_integral_pairs(protected_grid_results)
-    assert len(pairs) == len(_THICKNESSES_G_CM2) * len(_ASSESSMENT_KINDS) * 4
-
-    relative_changes: dict[str, float] = {}
-    for label, (production_integral, refined_integral) in pairs.items():
-        assert refined_integral > 0.0, label
-        relative_changes[label] = (
-            abs(refined_integral - production_integral) / refined_integral
+    """Track the original 2.25% discrepancy separately from fixed-window quadrature."""
+    coarse = DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
+    before, after = (
+        _shielded_spectrum(
+            _mission_products_by_symbol(grid)["He"],
+            tables=shielding_tables, thickness_g_cm2=0.01,
         )
+        for grid in (coarse, _geometric_midpoint_refinement(coarse))
+    )
+    assert before.bin_edges is not None and after.bin_edges is not None
+    assert before.bin_edges[0] < after.bin_edges[0] < 1.0
+    assert before.completeness is after.completeness is SpectrumCompleteness.INCOMPLETE
+    change = before.integral_conserved() / after.integral_conserved() - 1
+    assert change == pytest.approx(0.02245569, abs=1e-8)
 
-    worst_label, worst_change = max(
-        relative_changes.items(),
-        key=lambda item: item[1],
-    )
-    largest_changes = sorted(
-        relative_changes.items(),
-        key=lambda item: item[1],
-        reverse=True,
-    )[:10]
-    assert worst_change < 0.01, (
-        f"{worst_label}: relative change {worst_change:.12g}; "
-        f"largest changes={largest_changes!r}"
-    )
+
+def test_gcr_protected_grid_detects_coarse_failure_and_converges_with_refinement(
+    shielding_tables: ShieldingNormativeTables,
+) -> None:
+    """Static control only: the production HZE grid is NOT converged at 0.01 g/cm²."""
+    coarse = DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
+    middle = _geometric_midpoint_refinement(coarse)
+    fine = _geometric_midpoint_refinement(middle)
+    baseline = _protected_integrals(coarse, shielding_tables, include_protons=True)
+    refined = _protected_integrals(middle, shielding_tables, include_protons=True)
+    hze_fine = _protected_integrals(fine, shielding_tables, include_protons=False)
+
+    assert len(baseline) == len(_THICKNESSES_G_CM2) * len(_ASSESSMENT_KINDS) * 4
+    assert baseline.keys() == refined.keys()
+    assert hze_fine.keys() == {key for key in refined if "/H/" not in key}
+    assert min(*baseline.values(), *refined.values(), *hze_fine.values()) > 0.0
+
+    # Preserve the measured production defect, including the canonical LET
+    # aggregate. If it disappears, revisit this control and the release gate.
+    failures = {
+        label: abs(baseline[label] - value) / value
+        for label, value in refined.items()
+        if abs(baseline[label] - value) / value >= 0.01
+    }
+    assert failures.keys() == {
+        f"{kind.value}/{channel}/0.01"
+        for kind in _ASSESSMENT_KINDS
+        for channel in ("He", "canonical_hze_let")
+    }, failures
+    for kind in _ASSESSMENT_KINDS:
+        assert failures[f"{kind.value}/He/0.01"] == pytest.approx(0.01071369, abs=1e-8)
+
+    # Strict criterion for the next pair across all HZE results and both modes,
+    # not a claim about a new production grid or the physical LET data.
+    for label, value in hze_fine.items():
+        assert abs(refined[label] - value) / value < 0.01, label

@@ -22,7 +22,8 @@ from radar.core.project import (
 from radar.core.result import ComponentStatus
 from radar.core.spectra import ParticleSpecies
 from radar.core.types import (
-    AssessmentMode, DoseQuantity, Particle, RadiationSource, SpectrumAxisKind, SpectrumCompleteness,
+    AssessmentMode, DoseQuantity, LetSpectrumRole, Particle, RadiationProductKind, RadiationSource,
+    SpectrumAxisKind, SpectrumCompleteness,
 )
 from radar.core.units import Unit
 from radar.gcr.model import GcrModelInput, GcrModelResult
@@ -154,6 +155,69 @@ def _row(table: OutputTable) -> dict[str, TableCell]:
     return dict(zip((column.key for column in table.columns), table.rows[0].cells, strict=True))
 
 
+def _check_native_tables(
+    tables: tuple[OutputTable, ...], source: RadiationSource, mode: AssessmentMode,
+) -> None:
+    assert len({table.table_id for table in tables}) == len(tables)
+    remaining = {t.table_id: t for t in tables if "_srim_al_" in t.table_id}
+    kind = (RadiationProductKind.MISSION_FLUENCE if mode is AssessmentMode.CUMULATIVE
+            else RadiationProductKind.MAXIMUM_FLUX if source is RadiationSource.GCR
+            else RadiationProductKind.PEAK_FLUX)
+    has_protons = source is RadiationSource.SEP and mode is AssessmentMode.CUMULATIVE
+    for thickness in SHIELDS:
+        prefix = f"{source.value}_srim_al_{thickness!r}_{mode.value}_"
+        batch = {key.removeprefix(prefix): remaining.pop(key)
+                 for key in tuple(remaining) if key.startswith(prefix)}
+        ion = f"let_z26_{kind.value}"
+        proton = f"{source.value}_proton_let_behind_al"
+        roles = {"energy_0", "let_0", ion, proton, "support_ledger"}
+        if has_protons:
+            roles.add("energy_1")
+        assert batch.keys() == roles
+        for role, table in batch.items():
+            metadata = dict(table.metadata)
+            assert metadata["thickness_g_cm2"] == repr(thickness)
+            assert metadata["assessment_mode"] == mode.value
+            assert metadata["normative_export_allowed"] == "false"
+            assert metadata["time_factor"] == "none"
+            assert metadata["status"] == "INCOMPLETE"
+            if role != "support_ledger":
+                assert table.kind is OutputTableKind.SPECTRUM
+                assert metadata["source"] == source.value
+
+        assert dict(batch["energy_0"].metadata)["species_z"] == "26"
+        aggregate = dict(batch["let_0"].metadata)
+        species = dict(batch[ion].metadata)
+        assert aggregate["let_role"] == LetSpectrumRole.HZE_DIRECT_ION.value
+        assert aggregate["species_aggregate"] == "true"
+        assert species["let_role"] == LetSpectrumRole.HZE_SPECIES.value
+        assert species["species_z"] == "26" and species["assessment_aggregate"] == "false"
+        # A one-ion aggregate must reproduce Fe once, not add the report-only copy.
+        assert batch["let_0"].rows == batch[ion].rows
+
+        diagnostic = dict(batch[proton].metadata)
+        assert diagnostic["let_role"] == LetSpectrumRole.PROTON_DIAGNOSTIC.value
+        assert diagnostic["diagnostic_only"] == "true"
+        if has_protons:
+            assert dict(batch["energy_1"].metadata)["particle"] == Particle.PROTON.value
+            assert diagnostic["input_table_id"] == batch["energy_1"].table_id
+            assert batch[proton].rows and float(diagnostic["covered_energy_integral"]) == 0.
+        else:
+            assert diagnostic["availability"] == "unavailable"
+            assert not batch[proton].rows and "input_table_id" not in diagnostic
+
+        ledger = batch["support_ledger"]
+        assert ledger.kind is OutputTableKind.SUMMARY
+        row = _row(ledger)
+        assert row["source_integral"] == pytest.approx(140.)
+        assert row["mapped_let_integral"] == pytest.approx(140.)
+        assert row["outside_al_fraction"] == 0.
+        assert row["status"] == "INCOMPLETE"
+        column = next(c for c in ledger.columns if c.key == "source_integral")
+        assert column.unit == ("cm^-2 s^-1" if mode is AssessmentMode.PEAK else "cm^-2")
+    assert not remaining
+
+
 @pytest.mark.usefixtures("isolated_orbit")
 @pytest.mark.parametrize("source", SOURCES)
 @pytest.mark.parametrize("mode", tuple(AssessmentMode))
@@ -175,30 +239,17 @@ def test_native_source_path_uses_selected_mode_and_all_shields(
         for product in stage.products:
             assert product.spectrum.assessment_mode is mode
             assert product.spectrum.completeness is SpectrumCompleteness.INCOMPLETE
-        assert stage.let_products[0].spectrum.integral_conserved() == pytest.approx(140.)
+        aggregate, = stage.let_products
+        assert aggregate.spectrum.let_role is LetSpectrumRole.HZE_DIRECT_ION
+        assert aggregate.spectrum.integral_conserved() == pytest.approx(140.)
     calc = result.calculation_result
     for suffix in ("pipeline", "shielding", "let"):
         assert calc.component_status(f"{source.value}_{suffix}") is ComponentStatus.INCOMPLETE
     with pytest.raises(ValueError):
         result.production_release_products()
-    native_tables = tuple(t for t in calc.output_tables if "_srim_al_" in t.table_id)
     # Native tables must exist even when the GCR source fixture has no optional
     # calculate_source_spectra() method (old output builder returns empty then).
-    assert len(native_tables) == (energy_count + 3) * len(SHIELDS)
-    assert len({table.table_id for table in calc.output_tables}) == len(calc.output_tables)
-    for table in native_tables:
-        metadata = dict(table.metadata)
-        assert metadata["assessment_mode"] == mode.value
-        assert metadata["normative_export_allowed"] == "false"
-        assert metadata["time_factor"] == "none"
-        if table.kind is OutputTableKind.SUMMARY:
-            row = _row(table)
-            assert row["source_integral"] == pytest.approx(140.)
-            assert row["mapped_let_integral"] == pytest.approx(140.)
-            assert row["outside_al_fraction"] == 0.
-            assert row["status"] == "INCOMPLETE"
-            column = next(c for c in table.columns if c.key == "source_integral")
-            assert column.unit == ("cm^-2 s^-1" if mode is AssessmentMode.PEAK else "cm^-2")
+    _check_native_tables(calc.output_tables, source, mode)
     models = {model.name: model for model in calc.model_info}
     for name in (f"{source.value}_srim_hze", f"{source.value}_al_shielding", f"{source.value}_si_let"):
         assert models[name].status == "diagnostic"
@@ -208,7 +259,7 @@ def test_native_source_path_uses_selected_mode_and_all_shields(
     native_warning, = tuple(entry for entry in calc.log.entries
                             if "dataset_sha256" in dict(entry.details))
     assert native_warning.level is LogLevel.WARNING
-    assert "Proton/mixed LET diagnostics are not generated" in native_warning.message
+    assert "Proton LET is report-only; mixed LET is not generated" in native_warning.message
     warning_details = dict(native_warning.details)
     assert warning_details["dataset_sha256"] == DATASET_SHA
     assert warning_details["normative_export_allowed"] == "false"
