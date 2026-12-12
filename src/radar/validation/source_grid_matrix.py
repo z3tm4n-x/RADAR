@@ -49,7 +49,8 @@ from radar.solar_activity.model import (
 from radar.validation.candidate_transport import _source_integral, _source_support
 from radar.validation.report_io import write_new_json_report
 from radar.validation.stage4_spectra import (
-    STAGE4_REFERENCE_SCENARIOS, Stage4ReferenceScenario, build_stage4_reference_config,
+    STAGE4_REFERENCE_SCENARIOS, Stage4ReferenceScenario, _runtime_input_hashes,
+    build_stage4_reference_config,
 )
 
 SCHEMA = "radar.stage4.source-grid-matrix.v1"
@@ -58,7 +59,6 @@ LET_THRESHOLDS = (1., 5., 10., 20., 40., 60., 100.)
 ORBIT_NESTING_MAX_ULP = 8
 GCR_LAG_GRID_STEP = EVENT_GRID_TRACE_NAME
 GCR_LAG_GRID_POLICY = EVENT_GRID_POLICY
-ROOT = Path(__file__).resolve().parents[3]
 _QUANTITIES = (SpectrumQuantity.DIFFERENTIAL_FLUENCE,
                SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX,
                SpectrumQuantity.PEAK_DIFFERENTIAL_FLUX)
@@ -158,11 +158,12 @@ def preflight(
 
 
 def _pins() -> dict[str, str]:
-    files = set((ROOT / "src/radar").rglob("*.py"))
-    files.update(p for p in (ROOT / "src/radar/data/normative").rglob("*")
-                 if p.is_file() and "__pycache__" not in p.parts)
-    return {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(files)}
+    """Hash the loaded package, retaining the v1 report's checkout-relative keys."""
+    hashes = _runtime_input_hashes()
+    required = {"radar/validation/source_grid_matrix.py", "radar/data/normative/index.json"}
+    if not required.issubset(hashes):
+        raise RuntimeError("Cannot pin source-grid implementation and normative inputs.")
+    return {f"src/{name}": digest for name, digest in hashes.items()}
 
 
 def _source_products(level: int, *, gcr_lag_boundary_grid: bool = False) -> tuple[SpectrumProduct, ...]:

@@ -29,10 +29,32 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Run tests
-        run: pytest
+        run: python -m pytest
 
       - name: Run ruff
         run: ruff check src tests
 
       - name: Run mypy
         run: mypy src
+
+  wheel-smoke:
+    name: Installed wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: windows-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build and install non-editable wheel
+        run: python -m pip install .
+      - name: Check CLI outside the source import path
+        run: python -I -X utf8 -m radar --help
+      - name: Compare packaged Stage 4 inputs with the checkout
+        run: python -I -X utf8 tests/test_source_grid_pins.py

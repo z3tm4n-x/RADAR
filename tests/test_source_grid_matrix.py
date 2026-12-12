@@ -70,6 +70,16 @@ def test_budget_failure_precedes_native_or_source_reads(monkeypatch: pytest.Monk
         runner.run_source_grid_matrix(Path("absent"), "0"*64, max_transport_cases=1)
 
 
+@pytest.mark.parametrize("names", [(), ("radar/validation/source_grid_matrix.py",),
+                                   ("radar/data/normative/index.json",)])
+def test_missing_code_or_data_pins_block_report(
+    monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(runner, "_runtime_input_hashes", lambda: dict.fromkeys(names, "a" * 64))
+    with pytest.raises(RuntimeError, match="Cannot pin"):
+        runner._pins()
+
+
 def test_distinct_zero_cases_and_strict_threshold() -> None:
     assert runner.compare_value(0., 0., 1.)["strictly_below_one_percent"] is None
     assert runner.compare_value(0., 0., 1.)["zero_status"] == "both_zero"
