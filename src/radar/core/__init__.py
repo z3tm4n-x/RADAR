@@ -29,6 +29,7 @@ from radar.core.products import (
     validate_spectrum_matches_product_kind,
 )
 from radar.core.profiles import (
+    DEFAULT_ENGINEERING_PROFILE,
     DEFAULT_METHODOLOGY_PROFILE,
     GOST_GCR_DOCUMENT,
     GOST_SEP_DOCUMENT,
@@ -140,6 +141,7 @@ __all__ = [
     "GOST_SEP_DOCUMENT",
     "GOST_GCR_DOCUMENT",
     "DEFAULT_METHODOLOGY_PROFILE",
+    "DEFAULT_ENGINEERING_PROFILE",
     "ModelInfo",
     "ModelReference",
     "OrbitConfig",

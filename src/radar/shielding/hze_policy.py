@@ -152,16 +152,16 @@ HzeProductPipelineResult: TypeAlias = SrimHzePipelineResult | CatimaHzePipelineR
 
 
 def validate_hze_profile(profile: MethodologyProfile, selected: HzeTransportOptions | None) -> None:
-    """The McIlwain experiment changes only ERB; retain CATIMA for OST SEP and GCR."""
+    """ERB-only alternatives retain CATIMA for OST SEP and GCR."""
     if selected is None or profile is MethodologyProfile.OST_134_1044_2007:
         return
-    if profile is MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN and isinstance(
-        selected, CatimaHzeTransportOptions
-    ):
+    if profile in (
+        MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN, MethodologyProfile.OST_WITH_IRENE_ERB,
+    ) and isinstance(selected, CatimaHzeTransportOptions):
         return
     raise ValueError(
         "Explicit HZE transport is available only in the OST profile "
-        "or with CATIMA in the experimental AE8/AP8 McIlwain profile."
+        "or with CATIMA in the AE8/AP8 McIlwain or IRENE engineering profiles."
     )
 
 

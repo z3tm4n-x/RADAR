@@ -18,6 +18,7 @@ from radar.core.profiles import (
 )
 from radar.core.types import RadiationSource
 from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
+from radar.erb.irene import IreneErbModel
 from radar.erb.model import Ae8Ap8ErbModel, OstErbModel
 from radar.gcr.model import GostGcrModel, OstGcrModel
 from radar.sep.model import GostSepModel, OstSepModel
@@ -100,6 +101,11 @@ REGISTERED_SOURCE_MODELS: tuple[SourceModelRegistration, ...] = (
         source=RadiationSource.ERB,
         model_family=SourceModelFamily.AE8_AP8_MCILWAIN,
         model_class=McIlwainAe8Ap8ErbModel,
+    ),
+    SourceModelRegistration(
+        source=RadiationSource.ERB,
+        model_family=SourceModelFamily.IRENE_AE9_AP9,
+        model_class=IreneErbModel,
     ),
 )
 

@@ -1,0 +1,213 @@
+"""Engineering ERB model using local IRENE Mean maps, not a normative OST lookup."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from math import ceil, cos, pi, sin, sqrt
+from pathlib import Path
+
+import numpy as np
+
+from radar.core.profiles import IRENE_DOCUMENT, SourceModelFamily, SourceModelMetadata
+from radar.core.products import SpectrumProduct
+from radar.core.project import OrbitConfig
+from radar.core.types import (
+    Particle,
+    RadiationProductKind,
+    RadiationSource,
+    SpectrumCompleteness,
+    SpectrumQuantity,
+)
+from radar.core.units import Unit
+from radar.erb.constants import ERB_SECONDS_PER_YEAR
+from radar.erb.irene_cli import IreneSamples, run_irene
+from radar.erb.irene_io import IRENE_VERSION
+from radar.erb.model import ErbModelInput, ErbModelResult, _erb_product, _erb_spectrum
+from radar.erb.orbit import ErbOrbitSample
+from radar.erb.trajectory import TRACK_ORBITS, recommended_erb_steps, sample_erb_trajectory
+from radar.geomagnetic.ost import EARTH_RADIUS_KM
+from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2
+
+
+def _grid(anchors: tuple[float, ...]) -> tuple[float, ...]:
+    # Keep the comparison energies exactly. The CLI echoes six significant digits.
+    return tuple(
+        float(f"{x:.6g}")
+        for a, b in zip(anchors, anchors[1:])
+        for x in np.geomspace(a, b, 8, endpoint=False)
+    ) + (anchors[-1],)
+
+
+AP9_MEV = _grid((0.1, 0.2, 0.6, 1.25, 3.0, 5.0, 12.5, 30.0, 50.0, 125.0, 300.0, 2000.0))
+AE9_MEV = _grid((0.04, 0.16, 0.35, 0.6, 0.9, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 10.0))
+
+
+def _period(orbit: OrbitConfig) -> float:
+    a = EARTH_RADIUS_KM + (orbit.perigee_altitude_km + orbit.apogee_altitude_km) / 2
+    return 2 * pi * sqrt(a**3 / OST_GRAVITATIONAL_PARAMETER_KM3_S2)
+
+
+def irene_trajectory(
+    orbit: OrbitConfig, steps: int, epoch_mjd: float
+) -> tuple[tuple[ErbOrbitSample, ...], np.ndarray]:
+    """Ten equal-time midpoint revolutions; node longitude 0 at epoch."""
+    samples = sample_erb_trajectory(orbit, steps_per_orbit=steps, orbits=TRACK_ORBITS)
+    dt = _period(orbit) / steps
+    xyz = np.array(
+        [
+            (
+                s.radius_km * sin(s.theta_rad) * cos(s.longitude_rad),
+                s.radius_km * sin(s.theta_rad) * sin(s.longitude_rad),
+                s.radius_km * cos(s.theta_rad),
+            )
+            for s in samples
+        ]
+    )
+    times = epoch_mjd + (np.arange(len(samples)) + 0.5) * dt / 86400
+    return samples, np.column_stack((times, xyz))
+
+
+@dataclass(frozen=True)
+class IreneErbModel:
+    """Engineering preview. A map maximum is not a stochastic mission extreme."""
+
+    home: Path | None = None
+    steps_per_orbit: int | None = None
+
+    model = "irene_ae9_ap9"
+    document = IRENE_DOCUMENT
+    version = f"irene_{IRENE_VERSION}_mean_v1"
+
+    @property
+    def metadata(self) -> SourceModelMetadata:
+        return SourceModelMetadata(
+            source=RadiationSource.ERB,
+            model_family=SourceModelFamily.IRENE_AE9_AP9,
+            name=self.model,
+            document=self.document,
+            version=self.version,
+        )
+
+    def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
+        config = model_input.config
+        epoch = (date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days
+        steps = self.steps_per_orbit
+        if steps is None:
+            # At least the E.1 comparison density; resolve the LEO footprint in <=10 s.
+            steps = recommended_erb_steps(config.orbit)
+            if config.orbit.perigee_altitude_km < 2000:
+                steps = max(steps, ceil(_period(config.orbit) / 10.0))
+        _, positions = irene_trajectory(config.orbit, steps, epoch)
+        proton, electron = run_irene(positions, AP9_MEV, AE9_MEV, home=self.home)
+        common = (
+            ("irene_version", IRENE_VERSION),
+            ("irene_flux", "Mean/1PtDiff"),
+            ("irene_coordinates", "MJD_UTC_GEO_km"),
+            ("irene_epoch_mjd", str(epoch)),
+            ("irene_track", "equal_time_midpoints_node_0_deg"),
+            ("irene_orbits", str(TRACK_ORBITS)),
+            ("irene_steps_per_orbit", str(steps)),
+            ("irene_total_samples", str(len(positions))),
+            ("irene_solar_cycle", "not_applied"),
+            ("irene_kp", "not_applied"),
+        )
+        metadata = list(common)
+        seconds = model_input.lifetime_years * ERB_SECONDS_PER_YEAR
+        products: list[SpectrumProduct] = []
+        for particle, name, grid, data in (
+            (Particle.PROTON, "AP9", AP9_MEV, proton),
+            (Particle.ELECTRON, "AE9", AE9_MEV, electron),
+        ):
+            support = (
+                ("irene_valid_samples", str(int(data.valid.sum()))),
+                ("irene_flux_sha256", data.flux_sha256),
+                ("irene_adiabat_sha256", data.adiabat_sha256),
+            )
+            metadata.extend((f"{name}_{key}", val) for key, val in support)
+            products.extend(self._products(particle, name, grid, data, seconds, common + support))
+        return ErbModelResult(
+            spectra=tuple(p.spectrum for p in products),
+            lifetime_years=model_input.lifetime_years,
+            kp=model_input.kp,
+            model=self.model,
+            document=self.document,
+            products=tuple(products),
+            method_metadata=tuple(metadata),
+        )
+
+    def _products(
+        self,
+        particle: Particle,
+        name: str,
+        grid: tuple[float, ...],
+        data: IreneSamples,
+        seconds: float,
+        parameters: tuple[tuple[str, str], ...],
+    ) -> list[SpectrumProduct]:
+        retained = data.flux[data.valid]
+        n = len(data.flux)
+        # Missing traces are not observations of zero and never shorten the denominator.
+        mean = retained.sum(axis=0) / n
+        peak = retained.max(axis=0)
+        reasons = ["IRENE Mean: ten-orbit engineering preview; not an OST ERB product."]
+        if len(retained) < n:
+            reasons.append(f"{name}: valid Lm at {len(retained)}/{n} samples; partial coverage.")
+        outputs = []
+        for kind, quantity, unit, suffix, values, operator in (
+            (
+                RadiationProductKind.MEAN_FLUX,
+                SpectrumQuantity.MEAN_DIFFERENTIAL_FLUX,
+                Unit.DIFFERENTIAL_FLUX,
+                "mean_flux",
+                mean,
+                "valid_sum_over_total_samples",
+            ),
+            (
+                RadiationProductKind.MAXIMUM_FLUX,
+                SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX,
+                Unit.DIFFERENTIAL_FLUX,
+                "maximum_flux",
+                peak,
+                "sampled_mean_map_envelope",
+            ),
+            (
+                RadiationProductKind.MISSION_FLUENCE,
+                SpectrumQuantity.DIFFERENTIAL_FLUENCE,
+                Unit.DIFFERENTIAL_FLUENCE,
+                "mission_fluence",
+                mean * seconds,
+                "stationary_window_mean_times_mission_seconds",
+            ),
+        ):
+            issues = list(reasons)
+            if kind is RadiationProductKind.MAXIMUM_FLUX:
+                issues.append("Maximum of sampled Mean maps, not a Monte Carlo mission extreme.")
+            elif kind is RadiationProductKind.MISSION_FLUENCE:
+                issues.append("Stationary window extrapolation, not a full mission simulation.")
+            spectrum = _erb_spectrum(
+                energies_mev=grid,
+                values=tuple(values.tolist()),
+                quantity=quantity,
+                y_unit=unit,
+                particle=particle,
+                model=f"{self.model}:{particle.value}:{suffix}",
+                product_kind=kind,
+                mission_seconds=seconds,
+                version=self.version,
+                document_refs=(self.document,),
+                dataset_refs=(
+                    f"{name}V15_runtime_tables.mat",
+                    "igrfDB.h5",
+                    "fastPhi_net.mat",
+                    "fast_hmin_net.mat",
+                ),
+                transformation_name="irene_orbit_spectrum",
+                sampling_parameters=(*parameters, ("irene_operator", operator)),
+                completeness=SpectrumCompleteness.INCOMPLETE,
+                incomplete_reasons=tuple(issues),
+            )
+            outputs.append(
+                _erb_product(kind=kind, spectrum=spectrum, label=f"IRENE {name} Mean {suffix}")
+            )
+        return outputs

@@ -11,7 +11,7 @@ from radar.erb.model import OstErbModel
 from scripts import check_erb_models as audit
 
 
-def _write_exports(folder, xyz, thresholds):
+def _write_exports(folder, xyz, thresholds, *, differential=False):
     tag = "AP9_out_mean_flux.txt"
     header = [
         f"# Irene Model output file: ./{tag}", "# Irene Software Version: 1.58.001", "#",
@@ -23,6 +23,10 @@ def _write_exports(folder, xyz, thresholds):
         "# datetime(mjd),posx(km),posy(km),posz(km),flux(#/cm^2/s)",
     ]
     integrals = np.tile(np.arange(len(thresholds), 0, -1), (len(xyz), 1))
+    if differential:
+        header[5] = "# Flux type: 1PtDiff"
+        header[-1] = header[-1].replace("#/cm^2/s", "#/cm^2/s/MeV")
+        integrals = integrals[:, ::-1]
     integrals[-1] = 0
     np.savetxt(folder / tag, np.column_stack((xyz, integrals)), delimiter=",",
                comments="", header="\n".join(header))
@@ -51,6 +55,20 @@ def test_bad_export_rejected(tmp_path, old, new):
     file.write_text(content.replace(old, new), encoding="ascii")
     with pytest.raises(ValueError):
         audit.read_irene(tmp_path, "AP9", xyz, edges)
+
+
+def test_native_differential_can_increase_but_is_not_an_integral(tmp_path):
+    xyz = audit.trajectory("LEO", 4)[1]
+    edges = (.2, .6)
+    _write_exports(tmp_path, xyz, edges, differential=True)
+    flux, ok, meta = audit.read_irene(tmp_path, "AP9", xyz, edges, differential=True)
+    assert tuple(flux[0]) == (1, 2)
+    assert not ok[-1] and meta["nonzero_without_lm"] == 0
+    with pytest.raises(ValueError):
+        audit.read_irene(tmp_path, "AP9", xyz, edges)
+    _write_exports(tmp_path, xyz, edges)
+    with pytest.raises(ValueError):
+        audit.read_irene(tmp_path, "AP9", xyz, edges, differential=True)
 
 
 def test_same_positions_time_and_channels_required(tmp_path):

@@ -10,7 +10,11 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from radar.core.constants import DEFAULT_KP, DEFAULT_SEP_EXCEEDANCE_PROBABILITY
-from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig, ShieldingConfig
+from radar.core.profiles import DEFAULT_ENGINEERING_PROFILE, DEFAULT_METHODOLOGY_PROFILE
+from radar.core.project import (
+    CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig, ShieldingConfig,
+)
+from radar.erb.irene_cli import IreneError
 from radar.core.result import InputDataInfo
 from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, SolarActivityLevel
 from radar.core.units import Unit
@@ -109,6 +113,12 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_SEP_EXCEEDANCE_PROBABILITY,
         help="вероятность превышения потока СКЛ; по умолчанию 0.1",
+    )
+    init_parser.add_argument(
+        "--profile",
+        choices=("ost", "engineering"),
+        default="ost",
+        help="ost — ОСТ 134-1044-2007; engineering — ЕРПЗ по локальной IRENE AE9/AP9",
     )
     init_parser.add_argument(
         "--assessment-mode",
@@ -299,6 +309,13 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
             sep_exceedance_probability=args.sep_exceedance_probability,
         ),
         orbit=orbit,
+        methodology=MethodologyConfig(
+            profile=(
+                DEFAULT_ENGINEERING_PROFILE
+                if args.profile == "engineering"
+                else DEFAULT_METHODOLOGY_PROFILE
+            ),
+        ),
         shielding=shielding,
         kp=args.kp,
         assessment_mode=assessment_mode,
@@ -389,6 +406,12 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     )
     print(f"Толщины защиты, г/см²: {thicknesses}")
     print(f"Методика: {config.methodology.profile.value}")
+    if config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
+        print("ЕРПЗ: IRENE AE9/AP9 Mean, инженерная оценка без нормативного допуска.")
+        if config.assessment_mode is AssessmentMode.PEAK:
+            print("Пик ЕРПЗ: максимум по точкам средней карты, не экстремум за САС.")
+        else:
+            print("Флюенс ЕРПЗ: среднее за 10 витков, распространённое на САС.")
     transport = project_file.hze_transport
     if transport is not None:
         print(f"Перенос ТЗЧ: {transport.name}, SHA256: {transport.dataset_sha256}")
@@ -539,7 +562,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         filename = exc.filename or "неизвестный файл"
         print(f"Ошибка RADAR: файл не найден: {filename}", file=sys.stderr)
         return 1
-    except (ValueError, BadZipFile, OSError) as exc:
+    except (ValueError, BadZipFile, OSError, IreneError) as exc:
         print(f"Ошибка RADAR: {exc}", file=sys.stderr)
         return 1
 

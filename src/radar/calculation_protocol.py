@@ -29,6 +29,7 @@ _METHODOLOGY_PROFILE_TITLES: dict[MethodologyProfile, str] = {
     MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN: (
         "ОСТ 134-1044-2007 + ЕРПЗ AE8/AP8, L Мак-Илвейна (экспериментальный)"
     ),
+    MethodologyProfile.OST_WITH_IRENE_ERB: "Инженерный: ОСТ для СКЛ/ГКЛ, IRENE для ЕРПЗ",
     MethodologyProfile.CUSTOM: "Пользовательская методика",
 }
 
@@ -37,6 +38,7 @@ _SOURCE_MODEL_FAMILY_TITLES: dict[SourceModelFamily, str] = {
     SourceModelFamily.GOST_SEP: "ГОСТ СКЛ",
     SourceModelFamily.GOST_GCR: "ГОСТ ГКЛ",
     SourceModelFamily.AE8_AP8_MCILWAIN: "AE8/AP8, L Мак-Илвейна, JC60 и GSFC 12/66",
+    SourceModelFamily.IRENE_AE9_AP9: "IRENE AE9/AP9 (локальный расчёт, Mean)",
     SourceModelFamily.CUSTOM: "Пользовательская модель",
 }
 

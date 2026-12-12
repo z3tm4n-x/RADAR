@@ -71,10 +71,20 @@ def _orbit_support(spectrum: Spectrum1D) -> dict[str, str]:
                 return {"appendix_e_support": status}
         elif step.name == "ae8_ap8_orbit_spectrum":
             return {k: v for k, v in step.parameters if k.startswith("radbelt_")}
+        elif step.name == "irene_orbit_spectrum":
+            return {k: v for k, v in step.parameters if k.startswith("irene_")}
     return {}
 
 
 def _trace_qualifier(metadata: Mapping[str, str]) -> str:
+    if "irene_operator" in metadata:
+        note = {
+            "sampled_mean_map_envelope": "максимум по точкам карт Mean, не экстремум за САС",
+            "stationary_window_mean_times_mission_seconds": "оценка за САС по среднему за 10 витков",
+        }.get(metadata["irene_operator"], "среднее за 10 витков")
+        n = metadata["irene_valid_samples"]
+        total = metadata["irene_total_samples"]
+        return f" (IRENE: {note}; допустимый Lm в {n} из {total} точек)"
     if "radbelt_required_maps" in metadata:
         if metadata["radbelt_trace_support"] == "unavailable":
             return " (нет допустимых координат карт; нули не являются оценкой потока)"

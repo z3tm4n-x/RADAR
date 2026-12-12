@@ -17,6 +17,7 @@ class MethodologyProfile(StrEnum):
     OST_WITH_GOST_SEP_GCR = "ost_with_gost_sep_gcr"
     OST_WITH_AE8_AP8_ERB = "ost_with_ae8_ap8_erb"
     OST_WITH_AE8_AP8_MCILWAIN = "ost_with_ae8_ap8_mcilwain"
+    OST_WITH_IRENE_ERB = "ost_with_irene_erb"
     CUSTOM = "custom"
 
 
@@ -28,16 +29,19 @@ class SourceModelFamily(StrEnum):
     GOST_GCR = "gost_gcr"
     AE8_AP8 = "ae8_ap8"
     AE8_AP8_MCILWAIN = "ae8_ap8_mcilwain"
+    IRENE_AE9_AP9 = "irene_ae9_ap9"
     CUSTOM = "custom"
 
 
 DEFAULT_METHODOLOGY_PROFILE = MethodologyProfile.OST_134_1044_2007
+DEFAULT_ENGINEERING_PROFILE = MethodologyProfile.OST_WITH_IRENE_ERB
 
 OST_134_1044_2007_DOCUMENT = "OST 134-1044-2007"
 GOST_SEP_DOCUMENT = "GOST SEP"
 GOST_GCR_DOCUMENT = "GOST GCR"
 AE8_AP8_RADBELT_DOCUMENT = "NASA/NSSDC AE8/AP8 RADBELT"
 AE8_AP8_FIELDS_DOCUMENT = "ECSS-E-ST-10-04C Table 9-1"
+IRENE_DOCUMENT = "AFRL IRENE AE9/AP9 1.58.001 User's Guide"
 
 
 @dataclass(frozen=True)
@@ -133,6 +137,13 @@ METHODOLOGY_PROFILE_SPECS: dict[MethodologyProfile, MethodologyProfileSpec] = {
         uses_gost_sep=False,
         uses_gost_gcr=False,
     ),
+    MethodologyProfile.OST_WITH_IRENE_ERB: MethodologyProfileSpec(
+        profile=MethodologyProfile.OST_WITH_IRENE_ERB,
+        documents=(OST_134_1044_2007_DOCUMENT, IRENE_DOCUMENT),
+        uses_ost_134_1044_2007=True,
+        uses_gost_sep=False,
+        uses_gost_gcr=False,
+    ),
     MethodologyProfile.CUSTOM: MethodologyProfileSpec(
         profile=MethodologyProfile.CUSTOM,
         documents=("custom",),
@@ -209,6 +220,13 @@ class MethodologySourceModelContract:
                 raise ValueError("The McIlwain profile requires historical AE8/AP8 fields.")
             return
 
+        if self.profile is MethodologyProfile.OST_WITH_IRENE_ERB:
+            if (self.erb_model_family is not SourceModelFamily.IRENE_AE9_AP9
+                    or self.sep_model_family is not SourceModelFamily.OST_134_1044_2007
+                    or self.gcr_model_family is not SourceModelFamily.OST_134_1044_2007):
+                raise ValueError("IRENE engineering requires OST SEP/GCR and AE9/AP9 ERB.")
+            return
+
         if self.erb_model_family is not SourceModelFamily.OST_134_1044_2007:
             msg = "ERB model family must remain OST 134-1044-2007 for normative profiles."
             raise ValueError(msg)
@@ -253,6 +271,12 @@ METHODOLOGY_SOURCE_MODEL_CONTRACTS: dict[
         sep_model_family=SourceModelFamily.OST_134_1044_2007,
         gcr_model_family=SourceModelFamily.OST_134_1044_2007,
         erb_model_family=SourceModelFamily.AE8_AP8_MCILWAIN,
+    ),
+    MethodologyProfile.OST_WITH_IRENE_ERB: MethodologySourceModelContract(
+        profile=MethodologyProfile.OST_WITH_IRENE_ERB,
+        sep_model_family=SourceModelFamily.OST_134_1044_2007,
+        gcr_model_family=SourceModelFamily.OST_134_1044_2007,
+        erb_model_family=SourceModelFamily.IRENE_AE9_AP9,
     ),
     MethodologyProfile.CUSTOM: MethodologySourceModelContract(
         profile=MethodologyProfile.CUSTOM,
@@ -336,6 +360,7 @@ SOURCE_MODEL_FAMILIES_BY_SOURCE: dict[
         SourceModelFamily.OST_134_1044_2007,
         SourceModelFamily.AE8_AP8,
         SourceModelFamily.AE8_AP8_MCILWAIN,
+        SourceModelFamily.IRENE_AE9_AP9,
         SourceModelFamily.CUSTOM,
     ),
 }

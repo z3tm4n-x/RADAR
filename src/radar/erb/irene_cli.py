@@ -1,0 +1,185 @@
+"""Local Windows IRENE 1.58.001 command-line adapter. No download or fallback."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from radar.erb.irene_io import read_irene
+
+IRENE_HOME_VARIABLE = "RADAR_IRENE_HOME"
+# Baseline of the x64 distribution used for the paired integral comparisons.
+_FILES = {
+    "CmdLineIrene.exe": "c267e5676a941915ed49153fe3753e6d27f29b2a4336b1c453ae9e5204ee9f87",
+    "EphemTask.exe": "df43a9aa6b554778a432349196282e4a1103b6449257928095b8893fa65a3385",
+    "ConcatTask.exe": "a794475552b2da78b616396ca692c476a3ebed6657eadf11fa32fc4fcc0f5bfe",
+    "FluxTask.exe": "315ca62124ae86d1543308ed8db50c5021f218e0544cdf7cc13810279973d8d8",
+    "ConvertTask.exe": "1eb6e05fc965fbb52615977d07eaf6676cd32eda4273865317f092d370f4a9bc",
+    "libae9ap9model_c.dll": "58784e8cbaa51a43c2b2f46590e8c20036337be4094c63e190bf42e292355ca1",
+    "libadiabatmodel_c.dll": "890e54909358f6d9d883f9083203e236882f7417573d11c7f4621ad9d5708ff1",
+    "libapplication_c.dll": "ba7c9a369bb881ffb57dc9df45e26eb3e2bddb74566f4ec30aba776223d03b67",
+    "libcmagfield_c.dll": "01d5262a9f372deed1ba64be28a15926e31434531a1a3e86c0cc80363941e86d",
+    "libephemmodel_c.dll": "7a80a78f9b9d2272b57c4c7b6b9ff51e17d22a0593625817340127f985e31ff5",
+    "AE9V15_runtime_tables.mat": "ec0ce3a87be165c0000159e144f47ea2dbe189c7712b1a44d2e9112e3de9069a",
+    "AP9V15_runtime_tables.mat": "ce89f4cf8180ff5f57f24eb19d20113f202cb21b8cb20fff2690d84060021709",
+    "igrfDB.h5": "d1af87955b11c4516b96d0b3b474b347dd3feb98c4afef9b62edfeea64d4f992",
+    "fastPhi_net.mat": "19486ef94282f3b5bc24d3434fc53b32d7a0bcad17d01454d1e8b4e929b7e773",
+    "fast_hmin_net.mat": "6da578700d1bd036ad5fa42e55da4bc07ab9b8ae6e0c343797fa3a72c3bc6dc5",
+}
+_EXE = "CmdLineIrene.exe"
+
+
+class IreneError(RuntimeError):
+    """No usable engineering result. Do not select another model implicitly."""
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_installation(home: Path | None = None) -> Path:
+    """Only an explicitly configured local installation can be run."""
+    configured = home if home is not None else os.environ.get(IRENE_HOME_VARIABLE)
+    if not configured:
+        raise IreneError(f"Set {IRENE_HOME_VARIABLE} to the local IRENE 1.58.001 directory.")
+    root = Path(configured)
+    if not root.is_absolute() or root.as_posix().startswith("//"):
+        raise IreneError(f"{IRENE_HOME_VARIABLE} must be an absolute local path.")
+    root = root.resolve()
+    if root.as_posix().startswith("//"):
+        raise IreneError("Remote IRENE paths are not supported.")
+    for name, expected in _FILES.items():
+        path = root / ("win64/bin" if name.endswith((".exe", ".dll")) else "modelData") / name
+        try:
+            if _digest(path) != expected:
+                raise IreneError(f"Unexpected IRENE 1.58.001 SHA-256: {name}")
+        except OSError as exc:
+            raise IreneError(f"Missing or unreadable local IRENE file: {name}") from exc
+    return root
+
+
+@dataclass(frozen=True)
+class IreneSamples:
+    flux: np.ndarray
+    valid: np.ndarray
+    flux_sha256: str
+    adiabat_sha256: str
+
+
+def _database_path(root: Path, work: Path) -> str:
+    # The legacy CLI accepts ASCII file names. Relative paths also support a
+    # non-ASCII user directory shared by the installation and the temp tree.
+    db = root / "modelData"
+    try:
+        relative = Path(os.path.relpath(db, work)).as_posix()
+    except ValueError:  # different Windows drives
+        relative = db.as_posix()
+    for path in (relative, db.as_posix()):
+        if path.isascii() and all(c.isprintable() for c in path) and "#" not in path:
+            return path
+    raise IreneError("IRENE requires an ASCII path to its local modelData directory.")
+
+
+def _run_one(
+    root: Path, work: Path, positions: np.ndarray, name: str, energies: tuple[float, ...]
+) -> IreneSamples:
+    db = _database_path(root, work)
+    cfg = work / f"{name}.txt"
+    cfg.write_text(
+        f"""ModelType: {name}
+FluxType: 1PtDiff
+Energies: {",".join(map(str, energies))}
+OutFile: {name}_out.txt
+ModelDB: {db}/{name}V15_runtime_tables.mat
+MagfieldDB: {db}/igrfDB.h5
+KPhiNNetDB: {db}/fastPhi_net.mat
+KHMinNNetDB: {db}/fast_hmin_net.mat
+FluxOut: Mean
+AdiabatOut: true
+TimeSpec: MJD
+CoordSys: GEO
+CoordUnits: km
+DataDelim: comma
+InTimeSpec: MJD
+InCoordSys: GEO
+InCoordUnits: km
+InDataDelim: comma
+OrbitFile: points.csv
+""",
+        encoding="ascii",
+    )
+    exe = root / "win64/bin" / _EXE
+    try:
+        job = subprocess.run(
+            [str(exe), "-i", cfg.name],
+            cwd=work,
+            # A fixed five minutes can truncate a dense HEO run. Allow
+            # additional time per requested spectrum value, not per mission year.
+            timeout=300 + len(positions) * len(energies) / 2000,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IreneError(f"{name}: local IRENE failed to start or timed out.") from exc
+    log = job.stdout.decode("ascii", errors="replace")
+    if (
+        job.returncode
+        or "Completed processing" not in log
+        or "Progress = 100" not in log
+        or re.search("error|fail|warning", log, re.I)
+    ):
+        raise IreneError(f"{name}: IRENE did not finish cleanly ({job.returncode}): {log[-500:]}")
+    try:
+        flux, valid, provenance = read_irene(work, name, positions, energies, differential=True)
+    except (OSError, ValueError) as exc:
+        raise IreneError(f"{name}: invalid IRENE output: {exc}") from exc
+    if not valid.any() or provenance["nonzero_without_lm"]:
+        raise IreneError(f"{name}: invalid IRENE magnetic trace coverage.")
+    return IreneSamples(
+        flux, valid, str(provenance["flux_sha256"]), str(provenance["adiabat_sha256"])
+    )
+
+
+def run_irene(
+    positions: np.ndarray,
+    proton: tuple[float, ...],
+    electron: tuple[float, ...],
+    *,
+    home: Path | None = None,
+) -> tuple[IreneSamples, IreneSamples]:
+    """Run both species in an isolated directory; return both or neither."""
+    root = verify_installation(home)
+    if os.name != "nt":
+        raise IreneError("Local IRENE support requires the Windows x64 distribution.")
+    if (
+        positions.ndim != 2
+        or positions.shape[1] != 4
+        or not len(positions)
+        or not np.isfinite(positions).all()
+        or np.any(np.diff(positions[:, 0]) <= 0)
+    ):
+        raise ValueError("Invalid MJD/GEO trajectory.")
+    for energies, lo, hi in ((proton, 0.1, 2000.0), (electron, 0.04, 10.0)):
+        if (
+            len(energies) < 2
+            or not all(type(v) in (float, int) and lo <= v <= hi for v in energies)
+            or np.any(np.diff(energies) <= 0)
+        ):
+            raise ValueError("Invalid IRENE energy grid.")
+    with TemporaryDirectory(prefix="radar_irene_") as folder:
+        work = Path(folder)
+        np.savetxt(work / "points.csv", positions, delimiter=",", fmt="%.12f")
+        p = _run_one(root, work, positions, "AP9", proton)
+        e = _run_one(root, work, positions, "AE9", electron)
+        return p, e

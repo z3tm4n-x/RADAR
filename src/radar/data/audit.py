@@ -204,8 +204,9 @@ def normative_resource_paths_for_profile(
     elif contract.erb_model_family is SourceModelFamily.AE8_AP8_MCILWAIN:
         # JC60 and GSFC 12/66 come from IRBEM, not the bundled IGRF table.
         selected.update(_AE8_AP8_ERB_RUNTIME_RESOURCES - {"erb/igrf14coeffs.txt"})
-    else:
+    elif contract.erb_model_family is SourceModelFamily.OST_134_1044_2007:
         selected.update(_OST_ERB_RUNTIME_RESOURCES)
+    # IRENE has no bundled ERB tables; its external files are verified at launch.
 
     # OST and the current GOST GCR implementations both use the common Wolf
     # number table; they have no additional bundled runtime table.

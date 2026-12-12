@@ -827,6 +827,13 @@ def execute_calculation(
 
     resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
 
+    if config.methodology.profile is MethodologyProfile.OST_WITH_IRENE_ERB:
+        # Fail before the expensive SEP/GCR calculations. The CLI adapter also
+        # verifies its files at actual use (including direct ERB-only runs).
+        from radar.erb.irene_cli import verify_installation
+
+        verify_installation()
+
     result = CalculationResult(config=config)
     result = result.add_log_entry(
         LogLevel.INFO,

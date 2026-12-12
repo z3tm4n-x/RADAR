@@ -1,14 +1,12 @@
 """Paired, pre-shielding OST / historical AE8-AP8 / local IRENE Mean audit.
 
-Offline diagnostic only. The optional CLI inputs are external; neither IRENE
-nor this comparison is used by the RADAR calculation pipeline.
+Offline diagnostic only. This script compares external integral exports, not
+the engineering profile's native differential product.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 from dataclasses import replace
-from math import cos, pi, sin, sqrt
 from pathlib import Path
 
 import numpy as np
@@ -18,90 +16,23 @@ from radar.core.types import AssessmentMode
 from radar.erb.constants import OST_ERB_OUTER_L_BOUNDARY
 from radar.erb.field import ost_l_shell_b_over_b0_for_orbit
 from radar.erb.irbem import AE8_LIMITS, AP8_LIMITS, Track, historical_tracks
+from radar.erb.irene import irene_trajectory
+from radar.erb.irene_io import read_irene
 from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel, _evaluate_map
 from radar.erb.model import OstErbModel, _ost_erb_solar_max_fraction
 from radar.erb.orbit import ErbOrbitSample
 from radar.erb.resources import load_ae8_ap8_radbelt_maps
-from radar.erb.trajectory import sample_erb_trajectory
-from radar.geomagnetic.ost_orbit import EARTH_RADIUS_KM, OST_GRAVITATIONAL_PARAMETER_KM3_S2
+from radar.erb.trajectory import TRACK_ORBITS as TURNS
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.validation.report_io import write_new_json_report
 from radar.validation.stage4_spectra import build_stage4_reference_config
 from scripts.check_erb_sampling import SCENARIOS
 
 EPOCH_MJD = 61041.0  # 2026-01-01 00:00 UTC
-TURNS = 10
 
 
 def trajectory(name: str, steps: int) -> tuple[tuple[ErbOrbitSample, ...], np.ndarray]:
-    orbit = SCENARIOS[name].orbit
-    samples = sample_erb_trajectory(orbit, steps_per_orbit=steps, orbits=TURNS)
-    a = EARTH_RADIUS_KM + (orbit.perigee_altitude_km + orbit.apogee_altitude_km) / 2
-    dt = 2 * pi * sqrt(a**3 / OST_GRAVITATIONAL_PARAMETER_KM3_S2) / steps
-    xyz = np.array([
-        (s.radius_km * sin(s.theta_rad) * cos(s.longitude_rad),
-         s.radius_km * sin(s.theta_rad) * sin(s.longitude_rad),
-         s.radius_km * cos(s.theta_rad))
-        for s in samples
-    ])
-    times = EPOCH_MJD + (np.arange(len(samples)) + 0.5) * dt / 86400
-    return samples, np.column_stack((times, xyz))
-
-
-def _read_table(path: Path, header_count: int, labels: dict[int, str], suffix: str,
-                positions: np.ndarray, width: int) -> tuple[np.ndarray, str, list[str]]:
-    """Accept only the rounded, ordered IRENE 1.58.001 GEO-km export."""
-    raw = path.read_bytes()
-    lines = raw.decode("ascii").splitlines()
-    if (len(lines) < header_count or not all(s.startswith("#") for s in lines[:header_count])
-            or not lines[0].startswith("# Irene Model output file:")
-            or lines[0].partition(":")[2].strip().replace("\\", "/").split("/")[-1] != path.name
-            or not lines[header_count - 1].rstrip().endswith(suffix)):
-        raise ValueError(f"{path.name}: wrong columns or units")
-    for index, value in labels.items():
-        if lines[index].partition(":")[2].strip() != value:
-            raise ValueError(f"{path.name}: wrong header at line {index + 1}")
-    data = np.loadtxt(lines[header_count:], delimiter=",", ndmin=2)
-    if data.shape != (len(positions), 4 + width) or not np.isfinite(data).all():
-        raise ValueError(f"{path.name}: incomplete or non-finite table")
-    if (np.max(np.abs(data[:, 0] - positions[:, 0])) * 86400 > .00044
-            or np.max(np.abs(data[:, 1:4] - positions[:, 1:4])) > 5.1e-7):
-        raise ValueError(f"{path.name}: time or geographic position mismatch")
-    return data[:, 4:], hashlib.sha256(raw).hexdigest(), lines[:header_count]
-
-
-def read_irene(folder: Path, name: str, positions: np.ndarray,
-               energies: tuple[float, ...]) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Never infer zero flux from an invalid IRENE Lm (e.g. -1e31)."""
-    version = "1.58.001"
-    system = "GEO (Geographic) Cartesian in km"
-    path = folder / f"{name}_out_mean_flux.txt"
-    if (positions.ndim != 2 or positions.shape[1] != 4 or not len(positions)
-            or not np.isfinite(positions).all() or (np.diff(positions[:, 0]) <= 0).any()):
-        raise ValueError("Expected finite, ordered MJD/GEO rows")
-    flux, sha, header = _read_table(
-        path, 14, {1: version, 3: name, 4: {"AP9": "H+", "AE9": "e-"}[name],
-                   5: "Integral", 6: "Omnidirectional", 9: "Modified Julian Date",
-                   10: system, 11: "comma"}, "(#/cm^2/s)", positions, len(energies),
-    )
-    energy_line = header[7]
-    if (not energy_line.startswith("# Energy levels (MeV):")
-            or tuple(map(float, energy_line.partition(":")[2].split())) != energies):
-        raise ValueError(f"{name}: mismatched energy thresholds")
-    if (flux < 0).any() or (flux >= 1e30).any() or (np.diff(flux, axis=1) > 0).any():
-        raise ValueError(f"{name}: invalid integral spectrum")
-    aux, aux_sha, _ = _read_table(
-        folder / f"{name}_out_adiabat.txt", 12,
-        {1: version, 7: "Modified Julian Date", 8: system, 9: "comma"},
-        "pitchAngle(deg),BLocal(nT),BEquat(nT),MLT(hr),BlocX(nT),BlocY(nT),BlocZ(nT),Lm,K,Phi,L*,Hmin(km),AlphaEq(deg)",
-        positions, 13,
-    )
-    if not np.all(aux[:, 0] == 90):
-        raise ValueError(f"{name}: expected 90 degree trace diagnostics")
-    lm = aux[:, 7]
-    valid = (lm > 0) & (lm < 1.e30)
-    return flux, valid, {"flux_sha256": sha, "adiabat_sha256": aux_sha,
-                         "nonzero_without_lm": int(np.count_nonzero(flux[~valid, 0]))}
+    return irene_trajectory(SCENARIOS[name].orbit, steps, EPOCH_MJD)
 
 
 def _channels(integrals: np.ndarray | None) -> dict | None:

@@ -62,6 +62,7 @@ def test_registered_source_model_families_for_erb() -> None:
         SourceModelFamily.OST_134_1044_2007,
         SourceModelFamily.AE8_AP8,
         SourceModelFamily.AE8_AP8_MCILWAIN,
+        SourceModelFamily.IRENE_AE9_AP9,
     )
 
 

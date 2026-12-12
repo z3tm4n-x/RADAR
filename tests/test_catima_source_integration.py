@@ -54,6 +54,7 @@ def _run(
 @pytest.mark.parametrize("profile", (
     MethodologyProfile.OST_134_1044_2007,
     MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+    MethodologyProfile.OST_WITH_IRENE_ERB,
 ))
 def test_catima_runtime_all_shields_modes_and_provider_identity(
     source: RadiationSource, mode: AssessmentMode, profile: MethodologyProfile,
@@ -194,6 +195,7 @@ def test_catima_source_contract_gets_no_additional_mission_time_factor(
 @pytest.mark.parametrize("source", SOURCES)
 @pytest.mark.parametrize("profile", tuple(p for p in MethodologyProfile if p not in (
     MethodologyProfile.OST_134_1044_2007, MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+    MethodologyProfile.OST_WITH_IRENE_ERB,
 )))
 def test_catima_explicit_transport_rejects_unsupported_profile(
     source: RadiationSource, profile: MethodologyProfile,
