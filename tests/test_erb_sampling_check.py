@@ -145,3 +145,38 @@ def test_campaign_reuses_both_statistics_and_refuses_overwrite(
         check.main(args)
     uniform = [(a, n, None) for a, n in check.GRIDS]
     assert calls == [*uniform, (48, 36, 2)] * len(names)
+
+
+def test_time_campaign_recalculates_midpoints_without_releasing_partial_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from radar.erb import ErbFieldLineSample
+
+    def trace(samples, coefficients):
+        return (ErbFieldLineSample(1.3, 1.56, 1.56, 1.0, True),) * len(samples)
+
+    monkeypatch.setattr("radar.erb.model.ost_l_shell_b_over_b0_for_orbit", trace)
+    path = tmp_path / "time.json"
+    args = ["--output", str(path), "--orbit", "LEO", "--track-longitude-deg"]
+    with pytest.raises(SystemExit):
+        check.main([*args, "inf"])
+    check.main([*args, "-45"])
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["schema"] == "radar.stage4.erb_time_track.v1"
+    assert report["status"] == "INCOMPLETE" and not report["normative_export_allowed"]
+    assert report["policy"]["initial_node_longitude_deg"] == 315
+    case = report["cases"]["LEO"]
+    assert set(case["comparisons"]) == {"92_vs_184", "184_vs_368"}
+    for steps in (92, 184, 368):
+        run = case["runs"][str(steps)]
+        assert run["grid"] == [10, steps]
+        assert run["metadata"]["track_initial_node_longitude_deg"] == "315.0"
+        assert run["spectra"]["proton mission_fluence"]["intervals"] == {
+            "full": 0, "partial": 10 * steps, "missing": 0,
+        }
+    for pair in case["comparisons"].values():
+        assert pair["proton mission_fluence"]["below_one_percent"] is None
+        assert pair["proton maximum_flux"]["below_one_percent"] is True
+        assert pair["proton maximum_flux"]["finite_power_band_percent"] == 0
+    with pytest.raises(SystemExit):
+        check.main([*args, "0"])

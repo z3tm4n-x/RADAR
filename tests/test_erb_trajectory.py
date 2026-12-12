@@ -6,14 +6,115 @@ import math
 import pytest
 
 from radar.core.project import OrbitConfig
-from radar.core.types import OrbitType
-from radar.erb import trajectory
+from radar.core.types import AssessmentMode, OrbitType, RadiationProductKind, SpectrumCompleteness
+from radar.erb import (
+    ErbFieldLineSample, ErbModelInput, ErbRefinement, ErbTimeTrack, OstErbModel,
+    recommended_erb_steps, trajectory,
+)
+from radar.erb.constants import ERB_SECONDS_PER_YEAR
+from radar.erb.model import OST_ERB_ORBIT_TRAJECTORY_REASON, OST_ERB_TRACK_WINDOW_REASON
 from radar.erb.trajectory import sample_erb_trajectory
 from radar.geomagnetic.ost_orbit import sample_ost_orbit
+from radar.pipelines.erb import calculate_erb_pipeline
+from scripts.check_erb_sampling import SCENARIOS, build_stage4_reference_config
 
 LEO = OrbitConfig.circular(400.0, 51.6)
 GEO = OrbitConfig.circular(35786.0, 0.0)
 HEO = OrbitConfig(OrbitType.ELLIPTIC, 500.0, 39700.0, 63.4, 270.0)
+
+
+def test_time_track_is_explicit_and_does_not_change_ensemble_defaults() -> None:
+    default = OstErbModel()
+    assert default.trajectory is None
+    track = ErbTimeTrack(-75)
+    assert track.initial_longitude_deg == 285
+    assert [recommended_erb_steps(o) for o in (LEO, GEO, HEO)] == [92, 572, 360]
+    assert track.resolution(HEO) == 360
+    model = replace(default, trajectory=track)
+    assert model.version == default.version + "_track_v1"
+    assert replace(model) == model
+    assert replace(model, trajectory=None) == default
+    for opts in ({"refinement": ErbRefinement()}, {"anomaly_samples": 96}, {"node_samples": 72}):
+        with pytest.raises(ValueError, match="ensemble"):
+            replace(model, **opts)
+    with pytest.raises(ValueError, match="ErbTimeTrack"):
+        replace(model, trajectory=True)
+    for bad in (False, None, math.inf, math.nan):
+        with pytest.raises(ValueError, match="longitude"):
+            ErbTimeTrack(bad)
+    for bad in (True, 1, 0, 2.5):
+        with pytest.raises(ValueError, match="steps"):
+            ErbTimeTrack(0, bad)
+
+
+def test_model_tracks_known_terms_and_time_weights_at_same_instant(monkeypatch) -> None:
+    config = build_stage4_reference_config(SCENARIOS["HEO"], AssessmentMode.CUMULATIVE)
+    model = OstErbModel(trajectory=ErbTimeTrack(-75, 2))
+    expected = sample_erb_trajectory(config.orbit, steps_per_orbit=2, initial_longitude_deg=285)
+
+    def field(samples, coefficients):
+        assert samples == expected
+        # Both, MIN only, neither and failed tracing, five of each.
+        return (
+            ErbFieldLineSample(2, 1, 1, 1, True),
+            ErbFieldLineSample(1.3, 1.56, 1.56, 1, True),
+            ErbFieldLineSample(12, 1, 1, 1, True),
+            ErbFieldLineSample(0, 0, 0, 0, False),
+        ) * 5
+
+    monkeypatch.setattr("radar.erb.model.ost_l_shell_b_over_b0_for_orbit", field)
+    result = model.calculate(ErbModelInput(config))
+    md = dict(result.method_metadata)
+    assert md["appendix_e_averaging"] == "equal_time_midpoints"
+    assert md["track_initial_node_longitude_deg"] == "285.0"
+    assert md["track_steps_per_orbit"] == "2"
+    assert md["track_orbits"] == "10"
+    assert "node_samples" not in md and "anomaly_samples" not in md
+    assert md["proton_invalid_samples"] == "5"
+    assert md["orbit_sampling_convergence_release_eligible"] == "false"
+    for spectrum in result.spectra:
+        assert spectrum.completeness is SpectrumCompleteness.INCOMPLETE
+        assert OST_ERB_ORBIT_TRAJECTORY_REASON not in spectrum.incomplete_reasons
+        assert OST_ERB_TRACK_WINDOW_REASON in spectrum.incomplete_reasons
+        params = dict(spectrum.transformation_chain[0].parameters)
+        assert all(params[k] == v for k, v in md.items() if k.startswith("track_"))
+        assert sum(int(params[f"track_{s}_intervals"]) for s in ("full", "partial", "missing")) == 20
+    mean, peak, fluence = result.spectra[:3]
+    for spectrum, counts in ((mean, (5, 5, 10)), (peak, (10, 0, 10)), (fluence, (5, 5, 10))):
+        params = dict(spectrum.transformation_chain[0].parameters)
+        assert tuple(int(params[f"track_{s}_intervals"]) for s in ("full", "partial", "missing")) == counts
+    tables = model._tables()
+    low = tables.proton_min.bounded_vector(l_shell=2, b_over_b0=1)
+    high = tables.proton_max.bounded_vector(l_shell=2, b_over_b0=1)
+    single = tables.proton_min.bounded_vector(l_shell=1.3, b_over_b0=1.56)
+    assert low and high and single
+    f = float(md["solar_fraction_max"])
+    expected_mean = [((a + c) * (1 - f) + b * f) / 4 for a, b, c in zip(low, high, single)]
+    assert mean.y == pytest.approx(expected_mean)
+    assert peak.y == tuple(map(max, low, single))
+    assert peak.mission_duration_s is None
+    seconds = config.mission.lifetime_years * ERB_SECONDS_PER_YEAR
+    assert fluence.y == pytest.approx([v * seconds for v in expected_mean])
+
+
+@pytest.mark.parametrize(("mode", "kind"), [
+    (AssessmentMode.PEAK, RadiationProductKind.MAXIMUM_FLUX),
+    (AssessmentMode.CUMULATIVE, RadiationProductKind.MISSION_FLUENCE),
+])
+def test_time_track_survives_transport_but_does_not_authorize_release(mode, kind) -> None:
+    config = build_stage4_reference_config(SCENARIOS["GEO"], mode)
+    model = OstErbModel(trajectory=ErbTimeTrack(initial_longitude_deg=0, steps_per_orbit=4))
+    result = calculate_erb_pipeline(config=config, erb_model=model)
+    assert len(result.shielded_products) == 10
+    for product in result.shielded_products:
+        assert product.kind is kind
+        assert product.spectrum.completeness is SpectrumCompleteness.INCOMPLETE
+        params = dict(product.spectrum.transformation_chain[0].parameters)
+        assert params["track_full_intervals"] == "40"
+        assert params["track_steps_per_orbit"] == "4"
+        assert params["appendix_e_support"] == "covered"
+    with pytest.raises(ValueError, match="incomplete"):
+        result.production_release_products()
 
 
 @pytest.mark.parametrize("orbit", [LEO, GEO, HEO])

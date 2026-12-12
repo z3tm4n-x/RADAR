@@ -63,6 +63,7 @@ from radar.erb.ost_tables import (
 from radar.erb.radbelt import RADBELT_L_CAP, RADBELT_LOG_BIN_RATIO, RadbeltAscMap
 from radar.erb.refinement import ErbRefinement, RefinedOrbit
 from radar.erb.resources import load_ae8_ap8_radbelt_maps, load_igrf14_coefficients
+from radar.erb.trajectory import ErbTimeTrack, sample_erb_trajectory
 from radar.solar_activity.model import (
     MissionSolarActivity,
     build_calculation_solar_activity,
@@ -72,6 +73,7 @@ from radar.solar_activity.model import (
 from radar.solar_activity.ost import ost_wolf_number_cycle_table
 
 _ADAPTIVE_SUFFIX = "_adaptive_v1"
+_TRACK_SUFFIX = "_track_v1"
 
 OST_ERB_APPENDIX_A_REFERENCE = "OST 134-1044-2007 Appendix A tables A.1.1/A.1.2/A.2.1/A.2.2"
 OST_ERB_APPENDIX_D_REFERENCE = "OST 134-1044-2007 Appendix D L-B coordinate calculation"
@@ -101,6 +103,10 @@ OST_ERB_ORBIT_SAMPLING_CONVERGENCE_REASON = (
 OST_ERB_ORBIT_TRAJECTORY_REASON = (
     "OST ERB independent mean-anomaly/RAAN ensemble has not been validated "
     "against the time-propagated orbit trajectory required by Appendix E.1"
+)
+OST_ERB_TRACK_WINDOW_REASON = (
+    "OST ERB ten-revolution window at one initial node longitude has not "
+    "been validated as representative of the whole mission"
 )
 
 OST_ERB_MAGNETIC_REGION_SELECTION_REASON = (
@@ -625,6 +631,7 @@ class _OstErbTableCoverage:
     bb0_above_interpolation_stencil_shells: int
     no_local_stencil: int
     alternate_stencil: int
+    supported_mask: bytes
 
     @property
     def unsupported_valid_samples(self) -> int:
@@ -658,8 +665,9 @@ def _table_coverage(
     bb0_above_interpolation_stencil_shells = 0
     no_local_stencil = 0
     alternate_stencil = 0
+    supported_mask = bytearray(total_samples)
 
-    for sample in field_line_samples:
+    for index, sample in enumerate(field_line_samples):
         if not sample.valid:
             continue
 
@@ -677,6 +685,7 @@ def _table_coverage(
         indices = table.bounded_shell_indices(
             l_shell=sample.l_shell, b_over_b0=sample.b_over_b0,
         )
+        supported_mask[index] = bool(indices)
         if not indices:
             no_local_stencil += 1
         elif len(indices) == 3 and indices != support.selected_shell_indices:
@@ -710,6 +719,7 @@ def _table_coverage(
         ),
         no_local_stencil=no_local_stencil,
         alternate_stencil=alternate_stencil,
+        supported_mask=bytes(supported_mask),
     )
 
 
@@ -805,11 +815,12 @@ def _ost_erb_product_incomplete_reasons(
     coverage_by_table: dict[str, _OstErbTableCoverage],
     field_line_samples: tuple[ErbFieldLineSample, ...],
     common_reasons: tuple[str, ...],
+    trajectory_reason: str,
 ) -> tuple[str, ...]:
     reasons = [
         *common_reasons,
         OST_ERB_ORBIT_SAMPLING_CONVERGENCE_REASON,
-        OST_ERB_ORBIT_TRAJECTORY_REASON,
+        trajectory_reason,
         OST_ERB_MAGNETIC_REGION_SELECTION_REASON,
     ]
     reasons.extend(reason for sample in field_line_samples for reason in sample.incomplete_reasons)
@@ -840,6 +851,26 @@ def _support_status(
     if any(coverage[t.name].supported_samples for t in tables):
         return "partial_contribution"
     return "unavailable"
+
+
+def _track_support(
+    tables: tuple[OstErbFluxTable, ...], coverage: dict[str, _OstErbTableCoverage],
+) -> tuple[tuple[str, str], ...]:
+    """Partition equal-duration intervals, matching solar states by time, not by count."""
+    masks = [coverage[table.name].supported_mask for table in tables]
+    complete = partial = missing = 0
+    for terms in zip(*masks, strict=True):
+        if all(terms):
+            complete += 1
+        elif any(terms):
+            partial += 1
+        else:
+            missing += 1
+    return (
+        ("track_full_intervals", str(complete)),
+        ("track_partial_intervals", str(partial)),
+        ("track_missing_intervals", str(missing)),
+    )
 
 
 def _erb_spectrum(
@@ -1456,6 +1487,7 @@ class OstErbModel:
     tables: OstErbTableSet | None = None
     igrf_coefficients: IgrfCoefficients | None = None
     refinement: ErbRefinement | None = None
+    trajectory: ErbTimeTrack | None = None
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -1486,6 +1518,11 @@ class OstErbModel:
             msg = "OST ERB peak_state must be worst, cycle, or maxofstates."
             raise ValueError(msg)
 
+        if self.trajectory is not None:
+            if not isinstance(self.trajectory, ErbTimeTrack):
+                raise ValueError("Time sampling requires an ErbTimeTrack policy.")
+            if self.refinement is not None or (self.anomaly_samples, self.node_samples) != (48, 36):
+                raise ValueError("Time sampling cannot be combined with ensemble grid settings.")
         if self.refinement is not None:
             if not isinstance(self.refinement, ErbRefinement):
                 raise ValueError("Adaptive sampling requires an ErbRefinement policy.")
@@ -1494,10 +1531,12 @@ class OstErbModel:
                 raise ValueError("Adaptive sampling requires STRICT interpolation and worst peaks.")
             self.refinement.validate_seed(self.anomaly_samples, self.node_samples)
         # dataclasses.replace passes the previous derived version back to __init__.
-        base_version = self.version.removesuffix(_ADAPTIVE_SUFFIX)
+        base_version = self.version.removesuffix(_ADAPTIVE_SUFFIX).removesuffix(_TRACK_SUFFIX)
         if not base_version:
             raise ValueError("OST ERB base version must not be empty.")
         suffix = _ADAPTIVE_SUFFIX if self.refinement is not None else ""
+        if self.trajectory is not None:
+            suffix = _TRACK_SUFFIX
         object.__setattr__(self, "version", base_version + suffix)
 
         if self.anomaly_samples < 1:
@@ -1538,6 +1577,13 @@ class OstErbModel:
         model_input: ErbModelInput,
     ) -> tuple[ErbFieldLineSample, ...]:
         orbit = model_input.config.orbit
+        if self.trajectory is not None:
+            samples = sample_erb_trajectory(
+                orbit,
+                steps_per_orbit=self.trajectory.resolution(orbit),
+                initial_longitude_deg=self.trajectory.initial_longitude_deg,
+            )
+            return ost_l_shell_b_over_b0_for_orbit(samples, self._igrf_coefficients())
         grid = sample_erb_orbit_grid(
             perigee_km=orbit.perigee_altitude_km,
             apogee_km=orbit.apogee_altitude_km,
@@ -1627,6 +1673,7 @@ class OstErbModel:
         coverage_by_table: dict[str, _OstErbTableCoverage],
         mean_coverage: dict[str, _OstErbTableCoverage],
         refined: RefinedOrbit | None = None,
+        track_parameters: tuple[tuple[str, str], ...] = (),
     ) -> tuple[
         tuple[SpectrumProduct, ...],
         tuple[ErbIntegralSpectrum, ...],
@@ -1634,7 +1681,7 @@ class OstErbModel:
     ]:
         if not field_line_samples:
             raise ValueError("OST Appendix E.3 orbit average requires a nonempty time grid.")
-        sampling_parameters: tuple[tuple[str, str], ...] = ()
+        sampling_parameters = track_parameters
         if refined is None:
             mean_flux, maximum_flux = self._uniform_fluxes(
                 minimum_table=minimum_table, maximum_table=maximum_table, worst_table=worst_table,
@@ -1659,6 +1706,9 @@ class OstErbModel:
 
         particle_label = particle.value
         model_prefix = f"{self.model}:{particle_label}"
+        trajectory_reason = (
+            OST_ERB_TRACK_WINDOW_REASON if self.trajectory else OST_ERB_ORBIT_TRAJECTORY_REASON
+        )
         common_incomplete_reasons: list[str] = []
         if self.tables is not None:
             common_incomplete_reasons.append(
@@ -1679,6 +1729,7 @@ class OstErbModel:
             coverage_by_table=mean_coverage,
             field_line_samples=field_line_samples if refined is None else refined.mean_samples,
             common_reasons=common_reasons,
+            trajectory_reason=trajectory_reason,
         )
         peak_tables: tuple[OstErbFluxTable, ...]
         if self.peak_state == "worst":
@@ -1692,12 +1743,15 @@ class OstErbModel:
             coverage_by_table=coverage_by_table,
             field_line_samples=field_line_samples,
             common_reasons=common_reasons,
+            trajectory_reason=trajectory_reason,
         )
         mean_parameters = sampling_parameters + (
             ("appendix_e_support", _support_status(mean_tables, mean_coverage)),
+            *(_track_support(mean_tables, mean_coverage) if self.trajectory else ()),
         )
         peak_parameters = sampling_parameters + (
             ("appendix_e_support", _support_status(peak_tables, coverage_by_table)),
+            *(_track_support(peak_tables, coverage_by_table) if self.trajectory else ()),
         )
         dataset_refs = (
             OST_ERB_TABLE_DATASET_REF,
@@ -1839,6 +1893,17 @@ class OstErbModel:
 
         coverage = table_counts(field_line_samples)
         mean_coverage = coverage if refined is None else table_counts(refined.mean_samples)
+        track_parameters: tuple[tuple[str, str], ...] = ()
+        if self.trajectory:
+            track_parameters = self.trajectory.parameters(model_input.config.orbit)
+            averaging = "equal_time_midpoints"
+            time_weighting = "equal_time_intervals_in_continuous_window"
+        elif refined is not None:
+            averaging = dict(refined.metadata)["adaptive_mean_rule"]
+            time_weighting = "approximated_by_mean_anomaly_raan_cell_area"
+        else:
+            averaging = "equal_weight_mean_anomaly_samples"
+            time_weighting = "approximated_by_uniform_mean_anomaly_sampling"
 
         (
             proton_products,
@@ -1855,6 +1920,7 @@ class OstErbModel:
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
             refined=refined,
+            track_parameters=track_parameters,
         )
         (
             electron_products,
@@ -1871,6 +1937,7 @@ class OstErbModel:
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
             refined=refined,
+            track_parameters=track_parameters,
         )
 
         products = (
@@ -1986,14 +2053,11 @@ class OstErbModel:
                     "appendix_e_zero_node_interpolation_policy",
                     "lagrange_on_linear_flux_then_clamp_negative_to_zero",
                 ),
-                (
-                    "appendix_e_averaging",
-                    "equal_weight_mean_anomaly_samples" if refined is None
-                    else dict(refined.metadata)["adaptive_mean_rule"],
-                ),
+                ("appendix_e_averaging", averaging),
                 (
                     "appendix_e_trajectory_assumption",
-                    "independent_mean_anomaly_raan_ensemble_not_time_propagated_track",
+                    "consecutive_revolutions_one_initial_node_longitude" if self.trajectory
+                    else "independent_mean_anomaly_raan_ensemble_not_time_propagated_track",
                 ),
                 (
                     "appendix_e_average_denominator",
@@ -2003,11 +2067,7 @@ class OstErbModel:
                     "appendix_e_failed_trace_policy",
                     "computed_contribution_over_full_duration_incomplete_if_any_trace_failed",
                 ),
-                (
-                    "appendix_e_time_weighting_status",
-                    "approximated_by_uniform_mean_anomaly_sampling" if refined is None
-                    else "approximated_by_mean_anomaly_raan_cell_area",
-                ),
+                ("appendix_e_time_weighting_status", time_weighting),
                 ("solar_reference_start_year", str(solar_reference_start_year)),
                 ("solar_fraction_max", f"{fraction_max:.12g}"),
                 ("solar_interpolation", "linear_ost_appendix_e_5"),
@@ -2015,8 +2075,10 @@ class OstErbModel:
                     "solar_time_aggregation",
                     "mean_of_calendar_month_fractions_equivalent_by_linearity",
                 ),
-                ("anomaly_samples", str(self.anomaly_samples)),
-                ("node_samples", str(self.node_samples)),
+                *(track_parameters or (
+                    ("anomaly_samples", str(self.anomaly_samples)),
+                    ("node_samples", str(self.node_samples)),
+                )),
                 *(() if refined is None else refined.metadata),
                 (
                     "orbit_sampling_convergence_status",

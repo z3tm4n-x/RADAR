@@ -52,6 +52,7 @@ from radar.erb.ost_tables import (
 from radar.erb.radbelt import RadbeltAscMap, parse_radbelt_asc_text
 from radar.erb.refinement import ErbRefinement
 from radar.erb.resources import ERB_IGRF14_RESOURCE_NAME, load_igrf14_coefficients
+from radar.erb.trajectory import ErbTimeTrack, recommended_erb_steps
 
 __all__ = [
     "AE8_AP8_ELECTRON_ENERGIES_MEV",
@@ -85,6 +86,8 @@ __all__ = [
     "OstErbInterpolationMode",
     "OstErbModel",
     "ErbRefinement",
+    "ErbTimeTrack",
+    "recommended_erb_steps",
     "OstErbShell",
     "OstErbTableSet",
     "ErbModelInput",

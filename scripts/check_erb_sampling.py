@@ -8,15 +8,18 @@ grid test, even if the same unavailable positions happen to cancel.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, replace
 import json
 from math import isfinite
 from pathlib import Path
 from typing import Any
 
+from radar.core.spectrum_ops import integrate_differential_spectrum_finite_upper_bound
 from radar.core.types import AssessmentMode, Particle, RadiationProductKind
 from radar.erb.model import ErbModelInput, OstErbModel
 from radar.erb.refinement import ErbRefinement
+from radar.erb.trajectory import ErbTimeTrack, recommended_erb_steps
 from radar.pipelines.execution import build_pipeline_source_models
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.validation.report_io import write_new_json_report
@@ -119,7 +122,7 @@ def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
         if flag not in ("true", "false"):
             raise ValueError(f"Missing or invalid ERB support flag: {prefix}")
         support[prefix] = flag == "true"
-    spectra = {}
+    spectra: dict[str, Record] = {}
     for product in result.products:
         if product.kind not in KINDS:
             continue
@@ -143,6 +146,17 @@ def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
             "required_tables": required,
             "support_complete": complete,
         }
+        if model.trajectory is not None:
+            params = dict(s.transformation_chain[0].parameters)
+            intervals = {
+                kind: int(params[f"track_{kind}_intervals"])
+                for kind in ("full", "partial", "missing")
+            }
+            total = int(params["track_orbits"]) * int(params["track_steps_per_orbit"])
+            if (sum(intervals.values()) != total or min(intervals.values()) < 0
+                    or (intervals["full"] == total) != complete):
+                raise ValueError("Invalid ERB time coverage.")
+            spectra[label]["intervals"] = intervals
     if spectra.keys() != {f"{p.value} {k.value}" for p in (Particle.PROTON, Particle.ELECTRON)
                           for k in KINDS}:
         raise ValueError("Incomplete ERB product roster.")
@@ -150,7 +164,7 @@ def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
     # enclosing shells actually used in v4.
     metadata: Record = {
         k: v for k, v in details.items()
-        if k.startswith("adaptive_") or k == "solar_fraction_max"
+        if k.startswith(("adaptive_", "track_")) or k == "solar_fraction_max"
         or (k.startswith(("proton_", "electron_")) and "_bb0_above_" not in k
             and k.endswith(("_samples", "_support_complete")))
     }
@@ -159,8 +173,63 @@ def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
             metadata[key] = json.loads(metadata[key])
     if "adaptive_peak_M_Omega_rad_L_B_over_B0" in metadata:
         metadata["peak_support"] = peak_support(model, metadata["adaptive_peak_M_Omega_rad_L_B_over_B0"])
-    return {"version": model.version, "grid": [model.anomaly_samples, model.node_samples],
+    grid = ([int(details["track_orbits"]), int(details["track_steps_per_orbit"])]
+            if model.trajectory else [model.anomaly_samples, model.node_samples])
+    return {"version": model.version, "grid": grid,
             "spectra": spectra, "metadata": metadata}
+
+
+def _track_run(job: tuple[str, int, float]) -> Record:
+    name, steps, longitude = job
+    config = build_stage4_reference_config(SCENARIOS[name], AssessmentMode.CUMULATIVE)
+    model = build_pipeline_source_models(config).erb_model
+    if not isinstance(model, OstErbModel):
+        raise ValueError("Expected an OST ERB model.")
+    inputs = ErbModelInput(config, build_calculation_solar_activity(config))
+    return _run(replace(model, trajectory=ErbTimeTrack(longitude, steps)), inputs)
+
+
+def compare_track(coarse: Record, reference: Record) -> Record:
+    """Keep the same time-grid pair, varying only the energy integration rule."""
+    comparison = compare(coarse, reference)
+    bands = [
+        integrate_differential_spectrum_finite_upper_bound(
+            energies=s["x"], differential_values=s["y"], upper_energy_bound=s["x"][-1],
+            context="ERB time track",
+        )[0] for s in (coarse, reference)
+    ]
+    change = _percent(*bands)
+    comparison["finite_power_band_percent"] = change
+    if comparison["below_one_percent"] is True:
+        comparison["below_one_percent"] = change is not None and change < 1
+    return comparison
+
+
+def check_tracks(names: list[str], longitude: float, workers: int) -> Record:
+    """Recompute all four products on identical windows at N, 2N and 4N."""
+    jobs = [(name, factor * recommended_erb_steps(SCENARIOS[name].orbit), longitude)
+            for name in names for factor in (1, 2, 4)]
+    if workers == 1:
+        results = list(map(_track_run, jobs))
+    else:
+        with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
+            results = list(pool.map(_track_run, jobs))
+    cases = {}
+    for name in names:
+        config = build_stage4_reference_config(SCENARIOS[name], AssessmentMode.CUMULATIVE)
+        runs = {str(steps): result for (orbit, steps, _), result in zip(jobs, results, strict=True)
+                if orbit == name}
+        levels = list(runs)
+        comparisons = {
+            f"{left}_vs_{right}": {
+                key: compare_track(spec, runs[right]["spectra"][key])
+                for key, spec in runs[left]["spectra"].items()
+            }
+            for left, right in zip(levels, levels[1:])
+        }
+        cases[name] = {"orbit": asdict(config.orbit), "mission": asdict(config.mission),
+                       "kp": config.kp, "runs": runs, "comparisons": comparisons}
+    return cases
 
 
 def check_orbit(scenario: Stage4ReferenceScenario, policy: ErbRefinement) -> Record:
@@ -187,23 +256,43 @@ def check_orbit(scenario: Stage4ReferenceScenario, policy: ErbRefinement) -> Rec
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--orbit", choices=SCENARIOS, help="Default: all three Stage-4 orbits")
-    parser.add_argument("--workers", type=int, default=1, help="Worker count for adaptive sampling")
+    parser.add_argument("--workers", type=int, default=1, help="Worker count for checks")
+    parser.add_argument("--track-longitude-deg", type=float, help=(
+        "Check ten consecutive E.1 revolutions at this initial node longitude instead "
+        "of the independent anomaly/node grid"
+    ))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.output.exists() or args.workers < 1:
         parser.error("Provide a new output path and a positive worker count.")
-    policy = ErbRefinement(workers=args.workers)
     names = [args.orbit] if args.orbit else list(SCENARIOS)
+    if args.track_longitude_deg is None:
+        policy = ErbRefinement(workers=args.workers)
+        schema = "radar.stage4.erb_sampling.v2"
+        settings = asdict(policy)
+        cases = {name: check_orbit(SCENARIOS[name], policy) for name in names}
+    else:
+        if not isfinite(args.track_longitude_deg):
+            parser.error("Provide a finite initial node longitude.")
+        longitude = args.track_longitude_deg % 360.0
+        schema = "radar.stage4.erb_time_track.v1"
+        settings = {
+            "initial_node_longitude_deg": longitude, "grid": ["orbits", "steps_per_orbit"],
+            "integral_percent": "trapezoid between first and last energy nodes",
+            "finite_power_band_percent": "power between positive nodes, linear at zero, no tail",
+            "criterion": "all energy nodes and both band integrals; shared zero nodes ignored",
+        }
+        cases = check_tracks(names, longitude, args.workers)
     write_new_json_report(args.output, {
-        "schema": "radar.stage4.erb_sampling.v2", "radar_version": __version__,
+        "schema": schema, "radar_version": __version__,
         "status": "INCOMPLETE", "normative_export_allowed": False,
         "metric": "abs(left-right)/right*100; strictly <1%; zero denominator is undefined",
         "support_policy": (
             "Appendix E.3; partial contributions are not whole-orbit estimates. "
             "below_one_percent is null if either grid lacks required table support."
         ),
-        "policy": asdict(policy),
-        "cases": {name: check_orbit(SCENARIOS[name], policy) for name in names},
+        "policy": settings,
+        "cases": cases,
     })
 
 

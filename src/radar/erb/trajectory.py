@@ -2,18 +2,61 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 
 from radar.core.project import OrbitConfig, finite_project_number
+from radar.erb.constants import EARTH_REFERENCE_RADIUS_KM
 from radar.erb.orbit import ErbOrbitSample
 from radar.geomagnetic.ost_orbit import SECONDS_PER_DAY, sample_ost_orbit
+
+TRACK_ORBITS = 10
+
+
+def recommended_erb_steps(orbit: OrbitConfig) -> int:
+    """E.1 nominal resolution; use the semimajor axis for an eccentric orbit."""
+    radius = EARTH_REFERENCE_RADIUS_KM
+    altitude = (orbit.apogee_altitude_km + orbit.perigee_altitude_km) / 2
+    return math.ceil(100 * (radius + altitude) / (radius + 1000))
+
+
+def _validate_steps(steps: int) -> None:
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 2:
+        raise ValueError("ERB steps per orbit must be an integer of at least 2.")
+
+
+@dataclass(frozen=True)
+class ErbTimeTrack:
+    """Opt into a ten-revolution E.1 window with an explicit initial node angle."""
+
+    initial_longitude_deg: float
+    steps_per_orbit: int | None = None
+
+    def __post_init__(self) -> None:
+        longitude = finite_project_number(self.initial_longitude_deg, "ERB initial longitude")
+        object.__setattr__(self, "initial_longitude_deg", longitude % 360.0)
+        if self.steps_per_orbit is not None:
+            _validate_steps(self.steps_per_orbit)
+
+    def resolution(self, orbit: OrbitConfig) -> int:
+        return self.steps_per_orbit or recommended_erb_steps(orbit)
+
+    def parameters(self, orbit: OrbitConfig) -> tuple[tuple[str, str], ...]:
+        return (
+            ("track_orbits", str(TRACK_ORBITS)),
+            ("track_steps_per_orbit", str(self.resolution(orbit))),
+            ("track_nominal_steps_per_orbit", str(recommended_erb_steps(orbit))),
+            ("track_initial_node_longitude_deg", str(self.initial_longitude_deg)),
+            ("track_origin", "perigee_at_t0_greenwich_phase_zero"),
+            ("track_sampling", "ost_orbit_equal_time_midpoints"),
+        )
 
 
 def sample_erb_trajectory(
     orbit: OrbitConfig,
     *,
     steps_per_orbit: int,
-    orbits: int = 10,
+    orbits: int = TRACK_ORBITS,
     initial_longitude_deg: float = 0.0,
 ) -> tuple[ErbOrbitSample, ...]:
     """Sample exactly ``orbits`` consecutive revolutions at equal-time midpoints.
@@ -28,12 +71,7 @@ def sample_erb_trajectory(
     resolution are the desired midpoints, including on eccentric orbits.
     The underlying sample budget therefore applies to twice the output size.
     """
-    if (
-        isinstance(steps_per_orbit, bool)
-        or not isinstance(steps_per_orbit, int)
-        or steps_per_orbit < 2
-    ):
-        raise ValueError("ERB steps per orbit must be an integer of at least 2.")
+    _validate_steps(steps_per_orbit)
     longitude = finite_project_number(initial_longitude_deg, "ERB initial longitude")
 
     # The sampler requires a positive day floor and has no duration argument.

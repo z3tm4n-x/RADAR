@@ -6,7 +6,8 @@
 source is `ost_appendix_a_v4`. The v3 results below are historical.
 The legacy `vector()` remains available for paired audits, not the source
 calculation. No change to the Appendix A data, D.2.6 split or default
-48×36 ensemble. E.1 midpoint tracks below are a separate numerical control.
+48×36 ensemble. The time-ordered E.1 alternative is now available in the
+source model as an explicit, still diagnostic selection.
 
 For both uniform and adaptive evaluation, use the local E.3 lookup described
 [below](#holding-the-trajectory-fixed). Never insert a missing shell as a
@@ -27,11 +28,68 @@ convergence verdict even for numerically identical partial spectra.
 Pinned v3 secondary-proton inputs remain historical; rebuilding generates
 v4 inputs without authorizing them against the old archive hash.
 
+### Time-ordered source and validation (2026-12-12)
+
+Use `OstErbModel(trajectory=ErbTimeTrack(initial_longitude_deg=0))` from
+`radar.erb` in the ERB pipeline. This selects `ost_appendix_a_v4_track_v1`.
+The angle is the initial eastward node offset in the OST orbit sampler,
+not the longitude at the first returned midpoint. Start at perigee with
+Greenwich phase zero. Retain Earth rotation and secular drift. A single
+window at a given longitude is **not** a mission-wide longitude average.
+Do not combine this option with ensemble grid settings or 2D refinement.
+
+OST 134-1044-2007, Appendix E, pp. 116–117: for ten consecutive revolutions
+take equal-duration midpoint samples. Then the time weights in (E.3) reduce
+to 1/(10 N). For the E.1 recommendation use
+`N = ceil(100 (R + h) / (R + 1000 km))`, R = 6371.2 km. The ceiling and
+`h = (perigee altitude + apogee altitude) / 2` for HEO are implementation
+choices. Override N via `steps_per_orbit`. Keep the same (E.5) solar weights
+and apply mission seconds once, only to the mean to form the fluence.
+
+Reproduce the two doublings with a new output path:
+
+```text
+python -m scripts.check_erb_sampling --track-longitude-deg 0 --workers 4 --output outputs/erb-time.json
+```
+
+Stage 4 cases: LEO 400/400 km, 51.6°; GEO 35786/35786 km, 0°; HEO
+500/39700 km, 63.4°; argument of perigee 0°. Launch 2026, 5 years,
+mean solar cycle, MAX weight 0.337188434696. The report keeps all four
+source spectra per grid. It compares all ten nodes and two finite-band
+integrals per spectrum (trapezoids and the interpolant below, no tail).
+The finer result is the denominator. A joint zero is listed separately,
+not a relative error measurement; zero transitions fail. A missing required
+term on either grid leaves the verdict null. These are numerical checks,
+not an authorization for normative export.
+
+On the finest grid, count full / partial / missing time intervals for
+**fluence**, matching MIN and MAX at the same instant. Partial means only
+one required state is known. A known zero counts as data. For default peaks
+only one state is required, so the count shown is full intervals only.
+
+| Orbit | Intervals | p fluence | e fluence | p peak | e peak |
+|---|---:|---:|---:|---:|---:|
+| LEO | 3680 | 92 / 30 / 3558 | 221 / 113 / 3346 | 122 | 334 |
+| GEO | 22880 | 22880 / 0 / 0 | 22880 / 0 / 0 | 22880 | 22880 |
+| HEO | 14400 | 12904 / 10 / 1486 | 13208 / 146 / 1046 | 12913 | 13213 |
+
+No failed field traces on these grids. For LEO proton MAX, 759 samples
+fall below the first L shell and 2829 lack an enclosing local stencil.
+HEO proton MAX has 110 below, 1087 above and 298 without a stencil.
+These counts measure **time coverage**, not fractions of omitted flux.
+Refining time alone cannot supply absent table data.
+
+At 572 steps/revolution the v4 GEO checks at 0°, 90°, 180° and 270°
+are all covered. The largest/smallest proton fluence ratio is **3.456**
+for finite-band power interpolation (**3.705** for trapezoids). The
+corresponding electron ratios are 1.254 and 1.225. These are four separate
+initial conditions, not a phase average or an uncertainty interval.
+
 ### Paired diagnostics, before shielding
 
-Replayed nine ten-revolution tracks (51,200 positions). All 360 source
-ordinates from the v4 reducer agreed with separately summed supported
-contributions. These trajectories use the same Stage 4 inputs as below.
+The N, 2N, 4N campaign above supplies six grid pairs. LEO 560→1120 is
+an additional control from the earlier nine-track replay (51,200
+positions), not part of that campaign. Same Stage 4 inputs.
 Absolute change relative to the finer result, %, of the finite-band
 integral of each output spectrum. Use piecewise powers between positive
 values, linear when either endpoint is zero; 0.2–300 MeV for protons
@@ -43,8 +101,33 @@ is **not** the maximum instantaneous integral.
 | LEO 92→184 | 20.378 | 4.215 | 30.124 | 36.919 | partial |
 | LEO 184→368 | 2.489 | 10.094 | 31.492 | 12.072 | partial |
 | LEO 560→1120 | 1.758 | 4.596 | 5.964 | 0.794 | partial |
-| GEO 572→1144 | 0.0000675 | <0.000001 | 0.0000013 | <0.000001 | covered |
+| GEO 572→1144 | 0.0000675 | <0.000001 | 0.0000124 | <0.000001 | covered |
+| GEO 1144→2288 | 0.0000337 | <0.000001 | 0.0000062 | <0.000001 | covered |
 | HEO 360→720 | 0.0844 | 0.00293 | 0.0977 | 0.00934 | partial |
+| HEO 720→1440 | 0.4041 | 0.000188 | 0.01668 | 0.00269 | partial |
+
+Two executions of the time-track model (4 and 5 workers)
+gave identical spectra and coverage for all 71,680 positions across the
+nine N, 2N, 4N runs. Separately summing the states on saved magnetic
+coordinates (`check_erb_boundaries.audit_points`) reproduced all 360
+ordinates within 1.5e-14 relative, including exact agreement of zeros.
+This tests the reducer, not the physical validity of the shared field or
+interpolation code. The GEO electron peak for 572→1144 was previously
+transcribed incorrectly; the original band pair also gives 0.0000124%.
+
+**HEO counterexample.** The 720→1440 proton fluence band changes by only
+0.000188% (0.00132% by trapezoids), but the 300 MeV ordinate changes by
+25.98%. For the 6.5 MeV electron peak, no supported midpoint is positive
+at 720 steps/revolution; one is positive at 1440. At index 2848 (zero
+based), L=2.757376324744, B/B0=8.53584656046, the three L shells
+2.75, 3, 3.5 give 0, 0.86067953, 0. The central value comes from rows
+(3.466, 67.1), (8.666, 0), (13.865, 0) using the stated linear-flux
+zero policy. A second Lagrange pass gives 0.03771727 cm⁻² s⁻¹ MeV⁻¹.
+Restricting to the same short unwrapped time interval [1423/720, 1426/720)
+revolutions, 2880 steps/revolution miss this feature again, while 5760
+and 11520 find it. This is a property of the tabular interpolant, not
+evidence of a measured physical peak. Do not equate agreement of sampled
+zeros or broad integrals with resolution of every energy channel.
 
 Doubling the integration subdivisions per energy interval 64→128 changed
 the band integrals by at most 0.03215% across these tracks and both orders

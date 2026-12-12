@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
-from math import ceil, isfinite
+from math import isfinite
 from pathlib import Path
 from typing import Iterable
 
@@ -16,11 +16,11 @@ import numpy as np
 
 from radar.core.types import AssessmentMode
 from radar.core.units import Unit
-from radar.erb.constants import EARTH_REFERENCE_RADIUS_KM, ERB_SECONDS_PER_YEAR
+from radar.erb.constants import ERB_SECONDS_PER_YEAR
 from radar.erb.field import ost_l_shell_b_over_b0_for_orbit
 from radar.erb.model import ErbModelInput, OstErbModel, _ost_erb_solar_max_fraction
 from radar.erb.ost_tables import OstErbInterpolationMode
-from radar.erb.trajectory import sample_erb_trajectory
+from radar.erb.trajectory import recommended_erb_steps, sample_erb_trajectory
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.validation.report_io import write_new_json_report
 from radar.validation.stage4_spectra import build_stage4_reference_config
@@ -162,10 +162,7 @@ def _run(job: Job) -> tuple[str, str, Record]:
 def _steps(name: str) -> int:
     # E.1 does not specify which altitude to use for HEO. Use a as the
     # representative radius, round upward and repeat at twice the resolution.
-    orbit = SCENARIOS[name].orbit
-    radius = EARTH_REFERENCE_RADIUS_KM
-    altitude = (orbit.apogee_altitude_km + orbit.perigee_altitude_km) / 2
-    return ceil(100 * (radius + altitude) / (radius + 1000))
+    return recommended_erb_steps(SCENARIOS[name].orbit)
 
 
 def _case(name: str, runs: Record) -> Record:
