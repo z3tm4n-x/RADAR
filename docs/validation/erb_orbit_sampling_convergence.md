@@ -280,6 +280,92 @@ the largest contributor per energy to expose such concentration. Do not
 substitute either estimator for a missing contribution, assign zero, or
 renormalize by the supported duration.
 
+### Can TRARA2 fill the gaps? (2026-12-12)
+
+**No change to the OST lookup.** The original [AE8/AP8 maps](https://spenvis4.oma.be/help/background/traprad/traprad.html)
+store integral omnidirectional flux. The [TRARA2 routine](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/AE8_AP8.f#L718-L866)
+works on scaled log contours. Appendix A gives differential values at
+different knots. A transfer of the geometry is a hypothesis, not a way
+to recover the parent maps, a rule from E.3 or evidence of COSRAD's code.
+
+In (x = B/B0 − 1, y = transformed flux), intersect the two neighboring
+profiles with common rays y = kx through their knots. Interpolate the
+intersections in L and join them piecewise linearly. Stop at the last
+common ray; extend a shared zero only up to the chord of printed endpoints.
+A zero side contracts to the origin. Reject ambiguous intersections.
+No filling from AE8/AP8 or extrapolation of a positive last row.
+
+**Native control.** On each energy submap, take adjacent records of at
+least six integers with a representable interior L. Keep strictly advancing
+positive prefixes, use the integer L midpoint and up to eight integer B
+samples in common support. On 15,730 points the largest absolute difference
+from RADAR's TRARA2 in log10 flux was 7.22 × 10⁻¹⁵. This checks the geometry,
+not missing tails, interpolation in energy or the boundary prescription.
+
+**Blind Appendix A test.** Repeat the whole-shell holdout above. For
+differential flux use y = ln(1 + flux/q) with q = 1 or 0.01 in
+cm⁻² s⁻¹ MeV⁻¹, preserving positive sub-unit values and actual zeros.
+Of 1,342 test rows, 435 lack E.3 support after removal. At q=1 the
+method returns 3,693/4,350 gap cells but only 315/435 complete spectra.
+Of those 3,693 predictions, 301 are positive where the printed value
+is zero and 55 are zero where it is positive.
+
+Median per-energy L1 discrepancy (%) on **common cells** of both ray
+variants and both triangular estimators above. Their intersection is
+smaller than the two-method test. Include E.3 in the comparison only
+for the other 907 rows where it is defined (last column).
+
+| Table | Gap cells paired | Raw | Angular | q=1 | q=0.01 | Interior: E.3 / q=1 |
+|---|---:|---:|---:|---:|---:|---:|
+| Proton MIN | 836 | 82.02 | 38.12 | 53.29 | 65.58 | 16.00 / 19.17 |
+| Proton MAX | 916 | 91.88 | 46.46 | 59.22 | 72.15 | 15.86 / 19.26 |
+| Electron MIN | 635 | 134.12 | 64.74 | 83.81 | 90.59 | 17.99 / 26.53 |
+| Electron MAX | 899 | 147.56 | 141.66 | 78.87 | 88.86 | 15.14 / 22.81 |
+
+**Order of operations.** Integrate from each of nine thresholds to the
+last tabulated energy without a tail. Compare interpolation of those
+integrals (log with values ≤1 cm⁻² s⁻¹ mapped to zero, or log1p) against
+integration of a complete q=1 estimate. Each rule uses its own identically
+integrated held-out reference. Below: first threshold only, common rows,
+L1 discrepancy (%) in 0.2–300 MeV for protons and 0.16–6.5 MeV for electrons.
+The two integral transforms agree to 0.01 percentage point here.
+
+| Table | Rows | Integrate after ray | Integrate first | Integrate first, all linear |
+|---|---:|---:|---:|---:|
+| Proton MIN | 71 | 67.3 | 66.3 | 69.8 |
+| Proton MAX | 82 | 74.1 | 73.7 | 76.0 |
+| Electron MIN | 65 | 84.5 | 82.6 | 82.9 |
+| Electron MAX | 97 | 82.3 | 80.2 | 80.6 |
+
+The usual finite-band operator uses a local power law between positive
+values but a trapezoid at zero. At L=3 in both proton tables the integral
+from 5 MeV increases from 196.88 to 397.50 cm⁻² s⁻¹ between ratios 17.331
+and 19.064 even though no differential value increases. At 5 and 12.5 MeV
+the pair changes from (159, 1.35) to (106, 0), so the latter interval alone
+contributes 106 × 7.5 / 2. This creates a multiple ray crossing; omit the
+affected threshold when this shell is a neighbor. Using trapezoids
+everywhere removes this ambiguity but not the large discrepancies.
+Neither convention reconstructs an integral to infinity.
+
+**Coverage alone.** On the same midpoint grids as the 88,480-visit audit,
+count all ten q=1 predictions at a missing position, not partial vectors.
+Densest grids below: complete estimates / positions lacking E.3 support.
+A visit count is not a flux fraction. No gaps on GEO (2,288 steps/turn).
+
+| Orbit | Steps/turn | Proton MIN | Proton MAX | Electron MIN | Electron MAX |
+|---|---:|---:|---:|---:|---:|
+| LEO | 1,120 | 261/10,835 | 263/10,916 | 1,169/10,539 | 1,637/10,193 |
+| HEO | 1,440 | 52/1,487 | 46/1,495 | 64/1,051 | 192/1,187 |
+
+A full vector at LEO index 10883 is possible, but neither a check value
+nor a rule for the other gaps follows. Retain INCOMPLETE; the holdout
+discrepancies do not estimate the error of a spacecraft prediction.
+Reproduce offline (omit the last two options for table checks only):
+
+```text
+python -m scripts.check_erb_trara_transfer --output outputs/trara-leo.json --orbit LEO --steps 1120
+```
+
 ## RADBELT trace coverage, v4
 
 Only the experimental source changed. In `ae8_ap8_radbelt_asc_v4`, for
