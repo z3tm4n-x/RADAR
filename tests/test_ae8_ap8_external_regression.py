@@ -1,4 +1,4 @@
-"""Historical v1 backend regression and separate unmocked v2 contracts.
+"""Historical v1 backend regression and separate unmocked current contracts.
 
 The EXTERNAL_REFERENCE arrays were committed in 44cd50e (2026-06-27).
 No external program version, original export, or generator is retained in
@@ -157,7 +157,7 @@ def external_reference_case_result():
 
 
 @pytest.fixture(scope="module")
-def current_v2_case_result():
+def current_case_result():
     assert Ae8Ap8ErbModel._field_line_samples is _CURRENT_FIELD_LINE_SAMPLES
     return _external_reference_case_result()
 
@@ -247,10 +247,10 @@ def test_ae8_ap8_model_external_reference_fluence_is_mean_flux_times_duration(
     )
 
 
-def test_current_ae8_ap8_v2_unmocked_integration_keeps_solver_and_provisional_status(
-    current_v2_case_result,
+def test_current_ae8_ap8_unmocked_integration_keeps_solver_and_provisional_status(
+    current_case_result,
 ) -> None:
-    result = current_v2_case_result
+    result = current_case_result
     assert Ae8Ap8ErbModel._field_line_samples is _CURRENT_FIELD_LINE_SAMPLES
     metadata = dict(result.method_metadata)
     assert metadata["magnetic_coordinate_solver"] == "igrf_rk4_refined_minimum_b_polar_limit_v2"
@@ -261,17 +261,17 @@ def test_current_ae8_ap8_v2_unmocked_integration_keeps_solver_and_provisional_st
     assert len(result.integral_spectra) == 2
     for spectrum in result.spectra:
         assert spectrum.model_reference is not None
-        assert spectrum.model_reference.version == "ae8_ap8_radbelt_asc_v2"
+        assert spectrum.model_reference.version == "ae8_ap8_radbelt_asc_v3"
         assert spectrum.completeness is SpectrumCompleteness.INCOMPLETE
         assert AE8_AP8_PROVISIONAL_REASON in spectrum.incomplete_reasons
         assert any(value > 0.0 for value in spectrum.y)
 
 
 @pytest.mark.parametrize("first_index", [0, 3], ids=["proton", "electron"])
-def test_current_ae8_ap8_v2_fluence_uses_its_own_mean_and_duration(
-    current_v2_case_result, first_index: int,
+def test_current_ae8_ap8_fluence_uses_its_own_mean_and_duration(
+    current_case_result, first_index: int,
 ) -> None:
-    result = current_v2_case_result
+    result = current_case_result
     mean, peak, fluence = result.spectra[first_index : first_index + 3]
     mission_seconds = 2 * ERB_SECONDS_PER_YEAR
     assert mean.quantity is SpectrumQuantity.MEAN_DIFFERENTIAL_FLUX

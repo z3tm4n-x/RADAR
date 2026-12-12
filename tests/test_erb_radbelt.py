@@ -92,6 +92,18 @@ def test_ae8max_integral_and_differential_flux_match_radbelt_reference_point() -
     ) == pytest.approx((71753913.64163795, 619437.0643278881, 1021.7911971817147))
 
 
+@pytest.mark.parametrize("name", ["AE8MIN", "AE8MAX"])
+def test_ae8_trara2_restarts_when_first_contour_is_exhausted(name: str) -> None:
+    # IRBEM b3344923, source/AE8_AP8.f: TRARA2 falls through DO 27.
+    radbelt_map = load_ae8_ap8_radbelt_maps()[name]
+    (log_flux,) = radbelt_map.log_integral_flux_gt_e(
+        l_shell=2.0996507412257186,
+        b_over_b0=7.17363963837078,
+        energies_mev=(1.5,),
+    )
+    assert log_flux == pytest.approx(1.2134755924819927, abs=1e-13)
+
+
 def test_differential_flux_bins_reject_invalid_log_bin_ratio() -> None:
     radbelt_map = load_ae8_ap8_radbelt_maps()["AP8MAX"]
 

@@ -195,7 +195,9 @@ class RadbeltAscMap:
                     if fkbj1 <= fkb1:
                         break
                 else:
-                    if fkbj1 is None or fkbj1 > fkb2:
+                    # TRARA2: after DO 27 exhaustion, <= goes to 50 (zero),
+                    # while > restarts interpolation at the first increments.
+                    if fkbj1 is None or fkbj1 <= fkb2:
                         return 0.0
 
                 if fkbj1 <= fkb2:

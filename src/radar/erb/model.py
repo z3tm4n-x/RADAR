@@ -1005,7 +1005,7 @@ class Ae8Ap8ErbModel:
 
     model: str = "ae8_ap8_radbelt_model"
     document: str = AE8_AP8_RADBELT_REFERENCE
-    version: str = "ae8_ap8_radbelt_asc_v2"
+    version: str = "ae8_ap8_radbelt_asc_v3"
     solar_mode: Ae8Ap8SolarMode = "cosrad"
     peak_state: OstErbPeakState = "worst"
     anomaly_samples: int = 48
