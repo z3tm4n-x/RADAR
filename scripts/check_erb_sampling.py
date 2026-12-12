@@ -1,0 +1,164 @@
+"""Reproduce the OST ERB orbit-grid ladder and independent adaptive comparison.
+
+The dense grid is a numerical comparator, not a physical reference. One ERB
+source calculation yields both requested statistics, without applying shielding.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, replace
+import json
+from math import isfinite
+from pathlib import Path
+from typing import Any
+
+from radar.core.types import AssessmentMode, Particle, RadiationProductKind
+from radar.erb.model import ErbModelInput, OstErbModel
+from radar.erb.refinement import ErbRefinement
+from radar.pipelines.execution import build_pipeline_source_models
+from radar.solar_activity.model import build_calculation_solar_activity
+from radar.validation.report_io import write_new_json_report
+from radar.validation.stage4_spectra import (
+    STAGE4_REFERENCE_SCENARIOS, Stage4ReferenceScenario, build_stage4_reference_config,
+)
+from radar.version import __version__
+
+GRIDS = ((48, 36), (96, 72), (192, 144), (384, 288))
+KINDS = (RadiationProductKind.MAXIMUM_FLUX, RadiationProductKind.MISSION_FLUENCE)
+SCENARIOS = {scenario.name: scenario for scenario in STAGE4_REFERENCE_SCENARIOS}
+Record = dict[str, Any]
+
+
+def _percent(a: float, b: float) -> float | None:
+    if not all(isfinite(v) and v >= 0 for v in (a, b)):
+        raise ValueError("Nonfinite or negative spectrum value.")
+    if b == 0:
+        return None
+    change = abs(a - b) / b * 100
+    if not isfinite(change):
+        raise ValueError("Nonfinite relative change.")
+    return change
+
+
+def compare(coarse: Record, reference: Record) -> Record:
+    """Use the second spectrum as denominator. Lost or new support always fails."""
+    x = tuple(reference["x"])
+    if (not x or x != tuple(coarse["x"]) or coarse.get("unit") != reference.get("unit")
+            or any(not isfinite(e) or e <= 0 for e in x)
+            or any(a >= b for a, b in zip(x, x[1:]))):
+        raise ValueError("Different energy nodes or units.")
+    integral = _percent(coarse["integral"], reference["integral"])
+    both_zero, transitions, failed = [], [], []
+    largest = worst = None
+    for energy, a, b in zip(x, coarse["y"], reference["y"], strict=True):
+        change = _percent(a, b)
+        if a == b == 0:
+            both_zero.append(energy)
+            continue
+        if a == 0 or b == 0:
+            transitions.append(energy)
+        if change is None or change >= 1:
+            failed.append(energy)
+        if change is not None and (largest is None or change > largest):
+            largest, worst = change, energy
+    return {
+        "integral_percent": integral, "max_node_percent": largest, "worst_energy_mev": worst,
+        "integral_zero_transition": (coarse["integral"] == 0) != (reference["integral"] == 0),
+        "zero_transitions_mev": transitions, "both_zero_mev": both_zero,
+        "failed_nodes": len(failed), "failed_energies_mev": failed,
+        "below_one_percent": integral is not None and integral < 1 and not failed,
+    }
+
+
+def peak_support(model: OstErbModel, locations: list[Any]) -> list[Record]:
+    """Expose the actual Appendix A shell limits at every nonzero peak."""
+    tables = model._tables()
+    channels = [(particle, table, i)
+                for particle, table in (("proton", tables.proton_min),
+                                        ("electron", tables.electron_max))
+                for i in range(len(table.energies_mev))]
+    result = []
+    for (particle, table, i), location in zip(channels, locations, strict=True):
+        if location is None:
+            continue
+        _, _, l_shell, b = location
+        support = table.interpolation_support(l_shell=l_shell, b_over_b0=b)
+        result.append({
+            "particle": particle, "energy_mev": table.energies_mev[i],
+            "l_shell": l_shell, "b_over_b0": b, "fully_supported": support.fully_supported,
+            "outside_shells": [
+                {"l_shell": table.shells[k].l_shell, "max_b_over_b0": table.shells[k].b_over_b0[-1]}
+                for k in support.b_over_b0_above_shell_indices
+            ],
+        })
+    return result
+
+
+def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
+    result = model.calculate(inputs)
+    spectra = {}
+    for product in result.products:
+        if product.kind not in KINDS:
+            continue
+        s = product.spectrum
+        label = f"{s.particle.value} {product.kind.value}"
+        if label in spectra:
+            raise ValueError(f"Duplicate ERB product: {label}")
+        spectra[label] = {
+            "x": s.x, "y": s.y, "unit": s.y_unit.value, "integral": s.integral_conserved(),
+        }
+    if spectra.keys() != {f"{p.value} {k.value}" for p in (Particle.PROTON, Particle.ELECTRON)
+                          for k in KINDS}:
+        raise ValueError("Incomplete ERB product roster.")
+    metadata = {k: v for k, v in result.method_metadata if k.startswith("adaptive_")}
+    for key in ("adaptive_rounds", "adaptive_peak_M_Omega_rad_L_B_over_B0"):
+        if key in metadata:
+            metadata[key] = json.loads(metadata[key])
+    if "adaptive_peak_M_Omega_rad_L_B_over_B0" in metadata:
+        metadata["peak_support"] = peak_support(model, metadata["adaptive_peak_M_Omega_rad_L_B_over_B0"])
+    return {"version": model.version, "grid": [model.anomaly_samples, model.node_samples],
+            "spectra": spectra, "metadata": metadata}
+
+
+def check_orbit(scenario: Stage4ReferenceScenario, policy: ErbRefinement) -> Record:
+    config = build_stage4_reference_config(scenario, AssessmentMode.CUMULATIVE)
+    model = build_pipeline_source_models(config).erb_model
+    if not isinstance(model, OstErbModel) or model.refinement is not None:
+        raise ValueError("Expected the configured uniform OST ERB model.")
+    inputs = ErbModelInput(config, build_calculation_solar_activity(config))
+    runs = {f"{a}x{n}": _run(replace(model, anomaly_samples=a, node_samples=n), inputs)
+            for a, n in GRIDS}
+    grids = list(runs)
+    runs["adaptive"] = _run(replace(model, refinement=policy), inputs)
+    comparisons = {}
+    # Compare both candidates against the same dense grid, not just adjacent steps.
+    for left, right in [*zip(grids, grids[1:]), (grids[0], grids[-1]), ("adaptive", grids[-1])]:
+        a_spectra, b_spectra = runs[left]["spectra"], runs[right]["spectra"]
+        comparisons[f"{left}_vs_{right}"] = {
+            key: compare(a_spectra[key], b_spectra[key]) for key in a_spectra
+        }
+    return {"orbit": asdict(config.orbit), "mission": asdict(config.mission), "kp": config.kp,
+            "runs": runs, "comparisons": comparisons}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--orbit", choices=SCENARIOS, help="Default: all three Stage-4 orbits")
+    parser.add_argument("--workers", type=int, default=1, help="Worker count for adaptive sampling")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.output.exists() or args.workers < 1:
+        parser.error("Provide a new output path and a positive worker count.")
+    policy = ErbRefinement(workers=args.workers)
+    names = [args.orbit] if args.orbit else list(SCENARIOS)
+    write_new_json_report(args.output, {
+        "schema": "radar.stage4.erb_sampling.v1", "radar_version": __version__,
+        "status": "INCOMPLETE", "normative_export_allowed": False,
+        "metric": "abs(left-right)/right*100; strictly <1%; zero denominator is undefined",
+        "policy": asdict(policy),
+        "cases": {name: check_orbit(SCENARIOS[name], policy) for name in names},
+    })
+
+
+if __name__ == "__main__":
+    main()

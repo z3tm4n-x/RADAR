@@ -1,5 +1,115 @@
 # OST ERB orbit-sampling convergence
 
+## Recheck of OST v3, 2026-12-12
+
+**Decision: the 48×36 production grid is not converged; the adaptive
+alternative remains diagnostic.** No default was switched. This is a
+numerical check on the M × RAAN ensemble, not validation of the Appendix E.1
+trajectory or approval of the [D.2.6 boundary convention](ost_appendix_d_magnetic_coordinates_audit.md).
+
+Fixed inputs: 2026, 5 years, mean solar activity, Kp 3, q 0.1. Orbits:
+400/400 km at 51.6°, 35786/35786 km at 0°, 500/39700 km at 63.4°.
+One source evaluation provides both modes. Unshielded differential
+spectra only; no energy interpolation, shielding or extrapolation added.
+Strictly below 1% relative to the second result; both-zero pairs are
+counted separately, changes in support fail. The four columns are absolute
+percentage changes of conserved integrals, not individual flux values.
+
+| Orbit | M × RAAN comparison | p peak | p fluence | e peak | e fluence | Failed nodes / 40 | Both zero |
+|---|---|---:|---:|---:|---:|---:|---:|
+| LEO | 48×36 → 96×72 | 0.212101 | 7.625639 | 7.572128 | 0.272373 | 26 | 2 |
+| LEO | 96×72 → 192×144 | 1.130298 | 3.360264 | 0.694954 | 0.544025 | 18 | 2 |
+| LEO | 192×144 → 384×288 | 1.331061 | 1.003473 | 1.062549 | 0.570900 | 15 | 2 |
+| GEO | 48×36 → 96×72 | 0.025406 | 0.000039 | 0.003407 | <0.000001 | 0 | 18 |
+| GEO | 96×72 → 192×144 | 0.000151 | 0.000050 | 0.001078 | <0.000001 | 0 | 18 |
+| GEO | 192×144 → 384×288 | 0.000532 | 0.000093 | 0.000154 | <0.000001 | 0 | 18 |
+| HEO | 48×36 → 96×72 | 0.665645 | 0.687442 | 10.108426 | 0.269820 | 19 | 1 |
+| HEO | 96×72 → 192×144 | 3.444429 | 0.149087 | 0.025482 | 0.026729 | 13 | 1 |
+| HEO | 192×144 → 384×288 | 0.404211 | 0.005862 | 0.004006 | 0.006209 | 10 | 0 |
+
+This run reused even-index field and Appendix A samples across nested
+uniform grids. All four spectra on both coarser grids agreed with the
+independently saved v3 audit ordinates for each orbit (relative tolerance
+1e-14). All 331,776 unique traces were valid. That does not imply full
+table support. At 384×288 the shifted-dipole classifier selected inner/outer
+points as follows: LEO 109970/622, GEO 0/110592, HEO 13435/97157.
+
+### Optional bounded refinement
+
+`OstErbModel(refinement=ErbRefinement())` uses version
+`ost_appendix_a_v3_adaptive_v1`. Its 192×144 discovery grid, field samples
+and subsequent evaluations are independent of the uniform reference run.
+The mean uses a periodic area-weighted composite trapezoid on disjoint
+cells. Each round splits up to 320 cells ranked by their maximum normalized
+contribution across the 20 mean channels (absolute coarse/fine difference
+plus 1% of local range, both area-weighted). Peak search follows up to four
+initial local maxima per energy and new leaders, checking periodic 3×3
+neighborhoods at halved spacing. Peak-only probes have no time weight.
+Independent angular pairs are cached by integer lattice address.
+
+Two successive rounds must change every node and both particle integrals
+by less than 1% in both modes. The sum of absolute local mean differences
+relative to each nonzero mean must also be below 0.25%. This indicator is
+not a rigorous error bound. Missing traces or positive mean support observed
+only by peak probes prevent a stability claim. Limits: 8 local rounds and
+80,000 distinct points. Even a stable search is not proof of global coverage:
+this bounded strategy does not enumerate every stencil transition or all
+local maxima as proposed below. All products remain `INCOMPLETE`.
+
+| Orbit | Compared to 384×288 | p peak | p fluence | e peak | e fluence | Failed nodes / 40 | Stop |
+|---|---|---:|---:|---:|---:|---:|---|
+| GEO | original 48×36 | 0.026089 | 0.000104 | 0.004639 | <0.000001 | 0 | fixed |
+| GEO | 36597 points | 0.000320 | 0.004182 | 0.000019 | 0.000405 | 0 | two stable rounds |
+| HEO | original 48×36 | 4.474836 | 0.531437 | 10.134932 | 0.236969 | 23 | fixed |
+| HEO | 64156 points | 0.465333 | 0.038853 | 0.950100 | 0.006637 | 10 | round limit |
+| LEO | original 48×36 | 2.653226 | 12.358430 | 9.189726 | 1.381164 | 32 | fixed |
+| LEO | 64930 points | 0.145487 | 0.365209 | 0.392805 | 0.213348 | 5 | round limit |
+
+Relative to the same 384×288 comparator, failed integrals decreased from
+6/12 to 0/12 and failed energy nodes from 55/120 to 15/120. Of the 120
+pairs, 20 were zero on both sides. A higher adaptive maximum is not in itself
+an error of the adaptive method: the dense grid can still miss a peak.
+Conversely, an apparently stable peak can depend on missing table support.
+
+All 50 nonzero peak locations (LEO 19, GEO 11, HEO 20) were independently
+re-evaluated with the scalar v3 field and table path. All reproduced exactly.
+Eight surrounding probes at offsets 0 or ±360/(192×512)° in M and
+0 or ±360/(144×512)° in RAAN increased the local maximum by at most
+0.026% on LEO and 0.207% across all orbits. This is a local check only.
+All ten LEO proton peaks exceed B/B0 coverage in one selected shell.
+In particular, at 12.5–300 MeV the selected point has B/B0 ≈ 1.567019
+versus a limit of 1.567 at L=1.3. All five failing LEO nodes are in this
+group. The LEO maximum mean-error indicator remained 10.22%. Resolving
+partial-stencil behavior and the mean residual is necessary before changing
+the default. Do not silently extend the table or normalize by supported points.
+
+For HEO the 125 MeV proton peak was zero at 48×36, 49.8159 at 96×72
+and 384×288, and 50.1133 with refinement (cm⁻² s⁻¹ MeV⁻¹). Its adaptive
+mission fluence is 5.21651e6 cm⁻² MeV⁻¹. The missed 96×72 point is
+M=356.25°, RAAN=325°, L=1.40165, B/B0=1.43055, not near L=5.5.
+At 6.5 MeV the HEO electron maximum is zero at 192×144, 0.135620 at
+384×288 and 0.170157 at M=351.628418°, RAAN=350.830078°. Only one of
+nine selected table entries is positive. The two-pass interpolation with
+that entry (67.1) is tested independently; this does not establish the
+normative validity of the [zero-node policy](ost_appendix_e_formula_audit.md).
+The HEO maximum mean-error indicator remained 10.67% at 5.5 MeV electrons.
+
+The numerical run preceded the additional check that a positive mean
+seen only at a peak probe cannot justify a stable zero quadrature. This
+check only vetoes an early stop; it does not change any sample or weight.
+LEO and HEO exhausted the round limit. GEO's zero channels have no signal
+in the sampled outer region. The report's `peak_support` records table
+support separately from numerical agreement.
+
+Reproduce with a new output path (expensive; uniform grids evaluated
+individually, worker count applies to adaptive traces):
+
+```text
+python scripts/check_erb_sampling.py --workers 4 --output outputs/erb-check.json
+```
+
+## Historical baseline and algorithm proposal
+
 **Historical results:** the numerical tables below predate the 2026-10-02
 `ost_appendix_a_v3` magnetic-coordinate correction. They used IGRF/D.32 for
 all L and the earlier tracer. They are not acceptance evidence for v3, which
