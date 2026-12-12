@@ -108,6 +108,95 @@ individually, worker count applies to adaptive traces):
 python scripts/check_erb_sampling.py --workers 4 --output outputs/erb-check.json
 ```
 
+## Paired Appendix A support and E.1 track checks (2026-12-12)
+
+**Decision: the v3 ensemble and the time track are not interchangeable.
+Neither zero filling nor dropping missing values is a verified boundary
+condition. No default, input table or magnetic formula changed.** Same
+inputs and unshielded energy nodes as above. Source: OST 134-1044-2007,
+Appendix A and printed pp. 116–117, §§ E.1–E.5. Reproduce from the repo root:
+
+```text
+python -m scripts.check_erb_boundaries --grid 48 --workers 4 --output outputs/erb-48.json
+python -m scripts.check_erb_boundaries --grid 384 --workers 4 --output outputs/erb-384.json
+```
+
+### Holding the trajectory fixed
+
+v3 inserts a zero vector for a selected shell above its B/B0 limit.
+This can also change the second interpolation from log to linear flux.
+It is **not** equivalent to a printed zero: for example, the last A.2.1
+row at L=1.3, B/B0=1.567 has a positive flux at all ten energies.
+
+The diagnostic uses formula (E.2) with the bracketing conditions of § E.3.
+An exact coordinate uses its own value. Otherwise require three nodes,
+first along B/B0 on each shell, then in L. Keep the v3 triple when
+possible, else try the other adjacent enclosing triple. No extrapolation,
+rounding into the table or two-point replacement (notably A.1.2, L=11).
+Exact lookup and preference among admissible triples are implementation
+choices. The [printed-zero policy](ost_appendix_e_formula_audit.md) is unchanged.
+All 1,394 table rows were recovered exactly. Independently counting **any**
+three enclosing shells, including nonadjacent ones, gave no additional
+usable positions on this matrix.
+
+The partial statistic retains available terms of (E.5) separately for each
+solar state (maximum weight 0.337188434696). The denominator in (E.3) is
+the whole sampled time. Multiply only the mean by the five-year duration.
+Compute each peak from available positions of its own table (p minimum,
+e maximum). No contributing sample gives null, not an observed zero.
+The values below are signed changes of trapezoidal integrals over the ten
+energy nodes, 100 × (partial / v3 − 1), **not physical errors or bounds**.
+
+| Orbit and geometry | p peak % | p fluence % | e peak % | e fluence % |
+|---|---:|---:|---:|---:|
+| LEO 48×36 | −79.561 | −78.829 | −5.917 | −49.352 |
+| LEO 384×288 | −73.712 | −72.175 | 0 | −49.829 |
+| LEO 10×184 | −75.758 | −75.671 | −26.079 | −58.966 |
+| GEO all three | 0 | 0 | 0 | 0 |
+| HEO 48×36 | −0.000006 | −0.00050 | 0 | +0.00158 |
+| HEO 384×288 | 0 | −0.01242 | 0 | −0.00793 |
+| HEO 10×720 | −0.00291 | −0.00252 | 0 | −0.01419 |
+
+On the dense grid of 110,592 positions per orbit, the four usable counts
+(p min/max, e min/max) were 5,623/4,899/9,044/11,890 on LEO, all positions
+on GEO, and 99,542/99,485/103,676/102,439 on HEO. Only HEO benefited from
+alternate triples (209/209/0/2,157). For p min on LEO, 23,416 positions
+were below the L grid and 81,553 more lacked a local stencil. Thus a small
+displacement near one LEO peak does not explain the entire sensitivity.
+
+### Holding v3 interpolation fixed
+
+Ten consecutive turns start at perigee, zero Earth-rotation phase and
+ascending-node offset 0°. Use the geographic OST trace, including Earth
+rotation and secular drift; take odd points of a double-resolution trace
+to obtain time midpoints. The D.2.6 solver is unchanged. Round (E.1) upward;
+for HEO use the semi-major axis for H + R, a study choice. The four results
+are absolute percentages relative to the finer time track. The last column
+counts changed support or ≥1% change at energy nodes.
+
+| Orbit, steps per turn | p peak | p fluence | e peak | e fluence | Failed / 40 |
+|---|---:|---:|---:|---:|---:|
+| LEO 92 → 184 | 27.001 | 6.410 | 11.293 | 0.456 | 33 |
+| GEO 572 → 1144 | 0.00007 | <0.00001 | 0.00001 | <0.00001 | 0 |
+| HEO 360 → 720 | 0.227 | 0.011 | 0.080 | 0.011 | 16 |
+
+Changing the initial node offset separately to 0°, 90°, 180° and 270°
+at the base resolution is a **sensitivity test**, not a phase average.
+On equatorial GEO the four proton fluence integrals span a factor of 3.71
+despite the tiny step-size effect and full table coverage. The 384×288
+ensemble differs from the fine zero-offset GEO track by 72.865% for the
+proton peak and 10.145% for proton fluence. A single initial offset is not
+a validated mission assumption. LEO and HEO additionally require time
+resolution checks; small changes in HEO integrals can mask node failures.
+
+The dense run reused saved magnetic coordinates and evaluated both table
+rules anew. All 240 v3 ordinates on the two grids matched previous runs
+at relative tolerance 2e−13. All 15 time tracks were independently rerun
+from orbit inputs with identical spectra and coverage counts. The 398,400
+sample visits include nested grids, not independent observations. Neither
+this replay nor a small difference between partial statistics establishes
+physical accuracy, validates the magnetic-region selector or permits release.
+
 ## Historical baseline and algorithm proposal
 
 **Historical results:** the numerical tables below predate the 2026-10-02

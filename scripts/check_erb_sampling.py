@@ -110,7 +110,7 @@ def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
     if spectra.keys() != {f"{p.value} {k.value}" for p in (Particle.PROTON, Particle.ELECTRON)
                           for k in KINDS}:
         raise ValueError("Incomplete ERB product roster.")
-    metadata = {k: v for k, v in result.method_metadata if k.startswith("adaptive_")}
+    metadata: Record = {k: v for k, v in result.method_metadata if k.startswith("adaptive_")}
     for key in ("adaptive_rounds", "adaptive_peak_M_Omega_rad_L_B_over_B0"):
         if key in metadata:
             metadata[key] = json.loads(metadata[key])
