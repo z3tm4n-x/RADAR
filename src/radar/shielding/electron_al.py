@@ -188,6 +188,7 @@ def shield_electron_spectrum_primary_through_al(
     thickness_g_cm2: float,
     output_energy_mev: tuple[float, ...] | None = None,
     model: str | None = None,
+    reconstruct_bins: bool = False,
 ) -> Spectrum1D:
     """Return primary electron spectrum behind straight-ahead CSDA aluminium shielding."""
 
@@ -236,14 +237,16 @@ def shield_electron_spectrum_primary_through_al(
         msg = "Positive Al shielding requires an electron Al range table."
         raise ValueError(msg)
 
-    if spectrum.ordinate_basis is not SpectrumOrdinateBasis.POINT_SAMPLE:
+    if spectrum.ordinate_basis is not SpectrumOrdinateBasis.POINT_SAMPLE and not reconstruct_bins:
         msg = (
-            "Electron Al CSDA remapping requires point-sample source ordinates; "
-            "conservative remapping of bin-average input is not implemented."
+            "Electron Al CSDA remapping requires point-sample source ordinates "
+            "or explicit reconstruction of bin-average input."
         )
         raise ValueError(msg)
 
-    edges = log_bin_edges_from_centers(output_energy)
+    edges = (spectrum.bin_edges if spectrum.bin_edges is not None and output_energy_mev is None
+             else log_bin_edges_from_centers(output_energy))
+    source_domain = spectrum.bin_edges or spectrum.x
     widths = tuple(right - left for left, right in zip(edges, edges[1:]))
 
     input_energy_lo: list[float] = []
@@ -283,8 +286,8 @@ def shield_electron_spectrum_primary_through_al(
 
         mapped_source_lo = table.energy_at_range(supported_range_lo)
         mapped_source_hi = table.energy_at_range(supported_range_hi)
-        supported_source_lo = max(mapped_source_lo, spectrum.x[0])
-        supported_source_hi = min(mapped_source_hi, spectrum.x[-1])
+        supported_source_lo = max(mapped_source_lo, source_domain[0])
+        supported_source_hi = min(mapped_source_hi, source_domain[-1])
         if supported_source_lo != mapped_source_lo or supported_source_hi != mapped_source_hi:
             incomplete_reasons.append(ELECTRON_AL_SOURCE_ENERGY_SUPPORT_INCOMPLETE)
 
@@ -298,11 +301,17 @@ def shield_electron_spectrum_primary_through_al(
         input_energy_hi.append(supported_source_hi)
         valid.append(True)
 
-    integrals = integrate_spectrum_loglog(
-        spectrum,
-        tuple(input_energy_lo),
-        tuple(input_energy_hi),
-    )
+    reconstruction: tuple[tuple[str, str], ...] = ()
+    if spectrum.bin_edges is not None:
+        reconstruction = (("input_reconstruction", "piecewise_constant_native_bins"),)
+        integrals = tuple(
+            spectrum.integral_over_bins(lo, hi) if ok else 0.0
+            for lo, hi, ok in zip(input_energy_lo, input_energy_hi, valid, strict=True)
+        )
+    else:
+        integrals = integrate_spectrum_loglog(
+            spectrum, tuple(input_energy_lo), tuple(input_energy_hi),
+        )
 
     output_values = tuple(
         integral / width if is_valid and width > 0.0 else 0.0
@@ -327,6 +336,7 @@ def shield_electron_spectrum_primary_through_al(
             parameters=(
                 ("geometry", "centered_spherical_shell"),
                 ("thickness_g_cm2", f"{thickness_g_cm2:.17g}"),
+                *reconstruction,
             ),
         ),
         additional_dataset_refs=("stopping/electron_al_range.csv",),

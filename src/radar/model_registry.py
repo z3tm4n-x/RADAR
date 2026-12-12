@@ -17,6 +17,7 @@ from radar.core.profiles import (
     expected_source_model_family_for_profile,
 )
 from radar.core.types import RadiationSource
+from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
 from radar.erb.model import Ae8Ap8ErbModel, OstErbModel
 from radar.gcr.model import GostGcrModel, OstGcrModel
 from radar.sep.model import GostSepModel, OstSepModel
@@ -94,6 +95,11 @@ REGISTERED_SOURCE_MODELS: tuple[SourceModelRegistration, ...] = (
         source=RadiationSource.ERB,
         model_family=SourceModelFamily.AE8_AP8,
         model_class=Ae8Ap8ErbModel,
+    ),
+    SourceModelRegistration(
+        source=RadiationSource.ERB,
+        model_family=SourceModelFamily.AE8_AP8_MCILWAIN,
+        model_class=McIlwainAe8Ap8ErbModel,
     ),
 )
 
@@ -316,6 +322,7 @@ def source_model_instances_for_config(
     if config.source_model_selection.erb_model_family in (
         SourceModelFamily.OST_134_1044_2007,
         SourceModelFamily.AE8_AP8,
+        SourceModelFamily.AE8_AP8_MCILWAIN,
     ):
         erb_kwargs = {"solar_activity": solar_activity}
         if config.source_model_selection.erb_model_family is SourceModelFamily.AE8_AP8:

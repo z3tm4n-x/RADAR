@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
+from math import fsum, isfinite
 
 from radar.core.types import (
     AngularBasis,
@@ -552,6 +552,17 @@ class Spectrum1D:
             total += 0.5 * (left_y + right_y) * (right_x - left_x)
 
         return total
+
+    def integral_over_bins(self, lo: float, hi: float) -> float:
+        """Integrate a piecewise constant reconstruction within the declared support."""
+        edges = self.bin_edges
+        if edges is None or not edges[0] <= lo <= hi <= edges[-1]:
+            raise ValueError("Expected an in-domain interval and explicit bin-average input.")
+        return fsum(
+            value * (min(right, hi) - max(left, lo))
+            for value, left, right in zip(self.y, edges, edges[1:])
+            if left < hi and right > lo
+        )
 
     def integral_conserved(self) -> float:
         """Integrate according to the typed ordinate/bin contract."""

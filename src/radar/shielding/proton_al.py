@@ -324,6 +324,7 @@ def shield_proton_spectrum_primary_through_al(
     thickness_g_cm2: float,
     model: str | None = None,
     output_energy_centers_mev: tuple[float, ...] | None = None,
+    reconstruct_bins: bool = False,
 ) -> Spectrum1D:
     """Return primary proton spectrum behind spherical aluminium shielding.
 
@@ -356,6 +357,8 @@ def shield_proton_spectrum_primary_through_al(
             ("output_node_count", str(len(output_energy_centers_mev))),
             ("source_grid_remapped", "false"),
         )
+    if reconstruct_bins and spectrum.bin_edges is not None and thickness_g_cm2 > 0.0:
+        output_grid_parameters += (("input_reconstruction", "piecewise_constant_native_bins"),)
     transformation = TransformationStep(
         name=PROTON_AL_PRIMARY_CSDA_MODEL,
         version="2",
@@ -382,23 +385,24 @@ def shield_proton_spectrum_primary_through_al(
             transformation=transformation,
         )
 
-    if spectrum.ordinate_basis is not SpectrumOrdinateBasis.POINT_SAMPLE:
+    if spectrum.ordinate_basis is not SpectrumOrdinateBasis.POINT_SAMPLE and not reconstruct_bins:
         msg = (
             "Positive-thickness proton Al CSDA transport requires point-sample "
-            "source ordinates; conservative remapping of bin-average input is "
-            "not implemented."
+            "source ordinates or explicit reconstruction of bin-average input."
         )
         raise ValueError(msg)
 
     output_centers = spectrum.x if output_energy_centers_mev is None else output_energy_centers_mev
-    edges = log_bin_edges_from_centers(output_centers)
+    edges = (spectrum.bin_edges if spectrum.bin_edges is not None and output_energy_centers_mev is None
+             else log_bin_edges_from_centers(output_centers))
+    source_domain = spectrum.bin_edges or spectrum.x
     shielded_values: list[float] = []
     table_energy_domain_bins = 0
     table_range_domain_bins = 0
     source_lower_domain_bins = 0
     source_upper_domain_bins = 0
-    minimum_required_source_energy = spectrum.x[0]
-    maximum_required_source_energy = spectrum.x[-1]
+    minimum_required_source_energy = source_domain[0]
+    maximum_required_source_energy = source_domain[-1]
 
     for energy_lo, energy_hi in zip(edges, edges[1:]):
         # Intersect the monotonic CSDA mapping with every confirmed domain,
@@ -427,17 +431,17 @@ def shield_proton_spectrum_primary_through_al(
 
         mapped_source_lo = table.energy_at_range(supported_range_lo)
         mapped_source_hi = table.energy_at_range(supported_range_hi)
-        supported_source_lo = max(mapped_source_lo, spectrum.x[0])
-        supported_source_hi = min(mapped_source_hi, spectrum.x[-1])
+        supported_source_lo = max(mapped_source_lo, source_domain[0])
+        supported_source_hi = min(mapped_source_hi, source_domain[-1])
 
-        if mapped_source_lo < spectrum.x[0]:
+        if mapped_source_lo < source_domain[0]:
             source_lower_domain_bins += 1
             minimum_required_source_energy = min(
                 minimum_required_source_energy,
                 mapped_source_lo,
             )
 
-        if mapped_source_hi > spectrum.x[-1]:
+        if mapped_source_hi > source_domain[-1]:
             source_upper_domain_bins += 1
             maximum_required_source_energy = max(
                 maximum_required_source_energy,
@@ -448,10 +452,12 @@ def shield_proton_spectrum_primary_through_al(
             shielded_values.append(0.0)
             continue
 
-        supported_integral = _integrate_spectrum_linear(
-            spectrum=spectrum,
-            lo_mev=supported_source_lo,
-            hi_mev=supported_source_hi,
+        supported_integral = (
+            spectrum.integral_over_bins(supported_source_lo, supported_source_hi)
+            if spectrum.bin_edges is not None
+            else _integrate_spectrum_linear(
+                spectrum=spectrum, lo_mev=supported_source_lo, hi_mev=supported_source_hi,
+            )
         )
         shielded_values.append(supported_integral / output_width)
 
@@ -488,7 +494,7 @@ def shield_proton_spectrum_primary_through_al(
     if source_lower_domain_bins:
         domain_reasons.append(
             f"{PROTON_AL_TRANSPORT_DOMAIN_REASON_PREFIX}: source lower support "
-            f"{spectrum.x[0]:.17g} MeV is above the required mapped energy "
+            f"{source_domain[0]:.17g} MeV is above the required mapped energy "
             f"{minimum_required_source_energy:.17g} MeV at "
             f"{thickness_g_cm2:.17g} g/cm^2 shielding "
             f"({source_lower_domain_bins} bin(s))"
@@ -496,7 +502,7 @@ def shield_proton_spectrum_primary_through_al(
     if source_upper_domain_bins:
         domain_reasons.append(
             f"{PROTON_AL_TRANSPORT_DOMAIN_REASON_PREFIX}: source upper support "
-            f"{spectrum.x[-1]:.17g} MeV is below the required mapped energy "
+            f"{source_domain[-1]:.17g} MeV is below the required mapped energy "
             f"{maximum_required_source_energy:.17g} MeV at "
             f"{thickness_g_cm2:.17g} g/cm^2 shielding "
             f"({source_upper_domain_bins} bin(s))"

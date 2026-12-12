@@ -11,7 +11,6 @@ from radar.core.products import (
     select_products_for_assessment_mode,
 )
 from radar.core.profiles import (
-    MethodologyProfile,
     profile_uses_ost_134_1044_2007,
     validate_source_model_metadata_for_profile,
 )
@@ -53,7 +52,7 @@ from radar.sep.pipeline_shielding import (
 from radar.shielding.resources import load_normative_shielding_tables
 from radar.shielding.proton_si_let import ProtonSiLetTable
 from radar.shielding.hze_policy import (
-    HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
+    HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport, validate_hze_profile,
 )
 
 SEP_PIPELINE_COMPONENT = "sep_pipeline"
@@ -455,9 +454,7 @@ def calculate_sep_pipeline(
         raise ValueError("Explicit SrimHzeTransportOptions are required.")
     selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
     diagnostic_proton_si: ProtonSiLetTable | None = None
-    if selected_hze is not None:
-        if config.methodology.profile is not MethodologyProfile.OST_134_1044_2007:
-            raise ValueError("Explicit HZE transport is available only in the OST profile.")
+    validate_hze_profile(config.methodology.profile, selected_hze)
 
     calculation_result = CalculationResult(config=config)
 

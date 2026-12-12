@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import TypeAlias
 
 from radar.core.products import SpectrumProduct
+from radar.core.profiles import MethodologyProfile
 from radar.core.types import AssessmentMode
 from radar.pipelines.srim_hze import SrimHzePipelineResult, calculate_srim_hze_products
 from radar.pipelines.catima_hze import CatimaHzePipelineResult, calculate_catima_hze_products
@@ -148,6 +149,20 @@ class CatimaHzeTransportOptions:
 
 HzeTransportOptions: TypeAlias = SrimHzeTransportOptions | CatimaHzeTransportOptions
 HzeProductPipelineResult: TypeAlias = SrimHzePipelineResult | CatimaHzePipelineResult
+
+
+def validate_hze_profile(profile: MethodologyProfile, selected: HzeTransportOptions | None) -> None:
+    """The McIlwain experiment changes only ERB; retain CATIMA for OST SEP and GCR."""
+    if selected is None or profile is MethodologyProfile.OST_134_1044_2007:
+        return
+    if profile is MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN and isinstance(
+        selected, CatimaHzeTransportOptions
+    ):
+        return
+    raise ValueError(
+        "Explicit HZE transport is available only in the OST profile "
+        "or with CATIMA in the experimental AE8/AP8 McIlwain profile."
+    )
 
 
 def resolve_hze_transport(

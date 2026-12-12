@@ -26,6 +26,9 @@ _METHODOLOGY_PROFILE_TITLES: dict[MethodologyProfile, str] = {
     MethodologyProfile.OST_WITH_GOST_SEP_GCR: (
         "ОСТ 134-1044-2007 + ГОСТ СКЛ + ГОСТ ГКЛ"
     ),
+    MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN: (
+        "ОСТ 134-1044-2007 + ЕРПЗ AE8/AP8, L Мак-Илвейна (экспериментальный)"
+    ),
     MethodologyProfile.CUSTOM: "Пользовательская методика",
 }
 
@@ -33,6 +36,7 @@ _SOURCE_MODEL_FAMILY_TITLES: dict[SourceModelFamily, str] = {
     SourceModelFamily.OST_134_1044_2007: "ОСТ 134-1044-2007",
     SourceModelFamily.GOST_SEP: "ГОСТ СКЛ",
     SourceModelFamily.GOST_GCR: "ГОСТ ГКЛ",
+    SourceModelFamily.AE8_AP8_MCILWAIN: "AE8/AP8, L Мак-Илвейна, JC60 и GSFC 12/66",
     SourceModelFamily.CUSTOM: "Пользовательская модель",
 }
 

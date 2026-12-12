@@ -1,0 +1,115 @@
+"""Local IRBEM tracing for the *experimental* historical AE8/AP8 profile."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from importlib import import_module
+from math import cos, sin
+from threading import Lock
+
+import numpy as np
+from numpy.typing import NDArray
+
+from radar.erb.constants import EARTH_REFERENCE_RADIUS_KM
+from radar.erb.orbit import ErbOrbitSample
+
+SPACEPY_VERSION = "0.8.0"
+JC60 = "Jensen-Cain 1960"
+GSFC70 = "GSFC 12/66 extrapolated to 1970"
+DIPOLE_NT = 31165.3
+# IRBEM AE8_AP8.f:221-227 uses an unsuffixed (REAL*4) literal for 1.2.
+AP8_LIMITS = (1.0, 11.0)
+AE8_LIMITS = (float(np.float32(1.2)), 12.0)
+_IRBEM_LOCK = Lock()
+_Vector = NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class Track:
+    """One historical field at all GEO nodes, in their original order."""
+
+    field: str
+    shell: _Vector
+    ratio: _Vector
+    negative_lm_count: int
+
+    def in_range(self, limits: tuple[float, float]) -> NDArray[np.bool_]:
+        lower, upper = limits
+        return (
+            (self.shell >= lower) & (self.shell <= upper)
+            & np.isfinite(self.ratio) & (self.ratio > 0)
+        )
+
+
+def map_track(field: str, signed_lm: _Vector, local_nt: _Vector) -> Track:
+    """IRBEM fly-in sign convention; bad-data sentinels must not become positive."""
+    if signed_lm.ndim != 1 or local_nt.shape != signed_lm.shape:
+        raise ValueError("Expected paired IRBEM Lm and field vectors.")
+    use = (
+        np.isfinite(signed_lm) & (signed_lm != 0) & (np.abs(signed_lm) < 1e30)
+        & np.isfinite(local_nt) & (local_nt > 0) & (local_nt < 1e30)
+    )
+    shell = np.where(use, np.abs(signed_lm), np.nan)
+    ratio = np.full(len(shell), np.nan)
+    # This B0 is NOT the traced minimum B. TRARA floors the ratio at one.
+    ratio[use] = local_nt[use] * shell[use]**3 / DIPOLE_NT
+    return Track(field, shell, ratio, int(np.count_nonzero(use & (signed_lm < 0))))
+
+
+def _geo(samples: tuple[ErbOrbitSample, ...]) -> _Vector:
+    """GEO Cartesian coordinates in IRBEM radii, never Astropy earthRad."""
+    xyz: _Vector = np.array([
+        (sin(s.theta_rad) * cos(s.longitude_rad), sin(s.theta_rad) * sin(s.longitude_rad),
+         cos(s.theta_rad)) for s in samples
+    ])
+    xyz *= np.array([s.radius_km / EARTH_REFERENCE_RADIUS_KM for s in samples])[:, None]
+    return xyz
+
+
+def historical_tracks(samples: tuple[ErbOrbitSample, ...]) -> tuple[Track, Track]:
+    """One JC60 and one GSFC track; no external field or network data."""
+    if not samples:
+        raise ValueError("AE8/AP8 requires a non-empty orbit sample grid.")
+    try:
+        spacepy = import_module("spacepy")
+        coordinates = import_module("spacepy.coordinates")
+        irbempy = import_module("spacepy.irbempy")
+        time = import_module("spacepy.time")
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise RuntimeError(
+            "AE8/AP8 McIlwain requires local SpacePy 0.8.0 with IRBEM "
+            "(install radar-radiation[mcilwain]); no fallback to IGRF."
+        ) from exc
+    if spacepy.__version__ != SPACEPY_VERSION:
+        raise RuntimeError(f"AE8/AP8 McIlwain requires SpacePy {SPACEPY_VERSION}.")
+
+    xyz = _geo(samples)
+
+    def trace(field: str, internal: int) -> Track:
+        values = np.empty((len(xyz), 2))
+        # Stay below IRBEM's fixed 100000-position arrays even on refined grids.
+        for start in range(0, len(xyz), 8192):
+            chunk = xyz[start:start + 8192]
+            # Fixed internal fields (options[4] = 2/3) do not depend on
+            # mission date. Retain the timestamp used in the offline replay.
+            result = irbempy.get_Lstar(
+                time.Ticktock(["1984-12-31T00:00:00"] * len(chunk), "ISO"),
+                coordinates.Coords(chunk, "GEO", "car", use_irbem=True),
+                alpha=[90], extMag="0", options=[0, 1, 2, 0, internal],
+            )
+            for j, key in enumerate(("Lm", "Blocal")):
+                data = np.asarray(result[key], dtype=float).ravel()
+                if len(data) != len(chunk):
+                    raise ValueError(f"IRBEM returned an incomplete {key} vector for {field}.")
+                values[start:start + len(chunk), j] = data
+        return map_track(field, values[:, 0], values[:, 1])
+
+    # IRBEM uses mutable Fortran COMMON blocks. Serialize calls and avoid
+    # a nested process pool (especially in a frozen Windows application).
+    with _IRBEM_LOCK:
+        previous = spacepy.config["ncpus"]
+        try:
+            spacepy.config["ncpus"] = 1
+            return trace(JC60, 2), trace(GSFC70, 3)
+        finally:
+            spacepy.config["ncpus"] = previous

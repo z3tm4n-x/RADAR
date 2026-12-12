@@ -315,6 +315,109 @@ state for experimental AE8/AP8. Keep independent replay outside the
 runtime. This does not resolve OST E.3 support, validate peaks, prove
 accuracy against measurements or authorize normative export.
 
+## Experimental McIlwain profile v5
+
+Select `MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN` (project value
+`ost_with_ae8_ap8_mcilwain`). This is **not** a migration of v4 projects.
+Only the ERB model changes. The OST SEP/GCR pair accepts an explicitly
+selected CATIMA bundle, not SRIM, in this profile. OST release checks
+are unchanged. Do not mix the following results with the Appendix A/E
+checks or the common-mask IRENE comparisons above.
+
+The optional extra is `.[mcilwain]`. For an already installed RADAR,
+prepare the wheels on a connected machine with matching Python/platform,
+transfer the directory, then run the second command on the offline machine:
+
+```text
+python -m pip download --only-binary=:all: --dest WHEELS spacepy==0.8.0
+python -m pip install --no-index --find-links WHEELS spacepy==0.8.0
+```
+
+SpacePy/IRBEM is loaded only for this profile. Missing IRBEM or a different
+SpacePy version is an error, never a request to substitute IGRF. No IRENE,
+web API or second map implementation is required at runtime.
+
+* RADAR GEO samples in 6371.2 km radii; no external field. IRBEM Lm at 90°,
+  internal field 2 (JC60) for AE8 MIN/MAX and AP8 MIN; 3 (GSFC 12/66
+  extrapolated to 1970) for AP8 MAX per [ECSS Table 9-1](https://www.spenvis.oma.be/ecss/e_st_10_04c/ecss_09_04_00.htm).
+  Fixed 1984-12-31 is the replay timestamp for these fixed fields, **not**
+  the launch date. Use the sign and B/B0 convention above and the
+  [wrapper limits](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/AE8_AP8.f#L221-L227).
+* Evaluate RADAR ASC integral maps separately. For means divide each
+  state's known sum by the full grid size, blend with OST solar weights,
+  then difference adjacent thresholds. No redistribution of missing time.
+  Peak = largest sampled channel density in AP8 MIN or AE8 MAX, not a
+  difference of separate maxima. Only the mean is multiplied by duration
+  to obtain fluence. The peak envelope need not occur at a single position.
+* Record local rising pairs, missing traces, state-specific counts and
+  AP8 positives beyond the last populated L row. Do not take absolute
+  differences. A missing spectrum or negative final channel is flagged;
+  placeholder zeros are not measurements. All outputs are `INCOMPLETE`
+  even on fully traced grids: model support and convergence remain open.
+* A channel carries (I(>a) − I(>b))/(b − a) with **explicit** edges and a
+  geometric centre. Include b when I(>b) = 0. No extrapolation above
+  300 MeV for protons or 7 MeV for electrons. For Al primary CSDA, integrate
+  the piecewise constant source over the intersection of each mapped
+  interval and the native bins. Divide by the full output width. The
+  source edges, including the shortened last bin, are also the default
+  output edges. This is a reconstruction assumption, not sub-bin data.
+  The point-sample path is unchanged. No new validation of nuclear
+  interactions or secondary-particle physics is implied.
+
+### v5 controls, 2026-12-12
+
+Run `python -m pytest -q tests/test_ae8_ap8_mcilwain.py`. The real-field
+check requires the extra above; without it only this case is skipped.
+It uses a clean child process with Python network calls forbidden, and
+checks the four controls below. All orbits are circular, launch 2020,
+mean OST cycle. Grid 50×36, no shielding; each state's contribution is
+divided by 1800, not by the number in the retained columns. No IRENE mask.
+The first three counts are AP8 MIN / MAX / AE8 (both states). Flux units
+are cm⁻² s⁻¹. The last two columns integrate **only** the specified bands.
+
+| km / deg / years | retained | AP8 I(>10 MeV) | p 0.1–300 MeV | e 0.05–7 MeV |
+|---|---:|---:|---:|---:|
+| 370 / 97 / 8 | 1506 / 1498 / 1124 | 4.380187 | 174.276746 | 44780.647707 |
+| 500 / 98 / 10 | 1528 / 1522 / 1164 | 19.091564 | 773.164990 | 90634.333700 |
+| 36000 / 0 / 10 | 1800 / 1800 / 1800 | 0 | 3557837.297165 | 38644072.234200 |
+| 42000 / 51.7 / 3 | 933 / 935 / 1052 | 0 | 9118.377661 | 7293093.013618 |
+
+These are map outputs, **not** evidence that the high-orbit proton
+environment is zero above 10 MeV or that the large low-energy flux is
+valid beyond the last contour. The separate offline check used the same
+historical coordinates and `aep8==1.1.2` integral maps. Across 4 ×
+[(36 + 3 × 35) + (23 + 3 × 22)] = 920 values (mean integral thresholds,
+mean density, peak density and fluence), positive/zero classifications
+matched and the maximum relative difference on positives was 2.66e−14
+or less. This checks map evaluation and reduction, **not** an independent
+field or measurement. Changing only the bin difference rule on these
+fixed positions, fields, masks and clipped grids changed the integrated
+mean by at most 0.061%; it is not the v4-to-v5 change.
+
+For the **actual profile change**, run both registered models on the
+same four inputs with `anomaly_samples=50`, `node_samples=36` and the
+same OST solar calendar (do not use the v4 constructor's COSRAD default).
+Integrate corresponding densities only across identical full channels:
+34 from 0.1 to 251.188643 MeV for protons, 21 from 0.05 to 6.294627 MeV
+for electrons. Use the first 35/22 v4 lower thresholds as the common
+edges; the final clipped v5 channels have no exact v4 counterpart.
+Compare known contributions over the full orbit with each model's own
+coordinate support. These are 100 × (v5/v4 − 1), **not** accuracy gains.
+
+| km / deg | p fluence | e fluence | p peak envelope | e peak envelope |
+|---|---:|---:|---:|---:|
+| 370 / 97 | −84.831% | −54.748% | −80.157% | −57.709% |
+| 500 / 98 | −75.951% | −48.305% | −72.005% | −42.038% |
+| 36000 / 0 | +26.394% | +2.351% | +26.638% | +2.641% |
+| 42000 / 51.7 | +34.826% | +5.040% | +27.802% | +3.238% |
+
+Separate end-to-end CLI check: 370 km / 97°, launch 2020, 8 years,
+48×36, Al 0.1 and 1 g/cm², CATIMA. Both saved projects reloaded with
+the selected mode, model version, bundle digest, channel edges and
+coverage. All eight ERB tables per mode were incomplete. Required
+coordinates covered 1432/1728 proton positions for peak, 1425/1728
+for cumulative and 1087/1728 for electrons in both modes.
+
 ## Recheck of OST v3, 2026-12-12
 
 **Decision: the 48×36 production grid is not converged; the adaptive

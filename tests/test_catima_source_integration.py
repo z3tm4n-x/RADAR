@@ -51,10 +51,14 @@ def _run(
 @pytest.mark.usefixtures("isolated_orbit")
 @pytest.mark.parametrize("source", SOURCES)
 @pytest.mark.parametrize("mode", tuple(AssessmentMode))
+@pytest.mark.parametrize("profile", (
+    MethodologyProfile.OST_134_1044_2007,
+    MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+))
 def test_catima_runtime_all_shields_modes_and_provider_identity(
-    source: RadiationSource, mode: AssessmentMode,
+    source: RadiationSource, mode: AssessmentMode, profile: MethodologyProfile,
 ) -> None:
-    result = _run(source, _config(mode, shields=SHIELDS), _options())
+    result = _run(source, _config(mode, shields=SHIELDS, profile=profile), _options())
     assert len(result.shielding_let_by_thickness) == len(SHIELDS)
     energy_count = 2 if source is RadiationSource.SEP and mode is AssessmentMode.CUMULATIVE else 1
     assert len(result.shielded_products) == energy_count * len(SHIELDS)
@@ -188,9 +192,10 @@ def test_catima_source_contract_gets_no_additional_mission_time_factor(
 
 
 @pytest.mark.parametrize("source", SOURCES)
-@pytest.mark.parametrize("profile", tuple(p for p in MethodologyProfile
-                                         if p is not MethodologyProfile.OST_134_1044_2007))
-def test_catima_explicit_transport_rejects_non_ost_profile(
+@pytest.mark.parametrize("profile", tuple(p for p in MethodologyProfile if p not in (
+    MethodologyProfile.OST_134_1044_2007, MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+)))
+def test_catima_explicit_transport_rejects_unsupported_profile(
     source: RadiationSource, profile: MethodologyProfile,
 ) -> None:
     with pytest.raises(ValueError, match="only in the OST profile"):

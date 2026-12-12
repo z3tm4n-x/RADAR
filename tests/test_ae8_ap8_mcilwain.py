@@ -1,0 +1,235 @@
+"""Offline McIlwain source: profile identity, numerical contracts and a real IRBEM replay."""
+
+from dataclasses import replace
+from importlib.util import find_spec
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from radar.core.profiles import MethodologyProfile, SourceModelFamily
+from radar.core.project import CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig
+from radar.core.project_snapshot import calculation_config_from_snapshot, calculation_config_snapshot
+from radar.core.types import AssessmentMode, DoseQuantity, SpectrumCompleteness
+from radar.core.units import Unit
+from radar.data.audit import normative_resource_paths_for_profile
+from radar.erb import Ae8Ap8ErbModel, ErbModelInput, McIlwainAe8Ap8ErbModel, OstErbModel
+from radar.erb import mcilwain as lm
+from radar.erb.constants import ERB_SECONDS_PER_YEAR
+from radar.erb.irbem import AE8_LIMITS, AP8_LIMITS, DIPOLE_NT, GSFC70, JC60, map_track
+from radar.erb.output_tables import erb_product_output_tables
+from radar.model_registry import source_model_instances_for_config
+from radar.pipelines.erb import calculate_erb_pipeline
+from radar.shielding.electron_al import ElectronAlRangeEnergyTable, shield_electron_spectrum_primary_through_al
+from radar.shielding.proton_al import ProtonAlRangeEnergyTable, shield_proton_spectrum_primary_through_al
+
+PROFILE = MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN
+
+
+def config(alt=370, inc=97, years=8, profile=PROFILE):
+    return CalculationConfig(
+        mission=MissionConfig(2020, years), orbit=OrbitConfig.circular(alt, inc),
+        methodology=MethodologyConfig(profile=profile),
+    )
+
+
+def test_selection_persistence_audit_and_no_implicit_fallback(monkeypatch):
+    cfg = config()
+    assert calculation_config_from_snapshot(calculation_config_snapshot(cfg)) == cfg
+    model = source_model_instances_for_config(cfg)[2]
+    assert isinstance(model, McIlwainAe8Ap8ErbModel)
+    assert model.metadata.model_family is SourceModelFamily.AE8_AP8_MCILWAIN
+    old = MethodologyProfile.OST_WITH_AE8_AP8_ERB
+    assert isinstance(source_model_instances_for_config(config(profile=old))[2], Ae8Ap8ErbModel)
+    ost = config(profile=MethodologyProfile.OST_134_1044_2007)
+    assert isinstance(source_model_instances_for_config(ost)[2], OstErbModel)
+    paths = normative_resource_paths_for_profile
+    assert paths(PROFILE) == paths(old) - {"erb/igrf14coeffs.txt"}
+    assert "erb/ost_appendix_a_tables.json" not in paths(PROFILE)
+    with pytest.raises(ValueError, match="does not match"):
+        calculate_erb_pipeline(ost, model)
+    monkeypatch.setitem(sys.modules, "spacepy", None)
+    with pytest.raises(RuntimeError, match="no fallback"):
+        model.calculate(ErbModelInput(cfg))
+
+
+def test_sign_sentinel_domain_and_ratio_before_trara_floor():
+    L = np.array([-1e31, np.nan, -2., 1., 1.15, 11., 12., 13., 0., 2.])
+    B = np.array([4., 1., DIPOLE_NT, 30000., 1., 1., 1., 1., 1., -1e31])
+    t = map_track(JC60, L, B)
+    assert t.negative_lm_count == 1
+    assert np.isnan(t.shell[[0, 1, 8, 9]]).all()
+    assert t.shell[2] == 2 and t.ratio[2] == 8
+    assert 0 < t.ratio[3] < 1
+    assert np.flatnonzero(t.in_range(AP8_LIMITS)).tolist() == [2, 3, 4, 5]
+    assert np.flatnonzero(t.in_range(AE8_LIMITS)).tolist() == [2, 5, 6]
+
+
+def _track(field, *shells):
+    return map_track(field, np.array(shells, dtype=float), np.full(len(shells), 100.))
+
+
+def test_known_weights_and_worst_state_are_separate(monkeypatch):
+    cfg = config()
+    model = McIlwainAe8Ap8ErbModel(anomaly_samples=2, node_samples=1)
+    tracks = (_track(JC60, 2., 2.), _track(GSFC70, 2., 2.))
+    monkeypatch.setattr(lm, "historical_tracks", lambda _: tracks)
+    ref = model.calculate(ErbModelInput(cfg))
+    tracks = (tracks[0], _track(GSFC70, np.nan, np.nan))
+    actual = model.calculate(ErbModelInput(cfg))
+    mean, peak, fluence = actual.spectra[:3]
+    assert dict(mean.transformation_chain[0].parameters)["radbelt_trace_support"] == (
+        "partial_contribution"
+    )
+    assert dict(peak.transformation_chain[0].parameters)["radbelt_trace_support"] == "covered"
+    assert dict(peak.transformation_chain[0].parameters)["radbelt_required_maps"] == "AP8MIN"
+    assert peak.y == ref.spectra[1].y
+    assert any(peak.y) and peak.mission_duration_s is None
+    np.testing.assert_allclose(mean.y, np.array(peak.y) * (1 - 0.5990777666999002), rtol=1e-12)
+    np.testing.assert_allclose(fluence.y, np.array(mean.y) * 8 * ERB_SECONDS_PER_YEAR)
+    assert actual.spectra[3:] == ref.spectra[3:]
+    assert all(s.completeness is SpectrumCompleteness.INCOMPLETE for s in actual.spectra)
+    assert all("erb/igrf14coeffs.txt" not in s.model_reference.dataset_refs for s in actual.spectra)
+
+
+def test_missing_minimum_cannot_borrow_maximum_for_peak(monkeypatch):
+    tracks = (_track(JC60, np.nan), _track(GSFC70, 2.))
+    monkeypatch.setattr(lm, "historical_tracks", lambda _: tracks)
+    m = McIlwainAe8Ap8ErbModel(anomaly_samples=1, node_samples=1)
+    r = m.calculate(ErbModelInput(config()))
+    tables = erb_product_output_tables(r.products)
+    assert any(r.spectra[0].y) and not any(r.spectra[1].y)
+    assert "полный набор карт в 0 из 1" in tables[0].title
+    for j in (1, 3, 4, 5):
+        assert dict(tables[j].metadata)["radbelt_trace_support"] == "unavailable"
+        assert "нули не являются оценкой" in tables[j].title
+        assert not any(r.spectra[j].y)
+
+
+def test_terminal_bin_and_inversion_are_not_absolute_differences(monkeypatch):
+    class InvertedMap:
+        def log_integral_flux_gt_e(self, *, l_shell, b_over_b0, energies_mev):
+            return (1., 2.) + (0.,) * (len(energies_mev) - 2)
+
+    tracks = (_track(JC60, 2.), _track(GSFC70, 2.))
+    monkeypatch.setattr(lm, "historical_tracks", lambda _: tracks)
+    monkeypatch.setattr(lm, "load_ae8_ap8_radbelt_maps", lambda: {
+        name: InvertedMap() for name in ("AP8MIN", "AP8MAX", "AE8MIN", "AE8MAX")
+    })
+    m = McIlwainAe8Ap8ErbModel(anomaly_samples=1, node_samples=1)
+    r = m.calculate(ErbModelInput(config()))
+    assert r.integral_spectra[0].integral_flux_gt_e[:3] == pytest.approx((10., 100., 0.))
+    for s, t in zip(r.spectra, erb_product_output_tables(r.products), strict=True):
+        assert s.y[0] == 0.
+        assert dict(t.metadata)["radbelt_unavailable_bins_zero_based"] == "0"
+        assert "недоступные каналы" in t.title
+        assert s.y[1] * (s.bin_edges[2] - s.bin_edges[1]) == pytest.approx(100 * (s.mission_duration_s or 1.))
+
+
+@pytest.mark.parametrize("index,table_type,transport", [
+    (0, ProtonAlRangeEnergyTable, shield_proton_spectrum_primary_through_al),
+    (3, ElectronAlRangeEnergyTable, shield_electron_spectrum_primary_through_al),
+])
+def test_native_bins_conserve_supported_flux_through_al(monkeypatch, index, table_type, transport):
+    tracks = (_track(JC60, 2.), _track(GSFC70, 2.))
+    monkeypatch.setattr(lm, "historical_tracks", lambda _: tracks)
+    m = McIlwainAe8Ap8ErbModel(anomaly_samples=1, node_samples=1)
+    s = m.calculate(ErbModelInput(config())).spectra[index]
+    assert s.bin_edges is not None
+    # R(E)=E, so 0.25 g/cm² moves all source intervals left by 0.25 MeV.
+    # The last (short) interval must contribute even beyond its centre.
+    s = replace(s, x=(1.5, 3., 4.25), bin_edges=(1., 2., 4., 4.5), y=(2., 5., 8.))
+    table = table_type(energy_mev=(1., 3., 6.), range_g_cm2=(1., 3., 6.),
+                       stopping_mev_cm2_g=(1., 1., 1.))
+    for thickness in (0., .25):
+        out = transport(spectrum=s, table=table, thickness_g_cm2=thickness, reconstruct_bins=True)
+        assert out.bin_edges == s.bin_edges
+        assert out.y == pytest.approx((2.75, 5.375, 4.) if thickness else s.y)
+        assert out.integral_conserved() == pytest.approx(16. - 2. * thickness)
+    with pytest.raises(ValueError, match="in-domain"):
+        s.integral_over_bins(1., 4.51)
+
+
+@pytest.mark.parametrize("mode", [AssessmentMode.PEAK, AssessmentMode.CUMULATIVE])
+def test_mode_specific_coverage_survives_shielding(monkeypatch, mode):
+    c = config()
+    c = replace(c, shielding=replace(c.shielding, thicknesses_g_cm2=(.1, 1.)))
+    if mode is AssessmentMode.PEAK:
+        c = replace(c, assessment_mode=mode, dose_quantity=DoseQuantity.DOSE_RATE,
+                    dose_unit=Unit.RAD_PER_SECOND)
+    model = McIlwainAe8Ap8ErbModel(anomaly_samples=2, node_samples=1)
+    tracks = (_track(JC60, 2., np.nan), _track(GSFC70, 2., 2.))
+    monkeypatch.setattr(lm, "historical_tracks", lambda _: tracks)
+    result = calculate_erb_pipeline(c, model)
+    assert result.shielded_products
+    for p in result.shielded_products:
+        assert p.spectrum.assessment_mode is mode
+        assert p.spectrum.completeness is SpectrumCompleteness.INCOMPLETE
+    for table in result.calculation_result.output_tables:
+        md = dict(table.metadata)
+        assert md["radbelt_trace_support"] == "partial_contribution"
+        assert md["radbelt_spacepy_version"] == "0.8.0"
+    with pytest.raises(ValueError):
+        result.production_release_products()
+
+
+CONTROL_CASES = (
+    (370, 97, 8, 4.380187060087266, 174.2767458368, 44780.64770663, (1506, 1498, 1124)),
+    (500, 98, 10, 19.09156350676, 773.1649904588, 90634.33370023, (1528, 1522, 1164)),
+    (36000, 0, 10, 0., 3557837.297165, 38644072.23420, (1800, 1800, 1800)),
+    (42000, 51.7, 3, 0., 9118.377660573, 7293093.013618, (933, 935, 1052)),
+)
+
+
+@pytest.mark.skipif(find_spec("spacepy") is None, reason="optional local SpacePy/IRBEM")
+def test_local_fields_and_integral_replay(tmp_path):
+    # Windows libgfortran can fail at DLL load after pytest redirects the
+    # process file descriptors. Check all cases in one clean interpreter.
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    env = dict(os.environ, SPACEPY=str(tmp_path), PYTHONPATH=src)
+    run = subprocess.run(
+        [sys.executable, __file__], stdin=subprocess.DEVNULL, capture_output=True,
+        env=env, timeout=120,
+    )
+    assert run.returncode == 0, run.stderr.decode(errors="replace")
+    assert b"four offline replays passed" in run.stdout
+
+
+def _check_case(alt, inc, years, p10, p_band, e_band, retained):
+    # SpacePy 0.8.0 + aep8 1.1.2 replay on equal GEO positions, no Rust or IRENE mask.
+    import spacepy
+
+    original = spacepy.config["ncpus"]
+    cfg = config(alt, inc, years)
+    model = McIlwainAe8Ap8ErbModel(anomaly_samples=50, node_samples=36)
+    r = model.calculate(ErbModelInput(cfg))
+    assert spacepy.config["ncpus"] == original
+    md = dict(r.method_metadata)
+    assert md["radbelt_ap8max_field"] == GSFC70
+    assert md["radbelt_ae8max_field"] == md["radbelt_ap8min_field"] == JC60
+    assert tuple(int(md[f"radbelt_{k}_retained"]) for k in ("ap8min", "ap8max", "ae8min")) == retained
+    assert r.integral_spectra[0].integral_flux_gt_e[20] == pytest.approx(p10, rel=1e-10, abs=0)
+    for i, band in enumerate((p_band, e_band)):
+        mean, peak, fluence = r.spectra[i*3:i*3+3]
+        integral = r.integral_spectra[i]
+        assert mean.bin_edges == peak.bin_edges == fluence.bin_edges == integral.energies_mev
+        assert mean.integral_conserved() == pytest.approx(band, rel=1e-10)
+        assert integral.energies_mev[-1] == (300. if i == 0 else 7.)
+        assert peak.mission_duration_s is None
+        assert mean.y @ np.diff(integral.energies_mev) == pytest.approx(band, rel=1e-10)
+        np.testing.assert_allclose(fluence.y, np.array(mean.y) * years * ERB_SECONDS_PER_YEAR)
+        assert mean.model_reference.version == "ae8_ap8_radbelt_mcilwain_v5"
+
+
+if __name__ == "__main__":
+    def offline(event, args):
+        if event in ("socket.connect", "socket.getaddrinfo", "socket.sendto"):
+            raise RuntimeError(f"Network use in historical replay: {event}")
+
+    sys.addaudithook(offline)
+    for case in CONTROL_CASES:
+        _check_case(*case)
+    print("four offline replays passed")

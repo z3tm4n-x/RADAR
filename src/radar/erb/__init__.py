@@ -38,6 +38,7 @@ from radar.erb.model import (
     StaticErbModel,
     validate_erb_energy_spectrum,
 )
+from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
 from radar.erb.orbit import ErbOrbitGrid, ErbOrbitSample, sample_erb_orbit_grid, sample_erb_orbit_point
 from radar.erb.ost_tables import (
     OST_ERB_ELECTRON_ENERGIES_MEV,
@@ -57,6 +58,7 @@ __all__ = [
     "AE8_AP8_PROTON_ENERGIES_MEV",
     "AE8_AP8_RADBELT_REFERENCE",
     "Ae8Ap8ErbModel",
+    "McIlwainAe8Ap8ErbModel",
     "ERB_IGRF14_RESOURCE_NAME",
     "OstErbApproximationFitQuality",
     "OstErbElectronApproximationCoefficients",

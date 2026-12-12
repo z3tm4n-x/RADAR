@@ -196,6 +196,7 @@ def calculate_erb_proton_shielding_spectrum(
         spectrum=spectrum,
         table=tables.proton_al_range,
         thickness_g_cm2=thickness_g_cm2,
+        reconstruct_bins=spectrum.bin_edges is not None,
     )
 
     if include_nonelastic_survival:
@@ -205,6 +206,7 @@ def calculate_erb_proton_shielding_spectrum(
             cross_section_table=tables.al27_nonelastic_xs,
             thickness_g_cm2=thickness_g_cm2,
             integration_steps=survival_integration_steps,
+            reconstruct_bins=spectrum.bin_edges is not None,
         )
     else:
         primary_survived = primary
@@ -321,6 +323,7 @@ def calculate_erb_electron_shielding_spectrum(
         table=electron_al_range,
         thickness_g_cm2=thickness_g_cm2,
         model=_electron_model(input_model=spectrum.model),
+        reconstruct_bins=spectrum.bin_edges is not None,
     )
     if thickness_g_cm2 > 0.0:
         primary = mark_spectrum_incomplete(

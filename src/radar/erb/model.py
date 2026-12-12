@@ -26,6 +26,7 @@ from radar.core.types import (
     SpectrumAxisKind,
     SpectrumCompleteness,
     SpectrumLocation,
+    SpectrumOrdinateBasis,
     SpectrumQuantity,
     TemporalBasis,
 )
@@ -858,6 +859,7 @@ def _erb_spectrum(
     completeness: SpectrumCompleteness,
     incomplete_reasons: tuple[str, ...],
     sampling_parameters: tuple[tuple[str, str], ...] = (),
+    bin_edges: tuple[float, ...] | None = None,
 ) -> Spectrum1D:
     if product_kind is RadiationProductKind.MEAN_FLUX:
         temporal_basis = TemporalBasis.MEAN_INTERNAL
@@ -883,6 +885,9 @@ def _erb_spectrum(
     return Spectrum1D(
         x=energies_mev,
         y=values,
+        ordinate_basis=(SpectrumOrdinateBasis.BIN_AVERAGE if bin_edges is not None
+                        else SpectrumOrdinateBasis.POINT_SAMPLE),
+        bin_edges=bin_edges,
         x_unit=Unit.MEV,
         y_unit=y_unit,
         quantity=quantity,

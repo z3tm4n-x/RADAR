@@ -75,6 +75,18 @@ def _orbit_support(spectrum: Spectrum1D) -> dict[str, str]:
 
 
 def _trace_qualifier(metadata: Mapping[str, str]) -> str:
+    if "radbelt_required_maps" in metadata:
+        if metadata["radbelt_trace_support"] == "unavailable":
+            return " (нет допустимых координат карт; нули не являются оценкой потока)"
+        issues = []
+        if metadata["radbelt_trace_support"] == "partial_contribution":
+            issues.append(
+                f"полный набор карт в {metadata['radbelt_valid_samples']} "
+                f"из {metadata['radbelt_total_samples']} точек"
+            )
+        if "radbelt_unavailable_bins_zero_based" in metadata:
+            issues.append("есть недоступные каналы; нули не являются оценкой потока")
+        return " (" + "; ".join(issues) + ")" if issues else ""
     if metadata.get("radbelt_trace_support") == "unavailable":
         return " (нет успешных трасс; нули не являются оценкой потока)"
     if metadata.get("radbelt_trace_support") == "partial_contribution":

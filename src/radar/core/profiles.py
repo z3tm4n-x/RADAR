@@ -16,6 +16,7 @@ class MethodologyProfile(StrEnum):
     OST_WITH_GOST_GCR = "ost_with_gost_gcr"
     OST_WITH_GOST_SEP_GCR = "ost_with_gost_sep_gcr"
     OST_WITH_AE8_AP8_ERB = "ost_with_ae8_ap8_erb"
+    OST_WITH_AE8_AP8_MCILWAIN = "ost_with_ae8_ap8_mcilwain"
     CUSTOM = "custom"
 
 
@@ -26,6 +27,7 @@ class SourceModelFamily(StrEnum):
     GOST_SEP = "gost_sep"
     GOST_GCR = "gost_gcr"
     AE8_AP8 = "ae8_ap8"
+    AE8_AP8_MCILWAIN = "ae8_ap8_mcilwain"
     CUSTOM = "custom"
 
 
@@ -35,6 +37,7 @@ OST_134_1044_2007_DOCUMENT = "OST 134-1044-2007"
 GOST_SEP_DOCUMENT = "GOST SEP"
 GOST_GCR_DOCUMENT = "GOST GCR"
 AE8_AP8_RADBELT_DOCUMENT = "NASA/NSSDC AE8/AP8 RADBELT"
+AE8_AP8_FIELDS_DOCUMENT = "ECSS-E-ST-10-04C Table 9-1"
 
 
 @dataclass(frozen=True)
@@ -123,6 +126,13 @@ METHODOLOGY_PROFILE_SPECS: dict[MethodologyProfile, MethodologyProfileSpec] = {
         uses_gost_sep=False,
         uses_gost_gcr=False,
     ),
+    MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN: MethodologyProfileSpec(
+        profile=MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+        documents=(OST_134_1044_2007_DOCUMENT, AE8_AP8_RADBELT_DOCUMENT, AE8_AP8_FIELDS_DOCUMENT),
+        uses_ost_134_1044_2007=True,
+        uses_gost_sep=False,
+        uses_gost_gcr=False,
+    ),
     MethodologyProfile.CUSTOM: MethodologyProfileSpec(
         profile=MethodologyProfile.CUSTOM,
         documents=("custom",),
@@ -194,6 +204,11 @@ class MethodologySourceModelContract:
                 raise ValueError(msg)
             return
 
+        if self.profile is MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN:
+            if self.erb_model_family is not SourceModelFamily.AE8_AP8_MCILWAIN:
+                raise ValueError("The McIlwain profile requires historical AE8/AP8 fields.")
+            return
+
         if self.erb_model_family is not SourceModelFamily.OST_134_1044_2007:
             msg = "ERB model family must remain OST 134-1044-2007 for normative profiles."
             raise ValueError(msg)
@@ -232,6 +247,12 @@ METHODOLOGY_SOURCE_MODEL_CONTRACTS: dict[
         sep_model_family=SourceModelFamily.OST_134_1044_2007,
         gcr_model_family=SourceModelFamily.OST_134_1044_2007,
         erb_model_family=SourceModelFamily.AE8_AP8,
+    ),
+    MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN: MethodologySourceModelContract(
+        profile=MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+        sep_model_family=SourceModelFamily.OST_134_1044_2007,
+        gcr_model_family=SourceModelFamily.OST_134_1044_2007,
+        erb_model_family=SourceModelFamily.AE8_AP8_MCILWAIN,
     ),
     MethodologyProfile.CUSTOM: MethodologySourceModelContract(
         profile=MethodologyProfile.CUSTOM,
@@ -314,6 +335,7 @@ SOURCE_MODEL_FAMILIES_BY_SOURCE: dict[
     RadiationSource.ERB: (
         SourceModelFamily.OST_134_1044_2007,
         SourceModelFamily.AE8_AP8,
+        SourceModelFamily.AE8_AP8_MCILWAIN,
         SourceModelFamily.CUSTOM,
     ),
 }

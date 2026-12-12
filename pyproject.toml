@@ -20,6 +20,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mcilwain = ["spacepy==0.8.0"]
+
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
