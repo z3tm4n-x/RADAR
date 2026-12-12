@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -233,6 +234,46 @@ class OstErbFluxTable:
             b_over_b0_above_shell_indices=b_over_b0_above_shell_indices,
         )
 
+    def bounded_shell_indices(self, *, l_shell: float, b_over_b0: float) -> tuple[int, ...]:
+        """Find local nodes for formula (E.2) under § E.3 without filling gaps.
+
+        An exact coordinate needs no interpolation along that axis. Otherwise
+        require three nodes, with the query strictly inside their span. Keep
+        v3's preferred triple when possible; try the other adjacent triple
+        before declaring the point unavailable. Never bridge a missing shell.
+        """
+        if not isfinite(l_shell) or not isfinite(b_over_b0):
+            return ()
+        grid = self.l_grid
+        right = bisect_left(grid, l_shell)
+        if right == len(grid) or l_shell < grid[0]:
+            return ()
+
+        def covers(index: int) -> bool:
+            axis = self.shells[index].b_over_b0
+            return (len(axis) >= 3 and axis[0] < b_over_b0 < axis[-1]) or b_over_b0 in axis
+
+        if grid[right] == l_shell:
+            return (right,) if covers(right) else ()
+        if not covers(right - 1) or not covers(right):
+            return ()
+        if right + 1 < len(grid) and covers(right + 1):
+            return (right - 1, right, right + 1)
+        if right >= 2 and covers(right - 2):
+            return (right - 2, right - 1, right)
+        return ()
+
+    def bounded_vector(
+        self, *, l_shell: float, b_over_b0: float,
+    ) -> tuple[float, ...] | None:
+        """Diagnostic (E.2) value; None means missing support, not zero flux."""
+        indices = self.bounded_shell_indices(l_shell=l_shell, b_over_b0=b_over_b0)
+        if not indices:
+            return None
+        return self._vector_on_shells(
+            l_shell, b_over_b0, indices, OstErbInterpolationMode.STRICT, direct_nodes=True,
+        )
+
     def vector(
         self,
         *,
@@ -240,7 +281,7 @@ class OstErbFluxTable:
         b_over_b0: float,
         mode: OstErbInterpolationMode = OstErbInterpolationMode.STRICT,
     ) -> tuple[float, ...]:
-        """Return the interpolated differential flux vector."""
+        """Reproduce v3, including zero-filled missing shells; see bounded_vector."""
 
         support = self.interpolation_support(
             l_shell=l_shell,
@@ -252,13 +293,21 @@ class OstErbFluxTable:
         if support.l_below_table or support.l_above_table:
             return _zero_vector(len(self.energies_mev))
 
-        l_indices = support.selected_shell_indices
+        return self._vector_on_shells(l_shell, b_over_b0, support.selected_shell_indices, mode)
+
+    def _vector_on_shells(
+        self, l_shell: float, b_over_b0: float, l_indices: tuple[int, ...],
+        mode: OstErbInterpolationMode, *, direct_nodes: bool = False,
+    ) -> tuple[float, ...]:
         selected_shells = tuple(self.shells[index] for index in l_indices)
         selected_l = tuple(shell.l_shell for shell in selected_shells)
 
         per_l: list[tuple[float, ...]] = []
 
         for shell in selected_shells:
+            if direct_nodes and b_over_b0 in shell.b_over_b0:
+                per_l.append(shell.flux[shell.b_over_b0.index(b_over_b0)])
+                continue
             if b_over_b0 > shell.b_over_b0[-1] * (1.0 + 1.0e-12):
                 per_l.append(_zero_vector(len(self.energies_mev)))
                 continue
@@ -279,6 +328,8 @@ class OstErbFluxTable:
                 )
             )
 
+        if direct_nodes and len(per_l) == 1:
+            return per_l[0]
         return tuple(
             _interp_positive(
                 x=l_shell,

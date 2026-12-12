@@ -44,6 +44,17 @@ def test_ost_erb_table_resource_row_counts_are_stable() -> None:
     assert sum(len(shell.b_over_b0) for shell in tables.proton_max.shells) == 434
 
 
+def test_bounded_vector_preserves_every_tabulated_row_including_zeros() -> None:
+    rows = 0
+    for table in load_ost_erb_appendix_a_tables().tables:
+        for index, shell in enumerate(table.shells):
+            for b, row in zip(shell.b_over_b0, shell.flux, strict=True):
+                assert table.bounded_shell_indices(l_shell=shell.l_shell, b_over_b0=b) == (index,)
+                assert table.bounded_vector(l_shell=shell.l_shell, b_over_b0=b) == row
+                rows += 1
+    assert rows == 1394
+
+
 def test_ost_erb_vector_returns_exact_first_electron_min_row() -> None:
     table = load_ost_erb_appendix_a_tables().electron_min
 
@@ -84,6 +95,9 @@ def test_ost_erb_e2_recovers_a_log_quadratic_surface_in_two_coordinates() -> Non
         ),
     )
     assert table.vector(l_shell=1.4, b_over_b0=1.7) == pytest.approx(
+        (flux(1.4, 1.7),), rel=1.0e-13
+    )
+    assert table.bounded_vector(l_shell=1.4, b_over_b0=1.7) == pytest.approx(
         (flux(1.4, 1.7),), rel=1.0e-13
     )
 
@@ -145,6 +159,32 @@ def test_ost_erb_a_1_2_l11_contains_only_two_normative_rows() -> None:
     assert shell.flux[1] == pytest.approx((0.0,) * 10)
 
 
+def test_bounded_vector_does_not_interpolate_between_two_rows_at_l11() -> None:
+    table = load_ost_erb_appendix_a_tables().electron_max
+
+    assert table.bounded_vector(l_shell=11.0, b_over_b0=1.0) == table.shells[-1].flux[0]
+    assert table.bounded_vector(l_shell=11.0, b_over_b0=43.478) == (0.0,) * 10
+    assert table.bounded_vector(l_shell=11.0, b_over_b0=2.0) is None
+    assert table.bounded_vector(l_shell=10.5, b_over_b0=2.0) is None
+
+
+def test_bounded_vector_uses_other_adjacent_triple_only_when_needed() -> None:
+    table = load_ost_erb_appendix_a_tables().electron_max
+
+    # L=11 covers the exact B/B0=1, but not the gap between its two rows.
+    preferred = table.bounded_shell_indices(l_shell=9.5, b_over_b0=1.0)
+    alternate = table.bounded_shell_indices(l_shell=9.5, b_over_b0=2.0)
+    assert tuple(table.l_grid[i] for i in preferred) == (9.0, 10.0, 11.0)
+    assert tuple(table.l_grid[i] for i in alternate) == (8.0, 9.0, 10.0)
+
+    # Lagrange weights at 9.5 on (8, 9, 10) applied to logarithms of flux.
+    y8, y9, y10 = (table.vector(l_shell=level, b_over_b0=2.0)[0] for level in (8.0, 9.0, 10.0))
+    expected = y8 ** (-1 / 8) * y9 ** (3 / 4) * y10 ** (3 / 8)
+    value = table.bounded_vector(l_shell=9.5, b_over_b0=2.0)
+    assert value is not None
+    assert value[0] == pytest.approx(expected, rel=1.0e-13)
+
+
 def test_ost_erb_a_2_1_l2_b6417_e02_control_value() -> None:
     values = load_ost_erb_appendix_a_tables().proton_min.vector(
         l_shell=2.0,
@@ -187,6 +227,44 @@ def test_ost_erb_support_uses_the_actual_three_shell_interpolation_stencil() -> 
     assert support.fully_supported is False
     nearest_shell = table.shells[1]
     assert 1.5 <= nearest_shell.b_over_b0[-1]
+
+
+def test_bounded_exact_l_ignores_unavailable_neighbor() -> None:
+    table = load_ost_erb_appendix_a_tables().electron_max
+
+    assert table.bounded_shell_indices(l_shell=1.3, b_over_b0=1.5) == (1,)
+    value = table.bounded_vector(l_shell=1.3, b_over_b0=1.5)
+    assert value is not None
+    assert value == pytest.approx(table.vector(l_shell=1.3, b_over_b0=1.5))
+
+
+def test_bounded_vector_rejects_partly_covered_leo_proton_stencil() -> None:
+    table = load_ost_erb_appendix_a_tables().proton_min
+
+    # The lower bracketing shell L=1.3 ends at B/B0=1.567.
+    assert table.bounded_vector(l_shell=1.333038, b_over_b0=1.567) is not None
+    assert any(table.vector(l_shell=1.333038, b_over_b0=1.567019))
+    assert table.bounded_shell_indices(l_shell=1.333038, b_over_b0=1.567019) == ()
+    assert table.bounded_vector(l_shell=1.333038, b_over_b0=1.567019) is None
+
+
+@pytest.mark.parametrize(
+    ("l_shell", "b_over_b0"),
+    (
+        (float("nan"), 1.0),
+        (1.3, float("inf")),
+        (1.13, 1.0),
+        (9.01, 1.0),
+        (1.3, 0.99),
+        (1.3, 1.5670000000001),
+        (1.35, 100.0),
+    ),
+)
+def test_bounded_vector_returns_none_outside_table(l_shell: float, b_over_b0: float) -> None:
+    table = load_ost_erb_appendix_a_tables().proton_min
+
+    assert table.bounded_shell_indices(l_shell=l_shell, b_over_b0=b_over_b0) == ()
+    assert table.bounded_vector(l_shell=l_shell, b_over_b0=b_over_b0) is None
 
 
 def test_ost_erb_support_reports_l_domain_without_a_stencil() -> None:
