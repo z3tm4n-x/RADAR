@@ -7,6 +7,7 @@ geographic trace used later to build the geomagnetic penetration function psi(R)
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import math
 
@@ -296,46 +297,18 @@ def _true_anomaly_from_eccentric_anomaly(
     return 2.0 * math.atan2(numerator, denominator)
 
 
-def sample_ost_orbit(
-    config: OrbitConfig,
-    *,
-    raan_deg: float = 0.0,
-    min_days: float = 16.0,
-    min_orbits: int = 10,
-    start_sample_index: int = 0,
-    steps_per_orbit: int = 60,
-    max_samples: int = 400000,
-) -> OstOrbitTrace:
-    """Sample an OST geographic orbit trace.
+@dataclass(frozen=True)
+class _OrbitMotion:
+    semi_major_axis_km: float
+    eccentricity: float
+    inclination_rad: float
+    mean_motion_rad_s: float
+    orbital_period_s: float
+    node_precession_rad_s: float
+    perigee_precession_rad_s: float
 
-    The requested window is the larger of ``min_days`` and ``min_orbits``
-    orbital periods, independent of the secular precession period. Appendix
-    Zh.2 says about ten orbits usually suffice; this is a starting sampling
-    policy, not a proof of mission representativeness or numerical convergence.
 
-    The fixed step is ``orbital_period_s / steps_per_orbit``. Round the window
-    up to whole temporal cells and return their left endpoints, so equal
-    quadrature weights cover ``window_s`` exactly. The extra covered time is
-    less than one cell, apart from floating-point roundoff. If the requested
-    cells exceed ``max_samples``, fail before allocating or evaluating samples;
-    never coarsen the step or silently shorten the window to fit a budget.
-
-    ``start_sample_index`` selects a block on the same global temporal grid.
-    Every position uses ``(start_sample_index + index) * step_s`` for mean
-    anomaly, secular angles and Earth rotation; phases never restart per block.
-    This relative time origin assumes perigee passage and zero Earth-rotation
-    phase at t=0. It is not an independently established civil launch epoch.
-    """
-
-    _validate_sampling_inputs(
-        raan_deg=raan_deg,
-        min_days=min_days,
-        min_orbits=min_orbits,
-        start_sample_index=start_sample_index,
-        steps_per_orbit=steps_per_orbit,
-        max_samples=max_samples,
-    )
-
+def _orbit_motion(config: OrbitConfig) -> _OrbitMotion:
     apogee_radius_km = EARTH_RADIUS_KM + config.apogee_altitude_km
     perigee_radius_km = EARTH_RADIUS_KM + config.perigee_altitude_km
     semi_major_axis_km = 0.5 * (apogee_radius_km + perigee_radius_km)
@@ -374,47 +347,26 @@ def sample_ost_orbit(
 
     node_precession_rad_s = node_drift_per_orbit / orbital_period_s
     perigee_precession_rad_s = perigee_drift_per_orbit / orbital_period_s
+    return _OrbitMotion(
+        semi_major_axis_km, eccentricity, inclination_rad, mean_motion_rad_s,
+        orbital_period_s, node_precession_rad_s, perigee_precession_rad_s,
+    )
 
-    minimum_orbit_samples = min_orbits * steps_per_orbit
-    if minimum_orbit_samples > max_samples:
-        raise ValueError(
-            "OST orbit sample budget exceeded: minimum orbit count requires "
-            f"{minimum_orbit_samples} samples, limit is {max_samples}; "
-            "requested temporal resolution is not reduced."
-        )
-    try:
-        step_s = orbital_period_s / steps_per_orbit
-        minimum_day_window_s = min_days * SECONDS_PER_DAY
-        requested_window_s = max(minimum_day_window_s, min_orbits * orbital_period_s)
-        day_cell_count = minimum_day_window_s / step_s
-    except (OverflowError, ZeroDivisionError) as error:
-        raise ValueError("OST orbit sampling window or step cannot be represented.") from error
-    if (
-        not math.isfinite(step_s) or step_s <= 0.0
-        or not math.isfinite(requested_window_s) or requested_window_s <= 0.0
-        or not math.isfinite(day_cell_count)
-    ):
-        raise ValueError("OST orbit sampling window and step must be positive and finite.")
-    # The orbital lower bound is an exact integer product, avoiding a spurious
-    # 601st cell from roundoff when requesting ten 60-cell orbits.
-    sample_count = max(minimum_orbit_samples, math.ceil(day_cell_count))
-    if sample_count > max_samples:
-        raise ValueError(
-            "OST orbit sample budget exceeded: requested window requires "
-            f"{sample_count} samples at step {step_s:.17g} s, limit is {max_samples}; "
-            "requested temporal resolution is not reduced."
-        )
-    window_s = sample_count * step_s
-    if not math.isfinite(window_s):
-        raise ValueError("OST orbit actual sampling window must be finite.")
-    _time_block_bounds(start_sample_index, sample_count, step_s)
 
+def _positions(
+    config: OrbitConfig, motion: _OrbitMotion, raan_deg: float, times_s: Iterable[float],
+) -> tuple[OstOrbitSample, ...]:
+    semi_major_axis_km = motion.semi_major_axis_km
+    eccentricity = motion.eccentricity
+    inclination_rad = motion.inclination_rad
+    mean_motion_rad_s = motion.mean_motion_rad_s
+    node_precession_rad_s = motion.node_precession_rad_s
+    perigee_precession_rad_s = motion.perigee_precession_rad_s
     samples: list[OstOrbitSample] = []
     raan_rad = math.radians(raan_deg)
     argument_of_perigee_rad = math.radians(config.argument_of_perigee_deg)
 
-    for index in range(sample_count):
-        time_s = (start_sample_index + index) * step_s
+    for index, time_s in enumerate(times_s):
         mean_anomaly_rad = mean_motion_rad_s * time_s
         eccentric_anomaly_rad = _solve_kepler_elliptic(
             mean_anomaly_rad,
@@ -466,16 +418,111 @@ def sample_ost_orbit(
                 longitude_deg=longitude_deg,
             )
         )
+    return tuple(samples)
+
+
+def sample_ost_orbit_times(
+    config: OrbitConfig, times_s: tuple[float, ...], *, raan_deg: float = 0.0,
+) -> tuple[OstOrbitSample, ...]:
+    """Evaluate sparse points at elapsed seconds from the same perigee as the regular grid."""
+    if not math.isfinite(raan_deg) or not 0 < len(times_s) <= 400000:
+        raise ValueError("Expected a finite RAAN and 1..400000 sample times.")
+    if any(not math.isfinite(t) or t < 0 for t in times_s) or any(
+        b <= a for a, b in zip(times_s, times_s[1:])
+    ):
+        raise ValueError("Expected strictly increasing nonnegative finite elapsed seconds.")
+    return _positions(config, _orbit_motion(config), raan_deg, times_s)
+
+
+def sample_ost_orbit(
+    config: OrbitConfig,
+    *,
+    raan_deg: float = 0.0,
+    min_days: float = 16.0,
+    min_orbits: int = 10,
+    start_sample_index: int = 0,
+    steps_per_orbit: int = 60,
+    max_samples: int = 400000,
+) -> OstOrbitTrace:
+    """Sample an OST geographic orbit trace.
+
+    The requested window is the larger of ``min_days`` and ``min_orbits``
+    orbital periods, independent of the secular precession period. Appendix
+    Zh.2 says about ten orbits usually suffice; this is a starting sampling
+    policy, not a proof of mission representativeness or numerical convergence.
+
+    The fixed step is ``orbital_period_s / steps_per_orbit``. Round the window
+    up to whole temporal cells and return their left endpoints, so equal
+    quadrature weights cover ``window_s`` exactly. The extra covered time is
+    less than one cell, apart from floating-point roundoff. If the requested
+    cells exceed ``max_samples``, fail before allocating or evaluating samples;
+    never coarsen the step or silently shorten the window to fit a budget.
+
+    ``start_sample_index`` selects a block on the same global temporal grid.
+    Every position uses ``(start_sample_index + index) * step_s`` for mean
+    anomaly, secular angles and Earth rotation; phases never restart per block.
+    This relative time origin assumes perigee passage and zero Earth-rotation
+    phase at t=0. It is not an independently established civil launch epoch.
+    """
+
+    _validate_sampling_inputs(
+        raan_deg=raan_deg,
+        min_days=min_days,
+        min_orbits=min_orbits,
+        start_sample_index=start_sample_index,
+        steps_per_orbit=steps_per_orbit,
+        max_samples=max_samples,
+    )
+
+    motion = _orbit_motion(config)
+    orbital_period_s = motion.orbital_period_s
+
+    minimum_orbit_samples = min_orbits * steps_per_orbit
+    if minimum_orbit_samples > max_samples:
+        raise ValueError(
+            "OST orbit sample budget exceeded: minimum orbit count requires "
+            f"{minimum_orbit_samples} samples, limit is {max_samples}; "
+            "requested temporal resolution is not reduced."
+        )
+    try:
+        step_s = orbital_period_s / steps_per_orbit
+        minimum_day_window_s = min_days * SECONDS_PER_DAY
+        requested_window_s = max(minimum_day_window_s, min_orbits * orbital_period_s)
+        day_cell_count = minimum_day_window_s / step_s
+    except (OverflowError, ZeroDivisionError) as error:
+        raise ValueError("OST orbit sampling window or step cannot be represented.") from error
+    if (
+        not math.isfinite(step_s) or step_s <= 0.0
+        or not math.isfinite(requested_window_s) or requested_window_s <= 0.0
+        or not math.isfinite(day_cell_count)
+    ):
+        raise ValueError("OST orbit sampling window and step must be positive and finite.")
+    # The orbital lower bound is an exact integer product, avoiding a spurious
+    # 601st cell from roundoff when requesting ten 60-cell orbits.
+    sample_count = max(minimum_orbit_samples, math.ceil(day_cell_count))
+    if sample_count > max_samples:
+        raise ValueError(
+            "OST orbit sample budget exceeded: requested window requires "
+            f"{sample_count} samples at step {step_s:.17g} s, limit is {max_samples}; "
+            "requested temporal resolution is not reduced."
+        )
+    window_s = sample_count * step_s
+    if not math.isfinite(window_s):
+        raise ValueError("OST orbit actual sampling window must be finite.")
+    _time_block_bounds(start_sample_index, sample_count, step_s)
+
+    times = ((start_sample_index + index) * step_s for index in range(sample_count))
+    samples = _positions(config, motion, raan_deg, times)
 
     return OstOrbitTrace(
-        samples=tuple(samples),
-        semi_major_axis_km=semi_major_axis_km,
-        eccentricity=eccentricity,
+        samples=samples,
+        semi_major_axis_km=motion.semi_major_axis_km,
+        eccentricity=motion.eccentricity,
         orbital_period_s=orbital_period_s,
         window_s=window_s,
         step_s=step_s,
-        node_precession_rad_s=node_precession_rad_s,
-        perigee_precession_rad_s=perigee_precession_rad_s,
+        node_precession_rad_s=motion.node_precession_rad_s,
+        perigee_precession_rad_s=motion.perigee_precession_rad_s,
         requested_window_s=requested_window_s,
         minimum_orbits=min_orbits,
         sampling_policy=OST_ORBIT_SAMPLING_MODEL_VERSION,

@@ -8,13 +8,13 @@ their physical models are specified.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
+from math import ceil, isfinite
 
 from radar.core.products import SpectrumProduct
 from radar.core.source_products import validate_product_allowed_for_source
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
-from radar.core.types import Particle, RadiationSource, SpectrumLocation
+from radar.core.types import Particle, RadiationSource, SpectrumLocation, SpectrumOrdinateBasis
 from radar.erb.model import validate_erb_energy_spectrum
 from radar.shielding.electron_al import shield_electron_spectrum_primary_through_al
 from radar.shielding.proton_al import shield_proton_spectrum_primary_through_al
@@ -165,6 +165,45 @@ def _electron_model(*, input_model: str) -> str:
     )
 
 
+def _linear_incident_bins(spectrum: Spectrum1D) -> Spectrum1D:
+    """Conserve AP9 particle counts before sampling the secondary response.
+
+    Split each active interval at least twice, capping the panel width at
+    the mean spacing up to the first zero after the last positive sample.
+    Only the response is approximated: a line's mean equals its midpoint.
+    """
+    edges = [spectrum.x[0]]
+    centers = []
+    means = []
+    last = max((i for i, y in enumerate(spectrum.y) if y > 0), default=-1)
+    end = min(last + 1, len(spectrum.x) - 1)
+    step = (spectrum.x[end] - spectrum.x[0]) / end if end else None
+    for a, b, low, high in zip(spectrum.x, spectrum.x[1:], spectrum.y, spectrum.y[1:]):
+        count = max(2, ceil((b - a) / step)) if step and b <= spectrum.x[end] else 2
+        for i in range(count):
+            right = b if i + 1 == count else a + (b - a) * (i + 1) / count
+            centers.append((edges[-1] + right) / 2)
+            weight = (i + 0.5) / count
+            means.append((1 - weight) * low + weight * high)
+            edges.append(right)
+    return derive_spectrum(
+        spectrum,
+        x=tuple(centers),
+        y=tuple(means),
+        bin_edges=tuple(edges),
+        ordinate_basis=SpectrumOrdinateBasis.BIN_AVERAGE,
+        transformation=TransformationStep(
+            name="irene_secondary_incident_intervals",
+            version="1",
+            parameters=(
+                ("source_integration", "exact_piecewise_linear"),
+                ("response_quadrature", "midpoint_at_least_two_per_active_interval"),
+                ("active_mean_spacing_mev", str(step) if step else "no_positive_samples"),
+            ),
+        ),
+    )
+
+
 def calculate_erb_proton_shielding_spectrum(
     *,
     spectrum: Spectrum1D,
@@ -212,13 +251,25 @@ def calculate_erb_proton_shielding_spectrum(
         primary_survived = primary
 
     if include_secondary_protons:
+        split_source = (
+            thickness_g_cm2 > 0.0
+            and spectrum.ordinate_basis is SpectrumOrdinateBasis.POINT_SAMPLE
+            and bool(spectrum.transformation_chain)
+            and ("irene_secondary_source", "linear_adaptive_midpoints")
+            in spectrum.transformation_chain[-1].parameters
+        )
         secondary = calculate_secondary_proton_spectrum_through_al(
-            incident_spectrum=spectrum,
+            incident_spectrum=_linear_incident_bins(spectrum) if split_source else spectrum,
+            output_energy_centers_mev=spectrum.x if split_source else None,
             stopping_table=tables.proton_al_range,
             kernel=tables.secondary_proton_kernel,
             thickness_g_cm2=thickness_g_cm2,
             depth_steps=secondary_depth_steps,
         )
+        if split_source:
+            secondary = mark_spectrum_incomplete(
+                secondary, "AP9 secondary midpoint response: incident quadrature not certified."
+            )
     else:
         secondary = _zero_spectrum_like(
             primary_survived,
@@ -318,9 +369,25 @@ def calculate_erb_electron_shielding_spectrum(
         msg = "ERB electron shielding requires an electron Al range table."
         raise ValueError(msg)
 
+    # AE9's lower limit is an entrance limit. Electrons can exit below it.
+    # Include the supported low-energy exit bins without adding any source
+    # samples or changing the identity at zero shield.
+    output_grid = None
+    if (
+        thickness_g_cm2 > 0.0
+        and electron_al_range is not None
+        and spectrum.bin_edges is None
+        and spectrum.transformation_chain
+        and ("irene_electron_exit_grid", "include_lower_range_table_knots")
+        in spectrum.transformation_chain[-1].parameters
+    ):
+        lower = tuple(x for x in electron_al_range.energy_mev if x < spectrum.x[0])
+        output_grid = lower + spectrum.x
+
     primary = shield_electron_spectrum_primary_through_al(
         spectrum=spectrum,
         table=electron_al_range,
+        output_energy_mev=output_grid,
         thickness_g_cm2=thickness_g_cm2,
         model=_electron_model(input_model=spectrum.model),
         reconstruct_bins=spectrum.bin_edges is not None,

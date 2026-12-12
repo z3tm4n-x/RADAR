@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from math import ceil, cos, pi, sin, sqrt
+from math import ceil, cos, pi, radians, sin, sqrt
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +13,7 @@ from radar.core.profiles import IRENE_DOCUMENT, SourceModelFamily, SourceModelMe
 from radar.core.products import SpectrumProduct
 from radar.core.project import OrbitConfig
 from radar.core.types import (
+    AssessmentMode,
     Particle,
     RadiationProductKind,
     RadiationSource,
@@ -27,7 +28,7 @@ from radar.erb.model import ErbModelInput, ErbModelResult, _erb_product, _erb_sp
 from radar.erb.orbit import ErbOrbitSample
 from radar.erb.trajectory import TRACK_ORBITS, recommended_erb_steps, sample_erb_trajectory
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
-from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2
+from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2, sample_ost_orbit_times
 
 
 # IRENE 1.58.001 User's Guide, p. 81: the databases interpolate linearly
@@ -106,6 +107,16 @@ def _period(orbit: OrbitConfig) -> float:
     return 2 * pi * sqrt(a**3 / OST_GRAVITATIONAL_PARAMETER_KM3_S2)
 
 
+def irene_steps(orbit: OrbitConfig) -> int:
+    """Keep the original ten-second cells, halving each for entirely low orbits."""
+    steps = recommended_erb_steps(orbit)
+    if orbit.perigee_altitude_km < 2000:
+        steps = max(steps, ceil(_period(orbit) / 10.0))
+        if orbit.apogee_altitude_km < 2000:
+            steps *= 2
+    return steps
+
+
 def irene_trajectory(
     orbit: OrbitConfig, steps: int, epoch_mjd: float
 ) -> tuple[tuple[ErbOrbitSample, ...], np.ndarray]:
@@ -126,6 +137,52 @@ def irene_trajectory(
     return samples, np.column_stack((times, xyz))
 
 
+_PEAK_SUBDIVISIONS = 8
+_PEAK_CANDIDATES = 3
+
+
+def _peak_ticks(flux: np.ndarray) -> np.ndarray:
+    """Extra instants in units of 1/8 base step, measured from the window start.
+
+    Bracket the strongest local maxima separately for each energy, including
+    one-sided peaks at the ends. Flat tops need just one candidate. Never
+    count a base midpoint twice or wrap the end of one window to the start.
+    """
+    centers: set[int] = set()
+    for channel in flux.T:
+        peaks = channel > 0
+        peaks[1:] &= channel[1:] > channel[:-1]
+        peaks[:-1] &= channel[:-1] >= channel[1:]
+        indices = np.flatnonzero(peaks)
+        if len(indices) > _PEAK_CANDIDATES:
+            indices = indices[np.argsort(-channel[indices], kind="stable")[:_PEAK_CANDIDATES]]
+        centers.update(indices.tolist())
+
+    factor = _PEAK_SUBDIVISIONS
+    ticks = {
+        index * factor + factor // 2 + offset
+        for index in centers
+        for offset in range(1 - factor, factor)
+        if offset != 0
+    }
+    return np.array(sorted(t for t in ticks if 0 <= t <= len(flux) * factor), dtype=int)
+
+
+def _peak_positions(
+    orbit: OrbitConfig, steps: int, epoch_mjd: float, ticks: np.ndarray
+) -> np.ndarray:
+    dt = _period(orbit) / steps / _PEAK_SUBDIVISIONS
+    times = ticks * dt
+    samples = sample_ost_orbit_times(orbit, tuple(times.tolist()))
+    xyz = []
+    for sample in samples:
+        theta = radians(90.0 - sample.latitude_deg)
+        lon = radians(sample.longitude_deg)
+        r = sample.radius_km
+        xyz.append((r * sin(theta) * cos(lon), r * sin(theta) * sin(lon), r * cos(theta)))
+    return np.column_stack((epoch_mjd + times / 86400, xyz))
+
+
 @dataclass(frozen=True)
 class IreneErbModel:
     """Engineering preview. A map maximum is not a stochastic mission extreme."""
@@ -135,7 +192,7 @@ class IreneErbModel:
 
     model = "irene_ae9_ap9"
     document = IRENE_DOCUMENT
-    version = f"irene_{IRENE_VERSION}_mean_v3"
+    version = f"irene_{IRENE_VERSION}_mean_v4"
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -152,12 +209,16 @@ class IreneErbModel:
         epoch = (date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days
         steps = self.steps_per_orbit
         if steps is None:
-            # At least the E.1 comparison density; resolve the LEO footprint in <=10 s.
-            steps = recommended_erb_steps(config.orbit)
-            if config.orbit.perigee_altitude_km < 2000:
-                steps = max(steps, ceil(_period(config.orbit) / 10.0))
+            steps = irene_steps(config.orbit)
         _, positions = irene_trajectory(config.orbit, steps, epoch)
         proton, electron = run_irene(positions, AP9_MEV, AE9_MEV, home=self.home)
+        extra_p: IreneSamples | None = None
+        extra_e: IreneSamples | None = None
+        if config.assessment_mode is AssessmentMode.PEAK:
+            ticks = np.union1d(_peak_ticks(proton.flux), _peak_ticks(electron.flux))
+            if ticks.size:
+                refined = _peak_positions(config.orbit, steps, epoch, ticks)
+                extra_p, extra_e = run_irene(refined, AP9_MEV, AE9_MEV, home=self.home)
         common = (
             ("irene_version", IRENE_VERSION),
             ("irene_flux", "Mean/1PtDiff"),
@@ -175,9 +236,9 @@ class IreneErbModel:
         metadata = list(common)
         seconds = model_input.lifetime_years * ERB_SECONDS_PER_YEAR
         products: list[SpectrumProduct] = []
-        for particle, name, grid, data in (
-            (Particle.PROTON, "AP9", AP9_MEV, proton),
-            (Particle.ELECTRON, "AE9", AE9_MEV, electron),
+        for particle, name, grid, data, extra in (
+            (Particle.PROTON, "AP9", AP9_MEV, proton, extra_p),
+            (Particle.ELECTRON, "AE9", AE9_MEV, electron, extra_e),
         ):
             support = (
                 ("irene_flux_samples", str(len(data.flux))),
@@ -185,8 +246,14 @@ class IreneErbModel:
                 ("irene_flux_sha256", data.flux_sha256),
                 ("irene_adiabat_sha256", data.adiabat_sha256),
             )
+            if particle is Particle.ELECTRON:
+                support += (("irene_electron_exit_grid", "include_lower_range_table_knots"),)
+            else:
+                support += (("irene_secondary_source", "linear_adaptive_midpoints"),)
             metadata.extend((f"{name}_{key}", val) for key, val in support)
-            products.extend(self._products(particle, name, grid, data, seconds, common + support))
+            products.extend(
+                self._products(particle, name, grid, data, seconds, common + support, extra)
+            )
         return ErbModelResult(
             spectra=tuple(p.spectrum for p in products),
             lifetime_years=model_input.lifetime_years,
@@ -205,12 +272,15 @@ class IreneErbModel:
         data: IreneSamples,
         seconds: float,
         parameters: tuple[tuple[str, str], ...],
+        extra: IreneSamples | None = None,
     ) -> list[SpectrumProduct]:
         n = len(data.flux)
         # The CLI supplied an omnidirectional value at every time. AdiabatOut
         # at a single pitch angle cannot mask those values or change time weights.
         mean = data.flux.mean(axis=0)
         peak = data.flux.max(axis=0)
+        if extra is not None:
+            peak = np.maximum(peak, extra.flux.max(axis=0))
         reasons = ["IRENE Mean: ten-orbit engineering preview; not an OST ERB product."]
         if not data.positive_lm90.all():
             reasons.append(
@@ -245,8 +315,18 @@ class IreneErbModel:
             ),
         ):
             issues = list(reasons)
+            sampling = parameters
             if kind is RadiationProductKind.MAXIMUM_FLUX:
                 issues.append("Maximum of sampled Mean maps, not a Monte Carlo mission extreme.")
+                if extra is not None:
+                    sampling += (
+                        ("irene_peak_method", "strongest_local_maxima_brackets"),
+                        ("irene_peak_candidates_per_channel", str(_PEAK_CANDIDATES)),
+                        ("irene_peak_subdivisions", str(_PEAK_SUBDIVISIONS)),
+                        ("irene_peak_extra_samples", str(len(extra.flux))),
+                        ("irene_peak_flux_sha256", extra.flux_sha256),
+                        ("irene_peak_adiabat_sha256", extra.adiabat_sha256),
+                    )
             elif kind is RadiationProductKind.MISSION_FLUENCE:
                 issues.append("Stationary window extrapolation, not a full mission simulation.")
             spectrum = _erb_spectrum(
@@ -267,7 +347,7 @@ class IreneErbModel:
                     "fast_hmin_net.mat",
                 ),
                 transformation_name="irene_orbit_spectrum",
-                sampling_parameters=(*parameters, ("irene_operator", operator)),
+                sampling_parameters=(*sampling, ("irene_operator", operator)),
                 completeness=SpectrumCompleteness.INCOMPLETE,
                 incomplete_reasons=tuple(issues),
             )

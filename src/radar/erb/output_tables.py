@@ -86,7 +86,9 @@ def _trace_qualifier(metadata: Mapping[str, str]) -> str:
         if "irene_flux_samples" in metadata:
             count = metadata["irene_flux_samples"]
             lm = metadata["irene_lm_positive_90"]
-            return f" (IRENE: {note}; поток {count}/{total} точек; Lm > 0 при 90°: {lm}/{total})"
+            extra = metadata.get("irene_peak_extra_samples")
+            refine = f"; уточнение пика: +{extra} точек" if extra else ""
+            return f" (IRENE: {note}; поток {count}/{total} точек; Lm > 0 при 90°: {lm}/{total}{refine})"
         n = metadata["irene_valid_samples"]  # Historical Mean v1.
         return f" (IRENE: {note}; допустимый Lm в {n} из {total} точек)"
     if "radbelt_required_maps" in metadata:

@@ -13,13 +13,14 @@ from radar.core.project_snapshot import (
     calculation_config_from_snapshot,
     calculation_config_snapshot,
 )
-from radar.core.types import AssessmentMode, DoseQuantity, Particle, SpectrumCompleteness
+from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, Particle, SpectrumCompleteness
 from radar.core.units import Unit
 from radar.data.audit import normative_resource_paths_for_profile
 from radar.erb import ErbModelInput, IreneErbModel, IreneError, OstErbModel, irene, irene_cli
 from radar.erb.constants import ERB_SECONDS_PER_YEAR
 from radar.erb.irene_io import IreneSamples
 from radar.erb.output_tables import erb_product_output_tables
+from radar.erb.shielding import _linear_incident_bins
 from radar.model_registry import source_model_instances_for_config
 from radar.pipelines.erb import calculate_erb_pipeline
 from radar.shielding.electron_al import (
@@ -102,8 +103,8 @@ def test_cli_saves_profile_without_executable_and_fails_before_output(
 
 def _simulate(positions, proton, electron, *, home):
     assert home is None
-    assert positions.shape == (20, 4)
-    assert 61041.0 < positions[0, 0] < 61042.0
+    assert positions.shape[1] == 4
+    assert 61041.0 <= positions[0, 0] < 61042.0
     assert np.all(np.diff(positions[:, 0]) > 0)
     assert (proton[0], proton[-1]) == (0.1, 2000.0)
     assert (electron[0], electron[-1]) == (0.04, 10.0)
@@ -117,6 +118,54 @@ def _simulate(positions, proton, electron, *, home):
         return IreneSamples(flux, lm, lm == -1.0e31, "a" * 64, "b" * 64)
 
     return samples(proton, 2.0), samples(electron, 5.0)
+
+
+def test_peak_brackets_clip_endpoints_deduplicate_and_preserve_time_origin():
+    rows = np.array([[8.0, 0.0], [1.0, 0.0], [2.0, 4.0], [0.0, 0.0], [0.0, 5.0]])
+    ticks = irene._peak_ticks(rows)
+    assert ticks[0] == 0 and ticks[-1] == 40
+    assert np.all(np.diff(ticks) > 0) and not np.any(ticks % 8 == 4)
+    assert not irene._peak_ticks(np.zeros_like(rows)).size
+    orbit = OrbitConfig(OrbitType.ELLIPTIC, 500.0, 39700.0, 63.4)
+    _, dense = irene.irene_trajectory(orbit, 16, 61041.0)
+    indices = np.array([0, 1, 15, 16, 51, 128, 159])
+    sparse = irene._peak_positions(orbit, 4, 61041.0, indices * 2 + 1)
+    np.testing.assert_allclose(sparse, dense[indices], rtol=0.0, atol=1e-9)
+    assert irene.irene_steps(orbit) == 4287
+    assert irene.irene_steps(OrbitConfig.circular(400.0, 51.6)) == 1110
+    assert irene.irene_steps(OrbitConfig.circular(35786.0, 0.0)) == 572
+
+
+def test_refinement_only_adds_peak_samples(monkeypatch):
+    seen = []
+
+    def run(positions, *args, **kwargs):
+        samples = _simulate(positions, *args, **kwargs)
+        seen.append(positions[:, 0])
+        if len(seen) == 2:
+            samples[0].flux[:] = 11.0
+            samples[1].flux[:] = 1.0
+        return samples
+
+    monkeypatch.setattr(irene, "run_irene", run)
+    model = IreneErbModel(steps_per_orbit=2)
+    cfg = replace(
+        config(),
+        assessment_mode=AssessmentMode.PEAK,
+        dose_quantity=DoseQuantity.DOSE_RATE,
+        dose_unit=Unit.RAD_PER_SECOND,
+    )
+    r = model.calculate(ErbModelInput(cfg))
+    assert len(seen) == 2 and not np.intersect1d(*seen).size
+    assert len(seen[0]) == 20
+    assert set(r.spectra[1].y) == {11.0}
+    assert set(r.spectra[4].y) == {15.0}
+    params = dict(r.spectra[1].transformation_chain[0].parameters)
+    assert int(params["irene_peak_extra_samples"]) == len(seen[1])
+    ref = model.calculate(ErbModelInput(config()))
+    assert len(seen) == 3
+    for i in (0, 2, 3, 5):
+        assert r.spectra[i] == ref.spectra[i]
 
 
 def test_energy_grids_retain_database_knots_and_comparison_thresholds():
@@ -160,6 +209,22 @@ def test_ae9_linear_source_remap_preserves_legacy_electron_default(monkeypatch):
         == "piecewise_linear"
     )
     assert through_al(legacy).y[0] == pytest.approx(3.25)
+
+
+@pytest.mark.parametrize("scale", [0.0, 1.0, 5 * ERB_SECONDS_PER_YEAR])
+def test_secondary_incident_counts_conserved_without_extrapolation(monkeypatch, scale):
+    monkeypatch.setattr(irene, "run_irene", _simulate)
+    result = IreneErbModel(steps_per_orbit=2).calculate(ErbModelInput(config()))
+    x = (0.1, 0.2, 0.3, 0.4, 4.0, 100.0)
+    y = tuple(scale * value for value in (0, 1, 3, 5, 0, 0))
+    bins = _linear_incident_bins(replace(result.spectra[1], x=x, y=y))
+    assert bins.bin_edges is not None
+    assert set(x) <= set(bins.bin_edges)
+    assert (bins.bin_edges[0], bins.bin_edges[-1]) == (x[0], x[-1])
+    if scale:
+        assert max(np.diff(bins.bin_edges)[:-2]) <= (4.0 - 0.1) / 4
+    for a, b, low, high in zip(x, x[1:], y, y[1:]):
+        assert bins.integral_over_bins(a, b) == pytest.approx(0.5 * (low + high) * (b - a))
 
 
 @pytest.mark.parametrize("years", [1, 5])
@@ -242,6 +307,26 @@ def test_pipeline_respects_requested_mode(monkeypatch, mode):
         assert p.spectrum.completeness is SpectrumCompleteness.INCOMPLETE
         assert dict(p.spectrum.transformation_chain[0].parameters)["irene_version"] == "1.58.001"
     assert result.shielded_products
+    protons = next(
+        item
+        for item in result.shielding_by_thickness
+        if item.source_product.spectrum.particle is Particle.PROTON
+    )
+    assert protons.result.secondary.bin_edges == protons.result.primary.bin_edges
+    assert any(
+        step.name == "irene_secondary_incident_intervals"
+        for step in protons.result.secondary.transformation_chain
+    )
+    electrons = next(
+        item
+        for item in result.shielding_by_thickness
+        if item.source_product.spectrum.particle is Particle.ELECTRON
+    )
+    incoming = electrons.source_product.spectrum
+    outgoing = electrons.shielded_product.spectrum
+    assert incoming.x[0] == 0.04 and outgoing.x[0] == 0.01
+    assert any(v > 0 for x, v in zip(outgoing.x, outgoing.y) if x < incoming.x[0])
+    assert outgoing.x[-len(incoming.x) :] == incoming.x
     for table in result.calculation_result.output_tables:
         assert dict(table.metadata)["irene_flux_samples"] == "20"
         assert dict(table.metadata)["irene_lm_positive_90"] == "19"
