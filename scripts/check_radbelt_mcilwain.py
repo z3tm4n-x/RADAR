@@ -123,7 +123,90 @@ def compare(
     return report
 
 
-def run_case(name: str, scale: int, native: bool) -> dict:
+# Common integral thresholds for the IRENE and offline AE8/AP8 replay.
+# These are NOT the RADBELT differential-bin grid.
+THRESHOLDS_MEV = {
+    "AP8": (0.2, 0.5, 1, 2, 5, 10, 20, 30, 50, 100, 150, 200, 300),
+    "AE8": (0.16, 0.2, 0.3, 0.5, 0.6, 1, 2, 3, 4, 5, 6, 6.5),
+}
+
+
+def _in_domain(model: str, coords: np.ndarray) -> np.ndarray:
+    """IRBEM AE8_AP8.f:221-227 wrapper bounds, not evidence of contour support."""
+    # The Fortran 1.2 literal is single precision, promoted to double.
+    lo, hi = {"AP8": (1., 11.), "AE8": (float(np.float32(1.2)), 12.)}[model]
+    shell, ratio = coords.T
+    return (np.isfinite(coords).all(axis=1) & (shell >= lo) & (shell <= hi)
+            & (ratio > 0))
+
+
+def _aep8(name: str, coords: np.ndarray, energies: np.ndarray) -> np.ndarray:
+    """Independent map evaluation only. Never convert GEO via EarthLocation."""
+    import aep8
+    from astropy import units as u
+
+    model = aep8.model(name[1].lower(), name[3:].lower())
+    with np.errstate(invalid="raise", over="raise"):
+        flux = model.integral_flux_for_geomagnetic_coordinates(
+            coords[:, :1], coords[:, 1:], energies * u.MeV,
+        )
+    return flux.to_value(1 / (u.cm**2 * u.s))
+
+
+def compare_integrals(tracks: dict[str, np.ndarray], fraction: float) -> dict:
+    """Keep unknown rows and signed channels explicit; compare before averaging."""
+    maps = load_ae8_ap8_radbelt_maps()
+    report = {}
+    for model, grid in THRESHOLDS_MEV.items():
+        edges = np.array(grid)
+        pair = []
+        checks = {}
+        for state in ("MIN", "MAX"):
+            name = model + state
+            field = "gsfc" if name == "AP8MAX" else "jc60"
+            coords = tracks[field]
+            valid = _in_domain(model, coords)
+            known = coords[valid]
+            flux = np.full((len(coords), len(grid)), np.nan)
+            checks[state] = check = {
+                "field": field, "missing_trace": int((~np.isfinite(coords).all(axis=1)).sum()),
+                "retained": len(known), "samples": len(coords), "values_checked": 0,
+            }
+            if len(known):
+                # TRARA converts the scaled field ratio to a signed Fortran integer.
+                if np.any(known[:, 1] > 1 + np.iinfo(np.int32).max / maps[name].descriptor[5]):
+                    raise ValueError(f"{name}: field ratio exceeds the TRARA integer range.")
+                for j, (shell, b) in zip(np.flatnonzero(valid), known.tolist(), strict=True):
+                    logs = maps[name].log_integral_flux_gt_e(
+                        l_shell=shell, b_over_b0=b, energies_mev=grid,
+                    )
+                    flux[j] = [10.**x if x > 0 else 0. for x in logs]
+                ref = _aep8(name, known, edges)
+                values = flux[valid]
+                if ref.shape != values.shape or not np.isfinite(ref).all() or (ref < 0).any():
+                    raise ValueError(f"{name}: invalid integral reference.")
+                diff = np.abs(values - ref)
+                positive = (values > 0) & (ref > 0)
+                check.update(
+                    values_checked=ref.size,
+                    support_disagreements=int(((values > 0) != (ref > 0)).sum()),
+                    max_abs=float(diff.max()),
+                    max_relative_positive=(float((diff[positive] / ref[positive]).max())
+                                           if positive.any() else None),
+                    rising_pairs=int((np.diff(values, axis=1) > 0).sum()),
+                )
+            pair.append(flux)
+        mean, _ = reduce_pair(*pair, fraction=fraction, peak_min=model == "AP8")
+        report[model] = {
+            "checks": checks, "thresholds_mev": grid,
+            "mean_gt_cm2_s": None if mean is None else mean.tolist(),
+            "signed_mean_per_mev": None if mean is None else (-np.diff(mean) / np.diff(edges)).tolist(),
+            "band_cm2_s": None if mean is None else float(mean[0] - mean[-1]),
+        }
+    return report
+
+
+def run_case(name: str, scale: int, native: bool, *, check_integrals: bool = False) -> dict:
     alt, inc, years, weight = CASES[name]
     samples = sample_erb_orbit_grid(
         perigee_km=alt, apogee_km=alt, inclination_deg=inc,
@@ -142,7 +225,7 @@ def run_case(name: str, scale: int, native: bool) -> dict:
         tracks["native"] = np.array([
             (s.l_shell, s.b_over_b0) if s.valid else (np.nan, np.nan) for s in fields
         ])
-    return {
+    result = {
         "case": name, "grid": [50 * scale, 36 * scale], "solar_max_fraction": weight,
         "years": years, "negative_lm_before_abs": negative,
         "traces": {key: {
@@ -151,6 +234,15 @@ def run_case(name: str, scale: int, native: bool) -> dict:
         } for key, t in tracks.items()},
         **compare(tracks, weight, years * ERB_SECONDS_PER_YEAR),
     }
+    if check_integrals:
+        from importlib.metadata import version
+
+        result["integral_replay"] = {
+            "aep8": version("aep8"),
+            "scope": "Historical Lm, IRBEM L cut, fixed denominator, before shielding.",
+            **compare_integrals(tracks, weight),
+        }
+    return result
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -158,6 +250,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--case", required=True, choices=CASES)
     parser.add_argument("--scale", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--include-native", action="store_true", help="Also trace RADAR v4 (slow)")
+    parser.add_argument("--check-integrals", action="store_true",
+                        help="Also compare historical-coordinate integral maps to offline aep8")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.output.exists():
@@ -170,7 +264,7 @@ def main(argv: list[str] | None = None) -> None:
         "spacepy": spacepy.__version__, "status": "INCOMPLETE", "normative_export_allowed": False,
         "scope": "Fixed RADAR bins and map convention. Not IRBEM domain validation.",
         "band": "sum(bin width * density); sum of peaks is not a simultaneous peak",
-        **run_case(args.case, args.scale, args.include_native),
+        **run_case(args.case, args.scale, args.include_native, check_integrals=args.check_integrals),
     })
 
 

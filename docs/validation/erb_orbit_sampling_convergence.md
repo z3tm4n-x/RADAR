@@ -203,6 +203,118 @@ between models, not errors against a physical standard. Keep v4 unchanged;
 a new coordinate backend would need separate versioning, map support
 masks, independent validation and an offline distribution decision.
 
+### Independent integral replay (2026-12-12, diagnostic only)
+
+The question here is whether the **same** AE8/AP8 magnetic input gives
+the same integral flux, before any construction of differential bins.
+The additional check is optional. In a separate offline environment
+with SpacePy 0.8.0, [aep8 1.1.2](https://github.com/m4opt/aep8),
+Astropy 8.0.3 and NumPy 2.5.5 (tested with Python 3.13 on Windows):
+
+```text
+python -m scripts.check_radbelt_mcilwain --case leo370 --check-integrals --output outputs/leo370-gt.json
+```
+
+Repeat for leo500, geo36000 and high42000 with new output paths. The
+`integral_replay` section compares the RADAR ASC evaluator to aep8 using
+the same historical Lm and B/B0, **not two independent field models**.
+Apply the [IRBEM wrapper L bounds](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/AE8_AP8.f#L221-L227)
+before both calls (p 1–11, e 1.2–12, Fortran literal precision). This
+does not guarantee populated contours. Do not feed extremely large
+polar ratios to the unguarded Fortran integer conversion.
+
+On 4 × 1800 positions and 13 p / 12 e thresholds there were 273,146
+in-range comparisons across MIN/MAX, **no** positive/zero mismatch,
+maximum relative difference 3.46e−15 for two positive values. One
+AP8 MIN pair increased with energy (500 km, zero-based position 676,
+0.2 to 0.5 MeV); it also occurs in the independent Rust implementation.
+Keep signed [I(>a) − I(>b)]/(b−a), even at a zero upper integral.
+These 23 channel averages are not point differentials or v4 production
+bins. All orbital means decreased or remained constant with threshold.
+The sum of signed channels times widths recovers I(first) − I(last).
+
+In a separate experiment the public aep8 geographic conversion used
+Astropy earthRad = 6378.1 km. For the same GEO positions expressed
+numerically in [IRBEM units of 6371.2 km](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/init_nouveau.f#L1606)
+the resulting in-range coordinates matched the separate SpacePy run
+within 4.5e−14 in L and 2.8e−11 in B/B0. Passing physical metres via
+EarthLocation without accounting for the difference gave −10.22% and
+−6.52% in the available p >10 MeV contributions at 370 and 500 km
+respectively. This is an interface sensitivity, **not** an explanation
+for the existing native RADAR results.
+
+### Same-position cross-check before shielding
+
+The comparison below is a separate offline experiment, **not** an
+IRENE or Rust dependency of the replay script. [iwafune](https://github.com/akira-nkjm/iwafune/tree/cef66dcae6414ff7649e459148156050ced2eb52)
+uses the same four ASC files by SHA-256. With the same magnetic input
+its Rust evaluator had seven AP8 positive/zero disagreements and none
+in AE8. With its own historical fields it also returned open-line errors
+at 769 JC60 and 768 GSFC positions. Do not equate failed traces to zero.
+
+Omnidirectional cm⁻² s⁻¹, 50 anomalies × 36 nodes, equal weights.
+**Contributions**, not conditional means: denominator 1800 even after
+intersection. Require both states in the wrapper L range for native v4
+coordinates, historical IRBEM and Rust, plus finite IRENE Lm. Mix the
+two states at the frozen fractions in `CASES`. IRENE 1.58.001 Mean
+uses GEO km at MJD 61041, no MIN/MAX weights. No chronology, peak
+or mission fluence implied. The v4 column uses those coordinates in
+the same integral operator, not v4's native differential convention.
+
+| km / deg | threshold MeV | common | v4 coords | historical Lm | Rust | IRENE |
+|---|---|---:|---:|---:|---:|---:|
+| 370 / 97 | p >10 | 1342 | 14.362 | 4.369 | 4.475 | 5.410 |
+| 500 / 98 | p >10 | 1391 | 42.173 | 19.092 | 19.465 | 25.003 |
+| 36000 / 0 | p >10 | 1800 | 0 | 0 | 0 | 0 |
+| 42000 / 51.7 | p >10 | 842 | 0 | 0 | 0 | 0 |
+| 370 / 97 | e >1 | 952 | 1531.6 | 1100.3 | 1104.2 | 1660.4 |
+| 500 / 98 | e >1 | 1020 | 2275.7 | 1737.2 | 1742.8 | 2072.3 |
+| 36000 / 0 | e >1 | 1800 | 336535 | 361656 | 354385 | 280677 |
+| 42000 / 51.7 | e >1 | 884 | 10658 | 12625 | 12171 | 17469 |
+
+At 370 km the common p 0.2–300 MeV contributions were 102.678 for
+historical AP8 and 102.582 for AP9 (−0.094%). Yet the sum of absolute
+differences of the **unit-normalized bin integrals** was 0.622.
+Comparing just the totals hides changes of shape. At both high orbits
+all positive historical AP8 values at 0.2 MeV are beyond the last
+populated L = 6.599609375 contour. Do not validate this interpolation
+by matching zeros at 10 MeV, or form ratios with zero denominators.
+
+Additional grid check for **historical AE8/AP8 vs AE9/AP9 only**: require both
+legacy states in range and finite IRENE Lm. Denominator remains the original
+grid size. At 370 km the AP9 vs AP8 band difference was −0.094%, −0.930%
+and −0.080% at 50×36, 100×72 and 200×144 respectively. At 200×144
+the 0.2–0.5 MeV contributions were 67.965 vs 35.244 (AP8 vs AP9)
+but 2–5 MeV gave 3.762 vs 16.410. The >10 MeV contributions were
+4.295 vs 5.543 at 370 km and 19.121 vs 24.972 at 500 km. Cancellation
+in the broad band does not constrain a threshold-dependent effect.
+
+On all four orbits the 100×72 to 200×144 changes in the 16 paired
+finite-band contributions were below 1% (max 0.744%, relative to the
+finer value). Four of 149 positive channel pairs still failed: AP8
+0.2–0.5 MeV at 370 km (1.031%), AE8 5–6 and 6–6.5 MeV at 370 km
+(1.00028%, 2.693%) and 6–6.5 MeV at 500 km (3.168%). No change
+of support, 35 zero/zero pairs excluded. Do not infer convergence
+of every energy, a temporal trajectory or OST from a band integral.
+
+Separate OST v4 check, same GEO positions, **own** Appendix D mapping.
+Count positions supporting both E.3 states, then measure what fraction
+of IRENE's finite-band sum falls on the complement, not how much OST
+flux is missing. Use 0.2–300 MeV p, 0.16–6.5 MeV e; no tail.
+
+| km / deg | p supported / 1800 | e supported / 1800 | AP9 outside | AE9 outside |
+|---|---:|---:|---:|---:|
+| 370 / 97 | 42 | 138 | 71.73% | 41.45% |
+| 500 / 98 | 88 | 211 | 43.54% | 33.72% |
+| 36000 / 0 | 1800 | 1800 | 0% | 0% |
+| 42000 / 51.7 | 625 | 790 | 2.46% | 1.60% |
+
+**Decision:** keep RADAR's integral maps. Prioritize a separately
+versioned historical Lm provider with explicit GEO units and field by
+state for experimental AE8/AP8. Keep independent replay outside the
+runtime. This does not resolve OST E.3 support, validate peaks, prove
+accuracy against measurements or authorize normative export.
+
 ## Recheck of OST v3, 2026-12-12
 
 **Decision: the 48×36 production grid is not converged; the adaptive
