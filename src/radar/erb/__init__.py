@@ -38,7 +38,7 @@ from radar.erb.model import (
     StaticErbModel,
     validate_erb_energy_spectrum,
 )
-from radar.erb.orbit import ErbOrbitGrid, ErbOrbitSample, sample_erb_orbit_grid
+from radar.erb.orbit import ErbOrbitGrid, ErbOrbitSample, sample_erb_orbit_grid, sample_erb_orbit_point
 from radar.erb.ost_tables import (
     OST_ERB_ELECTRON_ENERGIES_MEV,
     OST_ERB_PROTON_ENERGIES_MEV,
@@ -49,6 +49,7 @@ from radar.erb.ost_tables import (
     load_ost_erb_appendix_a_tables,
 )
 from radar.erb.radbelt import RadbeltAscMap, parse_radbelt_asc_text
+from radar.erb.refinement import ErbRefinement
 from radar.erb.resources import ERB_IGRF14_RESOURCE_NAME, load_igrf14_coefficients
 
 __all__ = [
@@ -81,6 +82,7 @@ __all__ = [
     "OstErbFluxTable",
     "OstErbInterpolationMode",
     "OstErbModel",
+    "ErbRefinement",
     "OstErbShell",
     "OstErbTableSet",
     "ErbModelInput",
@@ -97,6 +99,7 @@ __all__ = [
     "parse_igrf_coefficients",
     "parse_radbelt_asc_text",
     "sample_erb_orbit_grid",
+    "sample_erb_orbit_point",
     "trace_l_shell_b_over_b0",
     "validate_erb_energy_spectrum",
 ]

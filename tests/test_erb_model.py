@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from radar.core.products import SpectrumProduct
@@ -452,6 +454,83 @@ def test_ost_erb_model_records_appendix_e_method_metadata() -> None:
         == "not_established_below_1_percent_for_every_energy_node"
     )
     assert metadata["orbit_sampling_convergence_release_eligible"] == "false"
+
+
+def test_adaptive_erb_is_opt_in_and_versioned_once() -> None:
+    from radar.erb.ost_tables import OstErbInterpolationMode
+    from radar.erb.refinement import ErbRefinement
+
+    original = OstErbModel(anomaly_samples=2, node_samples=2)
+    policy = ErbRefinement(max_rounds=2, max_points=500, cells_per_round=2)
+    model = replace(original, refinement=policy)
+    assert model.version == model.metadata.version == "ost_appendix_a_v3_adaptive_v1"
+    assert replace(model).version == model.version
+    assert replace(model, refinement=None) == original
+    with pytest.raises(ValueError, match="STRICT"):
+        replace(model, interpolation=OstErbInterpolationMode.ENGINEERING)
+    for state in ("cycle", "maxofstates"):
+        with pytest.raises(ValueError, match="worst"):
+            replace(model, peak_state=state)
+    with pytest.raises(ValueError):
+        replace(model, anomaly_samples=1)
+    with pytest.raises(ValueError):
+        replace(model, node_samples=500)
+
+
+def test_adaptive_erb_shares_one_orbit_and_preserves_rates_and_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from radar.core.types import SpectrumCompleteness
+    from radar.erb import refinement
+    from radar.erb.constants import ERB_SECONDS_PER_YEAR
+
+    policy = refinement.ErbRefinement(max_rounds=2, max_points=500, cells_per_round=2)
+    model = OstErbModel(
+        anomaly_samples=2, node_samples=2, refinement=policy, igrf_coefficients=_dipole_coefficients(),
+    )
+    run = refinement.refine_erb_orbit
+    seen = []
+
+    def observe(**kwargs):
+        result = run(**kwargs)
+        seen.append(result)
+        return result
+
+    def forbid_uniform(*args, **kwargs):
+        pytest.fail("adaptive products must not reuse uniform quadrature")
+
+    monkeypatch.setattr(refinement, "refine_erb_orbit", observe)
+    monkeypatch.setattr(OstErbModel, "_uniform_fluxes", forbid_uniform)
+    monkeypatch.setattr(OstErbModel, "_field_line_samples", forbid_uniform)
+    calc = model.calculate(ErbModelInput(config=_leo_ost_config(lifetime_years=2)))
+    refined, = seen
+    metadata = dict(calc.method_metadata)
+    assert dict(refined.metadata).items() <= metadata.items()
+    assert metadata["appendix_e_averaging"] == metadata["adaptive_mean_rule"]
+    assert metadata["appendix_e_average_denominator"] == "full_periodic_orbit_domain"
+    assert metadata["orbit_sampling_convergence_release_eligible"] == "false"
+    assert metadata["adaptive_unique_points"] == str(len(refined.samples))
+    for prefix in ("magnetic", "proton", "electron", "proton_max", "electron_max"):
+        assert metadata[f"{prefix}_total_samples"] == str(len(refined.samples))
+
+    for i, particle in enumerate((Particle.PROTON, Particle.ELECTRON)):
+        mean, peak, fluence = (s for s in calc.spectra if s.particle is particle)
+        section = slice(i * 10, (i + 1) * 10)
+        assert mean.y == refined.mean[section]
+        assert peak.y == refined.peak[section]
+        assert any(mean.y) and any(peak.y)
+        assert peak.mission_duration_s is None
+        assert fluence.mission_duration_s == 2 * ERB_SECONDS_PER_YEAR
+        assert fluence.y == tuple(v * fluence.mission_duration_s for v in mean.y)
+        for spectrum in (mean, peak, fluence):
+            assert spectrum.completeness is SpectrumCompleteness.INCOMPLETE
+            assert OST_ERB_ORBIT_TRAJECTORY_REASON in spectrum.incomplete_reasons
+            assert OST_ERB_ORBIT_SAMPLING_CONVERGENCE_REASON in spectrum.incomplete_reasons
+            step, = spectrum.transformation_chain
+            assert spectrum.model_reference.version == step.version == model.version
+            for key in ("anomaly_samples", "node_samples", "adaptive_mean_rule",
+                        "adaptive_peak_rule", "adaptive_unique_points", "adaptive_stop"):
+                assert dict(step.parameters)[key] == metadata[key]
 
 
 @pytest.mark.parametrize("valid_count", (0, 1, 3))

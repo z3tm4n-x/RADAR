@@ -9,7 +9,7 @@ from radar.erb.field import (
     trace_l_shell_b_over_b0,
 )
 from radar.erb.igrf import IgrfCoefficients, parse_igrf_coefficients
-from radar.erb.orbit import ErbOrbitSample, sample_erb_orbit_grid
+from radar.erb.orbit import ErbOrbitSample, sample_erb_orbit_grid, sample_erb_orbit_point
 from radar.erb.radbelt import parse_radbelt_asc_text
 
 
@@ -47,6 +47,43 @@ def test_erb_orbit_grid_rejects_apogee_below_perigee() -> None:
             apogee_km=500.0,
             inclination_deg=10.0,
         )
+
+
+@pytest.mark.parametrize("anomalies,nodes", [(48, 36), (96, 72)])
+@pytest.mark.parametrize("perigee,apogee,inclination", [
+    (400.0, 400.0, 51.6), (35786.0, 35786.0, 0.0), (500.0, 39700.0, 63.4),
+])
+def test_erb_orbit_points_match_entire_grid_in_storage_order(
+    anomalies: int, nodes: int, perigee: float, apogee: float, inclination: float,
+) -> None:
+    orbit = dict(perigee_km=perigee, apogee_km=apogee, inclination_deg=inclination)
+    grid = sample_erb_orbit_grid(**orbit, anomaly_samples=anomalies, node_samples=nodes)
+    for index, expected in enumerate(grid.samples):
+        j, i = divmod(index, anomalies)
+        actual = sample_erb_orbit_point(
+            **orbit, mean_anomaly_rad=2.0 * pi * i / anomalies, raan_rad=2.0 * pi * j / nodes,
+        )
+        assert actual == expected
+
+
+@pytest.mark.parametrize("m_turns,raan_turns", [(-1, 0), (0, 1), (2, -3)])
+def test_erb_orbit_point_periodicity_and_perigee_rotation(m_turns: int, raan_turns: int) -> None:
+    point = sample_erb_orbit_point(
+        perigee_km=500.0, apogee_km=39700.0, inclination_deg=60.0,
+        argument_of_perigee_deg=90.0,
+        mean_anomaly_rad=m_turns * 2.0 * pi, raan_rad=raan_turns * 2.0 * pi + pi / 4.0,
+    )
+    assert point.radius_km == pytest.approx(EARTH_REFERENCE_RADIUS_KM + 500.0)
+    assert point.theta_rad == pytest.approx(pi / 6.0)
+    assert point.longitude_rad == pytest.approx(3.0 * pi / 4.0)
+
+
+@pytest.mark.parametrize("field", ["mean_anomaly_rad", "raan_rad"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), True, "0.5"])
+def test_erb_orbit_point_rejects_invalid_angles(field: str, value: object) -> None:
+    angles = {"mean_anomaly_rad": 0.0, "raan_rad": 0.0, field: value}
+    with pytest.raises(ValueError, match="finite angles"):
+        sample_erb_orbit_point(perigee_km=500., apogee_km=39700., inclination_deg=63.4, **angles)
 
 
 def test_parse_igrf_coefficients_interpolates_epoch() -> None:

@@ -55,6 +55,7 @@ from radar.erb.ost_tables import (
     load_ost_erb_appendix_a_tables,
 )
 from radar.erb.radbelt import RADBELT_LOG_BIN_RATIO, RadbeltAscMap
+from radar.erb.refinement import ErbRefinement, RefinedOrbit
 from radar.erb.resources import load_ae8_ap8_radbelt_maps, load_igrf14_coefficients
 from radar.solar_activity.model import (
     MissionSolarActivity,
@@ -63,6 +64,8 @@ from radar.solar_activity.model import (
     mission_solar_activity_monthly_wolf_numbers,
 )
 from radar.solar_activity.ost import ost_wolf_number_cycle_table
+
+_ADAPTIVE_SUFFIX = "_adaptive_v1"
 
 OST_ERB_APPENDIX_A_REFERENCE = "OST 134-1044-2007 Appendix A tables A.1.1/A.1.2/A.2.1/A.2.2"
 OST_ERB_APPENDIX_D_REFERENCE = "OST 134-1044-2007 Appendix D L-B coordinate calculation"
@@ -814,6 +817,7 @@ def _erb_spectrum(
     transformation_name: str,
     completeness: SpectrumCompleteness,
     incomplete_reasons: tuple[str, ...],
+    sampling_parameters: tuple[tuple[str, str], ...] = (),
 ) -> Spectrum1D:
     if product_kind is RadiationProductKind.MEAN_FLUX:
         temporal_basis = TemporalBasis.MEAN_INTERNAL
@@ -866,6 +870,7 @@ def _erb_spectrum(
                     ("particle", particle.value),
                     ("product_kind", product_kind.value),
                     ("angular_basis", "omnidirectional_4pi"),
+                    *sampling_parameters,
                 ),
             ),
         ),
@@ -1359,6 +1364,7 @@ class OstErbModel:
     solar_activity: MissionSolarActivity | None = None
     tables: OstErbTableSet | None = None
     igrf_coefficients: IgrfCoefficients | None = None
+    refinement: ErbRefinement | None = None
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -1388,6 +1394,20 @@ class OstErbModel:
         if self.peak_state not in ("worst", "cycle", "maxofstates"):
             msg = "OST ERB peak_state must be worst, cycle, or maxofstates."
             raise ValueError(msg)
+
+        if self.refinement is not None:
+            if not isinstance(self.refinement, ErbRefinement):
+                raise ValueError("Adaptive sampling requires an ErbRefinement policy.")
+            if (self.interpolation is not OstErbInterpolationMode.STRICT
+                    or self.peak_state != "worst"):
+                raise ValueError("Adaptive sampling requires STRICT interpolation and worst peaks.")
+            self.refinement.validate_seed(self.anomaly_samples, self.node_samples)
+        # dataclasses.replace passes the previous derived version back to __init__.
+        base_version = self.version.removesuffix(_ADAPTIVE_SUFFIX)
+        if not base_version:
+            raise ValueError("OST ERB base version must not be empty.")
+        suffix = _ADAPTIVE_SUFFIX if self.refinement is not None else ""
+        object.__setattr__(self, "version", base_version + suffix)
 
         if self.anomaly_samples < 1:
             msg = "OST ERB anomaly sample count must be positive."
@@ -1441,24 +1461,15 @@ class OstErbModel:
             self._igrf_coefficients(),
         )
 
-    def _particle_products(
+    def _uniform_fluxes(
         self,
         *,
-        particle: Particle,
         minimum_table: OstErbFluxTable,
         maximum_table: OstErbFluxTable,
         worst_table: OstErbFluxTable,
         field_line_samples: tuple[ErbFieldLineSample, ...],
         fraction_max: float,
-        mission_seconds: float,
-    ) -> tuple[
-        tuple[SpectrumProduct, ...],
-        tuple[ErbIntegralSpectrum, ...],
-        tuple[ErbIntegralSpectrumApproximationFit, ...],
-    ]:
-        if not field_line_samples:
-            msg = "OST Appendix E.3 orbit average requires a nonempty time grid."
-            raise ValueError(msg)
+    ) -> tuple[tuple[float, ...], tuple[float, ...]]:
         energy_count = len(minimum_table.energies_mev)
         mean_accumulator = [0.0 for _ in range(energy_count)]
         maximum_flux = tuple(0.0 for _ in range(energy_count))
@@ -1502,7 +1513,47 @@ class OstErbModel:
         # leave an unknown contribution, not a shorter mission.  Retain only
         # the computed contribution over that full duration and mark every
         # product INCOMPLETE below; never renormalize to the valid subset.
-        mean_flux = _divide_vector(mean_accumulator, len(field_line_samples))
+        return _divide_vector(mean_accumulator, len(field_line_samples)), maximum_flux
+
+    def _particle_products(
+        self,
+        *,
+        particle: Particle,
+        minimum_table: OstErbFluxTable,
+        maximum_table: OstErbFluxTable,
+        worst_table: OstErbFluxTable,
+        field_line_samples: tuple[ErbFieldLineSample, ...],
+        fraction_max: float,
+        mission_seconds: float,
+        refined: RefinedOrbit | None = None,
+    ) -> tuple[
+        tuple[SpectrumProduct, ...],
+        tuple[ErbIntegralSpectrum, ...],
+        tuple[ErbIntegralSpectrumApproximationFit, ...],
+    ]:
+        if not field_line_samples:
+            raise ValueError("OST Appendix E.3 orbit average requires a nonempty time grid.")
+        sampling_parameters: tuple[tuple[str, str], ...] = ()
+        if refined is None:
+            mean_flux, maximum_flux = self._uniform_fluxes(
+                minimum_table=minimum_table, maximum_table=maximum_table, worst_table=worst_table,
+                field_line_samples=field_line_samples, fraction_max=fraction_max,
+            )
+        else:
+            # Unique probes measure coverage, not time weights. The adaptive
+            # operator already integrated the mean and searched for each peak.
+            count = len(minimum_table.energies_mev)
+            selection = slice(count) if particle is Particle.PROTON else slice(-count, None)
+            mean_flux, maximum_flux = refined.mean[selection], refined.peak[selection]
+            details = dict(refined.metadata)
+            sampling_parameters = (
+                ("anomaly_samples", str(self.anomaly_samples)),
+                ("node_samples", str(self.node_samples)),
+                *((key, details[key]) for key in (
+                    "adaptive_mean_rule", "adaptive_peak_rule", "adaptive_unique_points",
+                    "adaptive_stop",
+                )),
+            )
         fluence = _multiply_vector(mean_flux, mission_seconds)
 
         particle_label = particle.value
@@ -1551,6 +1602,7 @@ class OstErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ost_erb_appendix_a_orbit_spectrum",
+            sampling_parameters=sampling_parameters,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=mean_incomplete_reasons,
         )
@@ -1567,6 +1619,7 @@ class OstErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ost_erb_appendix_a_orbit_spectrum",
+            sampling_parameters=sampling_parameters,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=maximum_incomplete_reasons,
         )
@@ -1583,6 +1636,7 @@ class OstErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ost_erb_appendix_a_orbit_spectrum",
+            sampling_parameters=sampling_parameters,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=mean_incomplete_reasons,
         )
@@ -1631,8 +1685,6 @@ class OstErbModel:
         """Calculate OST Appendix A proton and electron ERB spectra."""
 
         tables = self._tables()
-        field_line_samples = self._field_line_samples(model_input)
-
         solar_activity = _erb_solar_activity(
             model_input=model_input,
             configured=self.solar_activity,
@@ -1646,6 +1698,23 @@ class OstErbModel:
         )
         mission_seconds = model_input.config.mission.lifetime_years * ERB_SECONDS_PER_YEAR
 
+        refined = None
+        if self.refinement is None:
+            field_line_samples = self._field_line_samples(model_input)
+        else:
+            from radar.erb.refinement import refine_erb_orbit
+
+            refined = refine_erb_orbit(
+                orbit=model_input.config.orbit,
+                coefficients=self._igrf_coefficients(),
+                tables=tables,
+                fraction_max=fraction_max,
+                anomaly_samples=self.anomaly_samples,
+                node_samples=self.node_samples,
+                policy=self.refinement,
+            )
+            field_line_samples = refined.samples
+
         (
             proton_products,
             proton_integral_spectra,
@@ -1658,6 +1727,7 @@ class OstErbModel:
             field_line_samples=field_line_samples,
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
+            refined=refined,
         )
         (
             electron_products,
@@ -1671,6 +1741,7 @@ class OstErbModel:
             field_line_samples=field_line_samples,
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
+            refined=refined,
         )
 
         products = (
@@ -1784,19 +1855,27 @@ class OstErbModel:
                     "appendix_e_zero_node_interpolation_policy",
                     "lagrange_on_linear_flux_then_clamp_negative_to_zero",
                 ),
-                ("appendix_e_averaging", "equal_weight_mean_anomaly_samples"),
+                (
+                    "appendix_e_averaging",
+                    "equal_weight_mean_anomaly_samples" if refined is None
+                    else dict(refined.metadata)["adaptive_mean_rule"],
+                ),
                 (
                     "appendix_e_trajectory_assumption",
                     "independent_mean_anomaly_raan_ensemble_not_time_propagated_track",
                 ),
-                ("appendix_e_average_denominator", "all_orbit_time_samples"),
+                (
+                    "appendix_e_average_denominator",
+                    "all_orbit_time_samples" if refined is None else "full_periodic_orbit_domain",
+                ),
                 (
                     "appendix_e_failed_trace_policy",
                     "computed_contribution_over_full_duration_incomplete_if_any_trace_failed",
                 ),
                 (
                     "appendix_e_time_weighting_status",
-                    "approximated_by_uniform_mean_anomaly_sampling",
+                    "approximated_by_uniform_mean_anomaly_sampling" if refined is None
+                    else "approximated_by_mean_anomaly_raan_cell_area",
                 ),
                 ("solar_reference_start_year", str(solar_reference_start_year)),
                 ("solar_fraction_max", f"{fraction_max:.12g}"),
@@ -1807,6 +1886,7 @@ class OstErbModel:
                 ),
                 ("anomaly_samples", str(self.anomaly_samples)),
                 ("node_samples", str(self.node_samples)),
+                *(() if refined is None else refined.metadata),
                 (
                     "orbit_sampling_convergence_status",
                     "not_established_below_1_percent_for_every_energy_node",

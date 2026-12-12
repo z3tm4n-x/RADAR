@@ -59,14 +59,13 @@ class ErbOrbitGrid:
             raise ValueError(msg)
 
 
-def _validate_orbit_inputs(
+def _orbit_geometry(
     *,
     perigee_km: float,
     apogee_km: float,
     inclination_deg: float,
-    anomaly_samples: int,
-    node_samples: int,
-) -> None:
+    argument_of_perigee_deg: float,
+) -> _OrbitGeometry:
     if not isfinite(perigee_km) or not isfinite(apogee_km):
         msg = "ERB orbit perigee and apogee must be finite."
         raise ValueError(msg)
@@ -87,13 +86,18 @@ def _validate_orbit_inputs(
         msg = "ERB orbit inclination must be in the range 0..180 degrees."
         raise ValueError(msg)
 
-    if anomaly_samples < 1:
-        msg = "ERB orbit anomaly sample count must be positive."
+    if not isfinite(argument_of_perigee_deg):
+        msg = "ERB orbit argument of perigee must be finite."
         raise ValueError(msg)
 
-    if node_samples < 1:
-        msg = "ERB orbit node sample count must be positive."
-        raise ValueError(msg)
+    perigee_radius = EARTH_REFERENCE_RADIUS_KM + perigee_km
+    apogee_radius = EARTH_REFERENCE_RADIUS_KM + apogee_km
+    return _OrbitGeometry(
+        inclination=radians(inclination_deg),
+        argument_of_perigee=radians(argument_of_perigee_deg),
+        semimajor_axis=0.5 * (perigee_radius + apogee_radius),
+        eccentricity=(apogee_radius - perigee_radius) / (apogee_radius + perigee_radius),
+    )
 
 
 def _solve_kepler(mean_anomaly_rad: float, eccentricity: float) -> float:
@@ -108,6 +112,58 @@ def _solve_kepler(mean_anomaly_rad: float, eccentricity: float) -> float:
         ) / denominator
 
     return eccentric_anomaly
+
+
+@dataclass(frozen=True)
+class _OrbitGeometry:
+    inclination: float
+    argument_of_perigee: float
+    semimajor_axis: float
+    eccentricity: float
+
+    def point(self, mean_anomaly: float, raan: float) -> ErbOrbitSample:
+        eccentricity = self.eccentricity
+        eccentric_anomaly = _solve_kepler(mean_anomaly, eccentricity)
+        true_anomaly = atan2(
+            sqrt(1.0 - eccentricity * eccentricity) * sin(eccentric_anomaly),
+            cos(eccentric_anomaly) - eccentricity,
+        )
+        radius = self.semimajor_axis * (1.0 - eccentricity * cos(eccentric_anomaly))
+        argument_of_latitude = self.argument_of_perigee + true_anomaly
+        x = radius * (
+            cos(raan) * cos(argument_of_latitude)
+            - sin(raan) * sin(argument_of_latitude) * cos(self.inclination)
+        )
+        y = radius * (
+            sin(raan) * cos(argument_of_latitude)
+            + cos(raan) * sin(argument_of_latitude) * cos(self.inclination)
+        )
+        z = radius * sin(argument_of_latitude) * sin(self.inclination)
+        return ErbOrbitSample(
+            radius_km=radius,
+            theta_rad=acos(max(-1.0, min(1.0, z / radius))),
+            longitude_rad=atan2(y, x),
+        )
+
+
+def sample_erb_orbit_point(
+    *,
+    perigee_km: float,
+    apogee_km: float,
+    inclination_deg: float,
+    argument_of_perigee_deg: float = 0.0,
+    mean_anomaly_rad: float,
+    raan_rad: float,
+) -> ErbOrbitSample:
+    """Evaluate one point on the periodic mean-anomaly/RAAN ensemble."""
+    for angle in (mean_anomaly_rad, raan_rad):
+        if not isinstance(angle, (float, int)) or isinstance(angle, bool) or not isfinite(angle):
+            raise ValueError("ERB mean anomaly and RAAN must be finite angles in radians.")
+    geometry = _orbit_geometry(
+        perigee_km=perigee_km, apogee_km=apogee_km, inclination_deg=inclination_deg,
+        argument_of_perigee_deg=argument_of_perigee_deg,
+    )
+    return geometry.point(mean_anomaly_rad % (2.0 * pi), raan_rad % (2.0 * pi))
 
 
 def sample_erb_orbit_grid(
@@ -127,25 +183,20 @@ def sample_erb_orbit_grid(
     over the approximately ten revolutions described in OST Appendix E.1.
     """
 
-    _validate_orbit_inputs(
+    geometry = _orbit_geometry(
         perigee_km=perigee_km,
         apogee_km=apogee_km,
         inclination_deg=inclination_deg,
-        anomaly_samples=anomaly_samples,
-        node_samples=node_samples,
+        argument_of_perigee_deg=argument_of_perigee_deg,
     )
 
-    if not isfinite(argument_of_perigee_deg):
-        msg = "ERB orbit argument of perigee must be finite."
+    if anomaly_samples < 1:
+        msg = "ERB orbit anomaly sample count must be positive."
         raise ValueError(msg)
 
-    inclination = radians(inclination_deg)
-    argument_of_perigee = radians(argument_of_perigee_deg)
-
-    perigee_radius = EARTH_REFERENCE_RADIUS_KM + perigee_km
-    apogee_radius = EARTH_REFERENCE_RADIUS_KM + apogee_km
-    semimajor_axis = 0.5 * (perigee_radius + apogee_radius)
-    eccentricity = (apogee_radius - perigee_radius) / (apogee_radius + perigee_radius)
+    if node_samples < 1:
+        msg = "ERB orbit node sample count must be positive."
+        raise ValueError(msg)
 
     samples: list[ErbOrbitSample] = []
 
@@ -154,35 +205,7 @@ def sample_erb_orbit_grid(
 
         for anomaly_index in range(anomaly_samples):
             mean_anomaly = 2.0 * pi * anomaly_index / anomaly_samples
-            eccentric_anomaly = _solve_kepler(mean_anomaly, eccentricity)
-
-            true_anomaly = atan2(
-                sqrt(1.0 - eccentricity * eccentricity) * sin(eccentric_anomaly),
-                cos(eccentric_anomaly) - eccentricity,
-            )
-            radius = semimajor_axis * (1.0 - eccentricity * cos(eccentric_anomaly))
-            argument_of_latitude = argument_of_perigee + true_anomaly
-
-            x = radius * (
-                cos(raan) * cos(argument_of_latitude)
-                - sin(raan) * sin(argument_of_latitude) * cos(inclination)
-            )
-            y = radius * (
-                sin(raan) * cos(argument_of_latitude)
-                + cos(raan) * sin(argument_of_latitude) * cos(inclination)
-            )
-            z = radius * sin(argument_of_latitude) * sin(inclination)
-
-            theta = acos(max(-1.0, min(1.0, z / radius)))
-            longitude = atan2(y, x)
-
-            samples.append(
-                ErbOrbitSample(
-                    radius_km=radius,
-                    theta_rad=theta,
-                    longitude_rad=longitude,
-                )
-            )
+            samples.append(geometry.point(mean_anomaly, raan))
 
     return ErbOrbitGrid(samples=tuple(samples))
 
@@ -191,4 +214,5 @@ __all__ = [
     "ErbOrbitGrid",
     "ErbOrbitSample",
     "sample_erb_orbit_grid",
+    "sample_erb_orbit_point",
 ]
