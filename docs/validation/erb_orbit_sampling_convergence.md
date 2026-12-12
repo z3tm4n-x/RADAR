@@ -64,6 +64,57 @@ This changed the AE8 split at 1.5 MeV but not the full-band integrals
 on the four tracks compared with archived IRENE Mean. The regression uses
 the input coordinates directly; no Fortran or IRENE runtime is required.
 
+### Boundary interpolation challenge (2026-12-12)
+
+**Decision: keep v4 partial.** OST 134-1044-2007, Appendix E, pp. 116–117,
+recommends three-point interpolation and describes bracketing the same B/B0
+on three L shells. The cited procedure does not specify a flux when this
+is impossible. The last row is not a universal zero: of the last-row energy
+cells across all shells, 243/580 proton and 23/460 electron cells are positive.
+The 2025 COSRAD archive is a different check: the COSRAD article, p. 73,
+describes tables in geocentric coordinates derived from AE8/AP8. Reproducing
+a COSRAD spectrum does not validate an Appendix A edge rule.
+
+Reproduce the independent, offline **table-only** test with a new output path:
+
+```text
+python -m scripts.check_erb_edge_interpolation --output outputs/erb-edge.json
+```
+
+Withhold each interior L shell including its endpoint in turn. Use only its
+rows for which reduced v4 lacks support, not all held-out rows. Triangulate
+only the strip between the two remaining neighbors. Compare raw (L, B/B0)
+and a transformed (L, phi) strip. In the latter, let b = B/B0, approximate
+the upper ratio at the query by L³ times the linear interpolation of
+b_last(i)/L_i³, and take phi = asin((b−1)/(b_top−1)). This borrows a coordinate
+from [ESA-TRARA](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/esa_trara.f#L215-L252),
+not its energy-specific boundary data or its flux operator. A last printed
+row is only a proxy. The angular domain is not a subset of the raw domain.
+Neither method extrapolates in its own coordinates.
+
+Both meshes use local Delaunay triangles. The table shows barycentric
+interpolation of log flux when all contributing vertices are positive,
+otherwise linear flux. The report also includes linear-only controls.
+Compare on the intersection only: 369 of 435 unsupported rows among
+1,342 withheld. Of the 66 excluded rows, 43 contain positive flux.
+Per energy compute 100 × sum |estimate − printed| / sum printed across
+paired rows; retain false positives, omit undefined ratios from the median.
+
+| Table | Gaps | Paired | Defined energies | Median raw, % | Median angular, % |
+|---|---:|---:|---:|---:|---:|
+| Proton MIN | 124 | 105 | 10 | 79.45 | 38.97 |
+| Proton MAX | 128 | 108 | 10 | 89.37 | 46.33 |
+| Electron MIN | 78 | 65 | 9 | 134.12 | 64.74 |
+| Electron MAX | 105 | 91 | 8 | 147.56 | 141.66 |
+
+Removing a whole shell widens the gap. This stress test is **not** an
+orbital or experimental accuracy estimate. For electron MAX at 0.6 MeV,
+L=10 accounts for 88.48% of the angular method's absolute discrepancy;
+the remaining right neighbor L=11 has only two rows. The report names
+the largest contributor per energy to expose such concentration. Do not
+substitute either estimator for a missing contribution, assign zero, or
+renormalize by the supported duration.
+
 ## Recheck of OST v3, 2026-12-12
 
 **Decision: the 48×36 production grid is not converged; the adaptive
