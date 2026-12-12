@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Mapping
 
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
-from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
+from radar.core.spectrum_ops import (
+    derive_spectrum,
+    integrate_linear_point_samples,
+    mark_spectrum_incomplete,
+)
 from radar.core.types import (
     Particle,
     RadiationSource,
@@ -306,6 +310,15 @@ def shield_electron_spectrum_primary_through_al(
         reconstruction = (("input_reconstruction", "piecewise_constant_native_bins"),)
         integrals = tuple(
             spectrum.integral_over_bins(lo, hi) if ok else 0.0
+            for lo, hi, ok in zip(input_energy_lo, input_energy_hi, valid, strict=True)
+        )
+    elif spectrum.transformation_chain and (
+        "source_energy_interpolation", "piecewise_linear"
+    ) in spectrum.transformation_chain[-1].parameters:
+        # The source law is independent of the ESTAR table interpolation.
+        reconstruction = (("input_reconstruction", "piecewise_linear"),)
+        integrals = tuple(
+            integrate_linear_point_samples(spectrum=spectrum, lo_mev=lo, hi_mev=hi) if ok else 0.0
             for lo, hi, ok in zip(input_energy_lo, input_energy_hi, valid, strict=True)
         )
     else:

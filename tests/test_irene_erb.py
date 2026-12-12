@@ -22,6 +22,10 @@ from radar.erb.irene_io import IreneSamples
 from radar.erb.output_tables import erb_product_output_tables
 from radar.model_registry import source_model_instances_for_config
 from radar.pipelines.erb import calculate_erb_pipeline
+from radar.shielding.electron_al import (
+    ElectronAlRangeEnergyTable,
+    shield_electron_spectrum_primary_through_al,
+)
 
 
 def config(years: int = 5) -> CalculationConfig:
@@ -113,6 +117,49 @@ def _simulate(positions, proton, electron, *, home):
         return IreneSamples(flux, lm, lm == -1.0e31, "a" * 64, "b" * 64)
 
     return samples(proton, 2.0), samples(electron, 5.0)
+
+
+def test_energy_grids_retain_database_knots_and_comparison_thresholds():
+    for grid, knots, count, comparison in (
+        (irene.AP9_MEV, irene.AP9_KNOTS_MEV, 25, (0.2, 0.6, 1.25, 3, 5, 12.5, 30, 50, 125, 300)),
+        (
+            irene.AE9_MEV,
+            irene.AE9_KNOTS_MEV,
+            21,
+            (0.16, 0.35, 0.6, 0.9, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5),
+        ),
+    ):
+        assert len(set(knots)) == count
+        assert set(knots).union(comparison) <= set(grid)
+        assert tuple(sorted(set(grid))) == grid
+        assert all(float(f"{energy:.6g}") == energy for energy in grid)
+    assert {6.0, 8.0, 10.0} <= set(irene.AP9_MEV)
+
+
+def test_ae9_linear_source_remap_preserves_legacy_electron_default(monkeypatch):
+    monkeypatch.setattr(irene, "run_irene", _simulate)
+    result = IreneErbModel(steps_per_orbit=2).calculate(ErbModelInput(config()))
+    source = replace(result.spectra[3], x=(1.0, 4.0), y=(1.0, 16.0))
+    step = source.transformation_chain[-1]
+    legacy = replace(
+        source,
+        transformation_chain=(replace(step, parameters=()),),
+    )
+    table = ElectronAlRangeEnergyTable((0.5, 10.0), (0.5, 10.0), (1.0, 1.0))
+
+    def through_al(s):
+        return shield_electron_spectrum_primary_through_al(
+            spectrum=s, table=table, thickness_g_cm2=0.5
+        )
+
+    # R(E)=E maps [0.5, 2] to [1, 2.5]. Average 5E-4 versus E².
+    mapped = through_al(source)
+    assert mapped.y[0] == pytest.approx(4.75)
+    assert (
+        dict(mapped.transformation_chain[-1].parameters)["input_reconstruction"]
+        == "piecewise_linear"
+    )
+    assert through_al(legacy).y[0] == pytest.approx(3.25)
 
 
 @pytest.mark.parametrize("years", [1, 5])

@@ -30,17 +30,75 @@ from radar.geomagnetic.ost import EARTH_RADIUS_KM
 from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2
 
 
-def _grid(anchors: tuple[float, ...]) -> tuple[float, ...]:
-    # Keep the comparison energies exactly. The CLI echoes six significant digits.
-    return tuple(
+# IRENE 1.58.001 User's Guide, p. 81: the databases interpolate linearly
+# between these energies. No sampled segment should cross a database knot.
+AP9_KNOTS_MEV = (
+    0.1,
+    0.2,
+    0.4,
+    0.6,
+    0.8,
+    1.0,
+    2.0,
+    4.0,
+    6.0,
+    8.0,
+    10.0,
+    15.0,
+    20.0,
+    30.0,
+    50.0,
+    60.0,
+    80.0,
+    100.0,
+    150.0,
+    200.0,
+    300.0,
+    400.0,
+    700.0,
+    1200.0,
+    2000.0,
+)
+AE9_KNOTS_MEV = (
+    0.04,
+    0.07,
+    0.1,
+    0.25,
+    0.5,
+    0.75,
+    1.0,
+    1.5,
+    2.0,
+    2.5,
+    3.0,
+    3.5,
+    4.0,
+    4.5,
+    5.0,
+    5.5,
+    6.0,
+    6.5,
+    7.0,
+    8.5,
+    10.0,
+)
+
+
+def _grid(anchors: tuple[float, ...], knots: tuple[float, ...]) -> tuple[float, ...]:
+    # Retain comparison energies and interior points for the peak envelope.
+    # The CLI echoes six significant digits.
+    samples = {
         float(f"{x:.6g}")
         for a, b in zip(anchors, anchors[1:])
         for x in np.geomspace(a, b, 8, endpoint=False)
-    ) + (anchors[-1],)
+    }
+    return tuple(sorted(samples.union(knots, anchors)))
 
 
-AP9_MEV = _grid((0.1, 0.2, 0.6, 1.25, 3.0, 5.0, 12.5, 30.0, 50.0, 125.0, 300.0, 2000.0))
-AE9_MEV = _grid((0.04, 0.16, 0.35, 0.6, 0.9, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 10.0))
+AP9_MEV = _grid(
+    (0.1, 0.2, 0.6, 1.25, 3.0, 5.0, 12.5, 30.0, 50.0, 125.0, 300.0, 2000.0), AP9_KNOTS_MEV
+)
+AE9_MEV = _grid((0.04, 0.16, 0.35, 0.6, 0.9, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 10.0), AE9_KNOTS_MEV)
 
 
 def _period(orbit: OrbitConfig) -> float:
@@ -77,7 +135,7 @@ class IreneErbModel:
 
     model = "irene_ae9_ap9"
     document = IRENE_DOCUMENT
-    version = f"irene_{IRENE_VERSION}_mean_v2"
+    version = f"irene_{IRENE_VERSION}_mean_v3"
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -103,6 +161,8 @@ class IreneErbModel:
         common = (
             ("irene_version", IRENE_VERSION),
             ("irene_flux", "Mean/1PtDiff"),
+            ("irene_energy_grid", "database_knots_and_comparison_grid"),
+            ("source_energy_interpolation", "piecewise_linear"),
             ("irene_coordinates", "MJD_UTC_GEO_km"),
             ("irene_epoch_mjd", str(epoch)),
             ("irene_track", "equal_time_midpoints_node_0_deg"),

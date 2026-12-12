@@ -159,6 +159,46 @@ def mark_spectrum_incomplete(
     )
 
 
+def integrate_linear_point_samples(
+    *,
+    spectrum: Spectrum1D,
+    lo_mev: float,
+    hi_mev: float,
+) -> float:
+    """Integrate supported POINT_SAMPLE ordinates with linear interpolation."""
+
+    if spectrum.ordinate_basis is not SpectrumOrdinateBasis.POINT_SAMPLE:
+        raise ValueError("Linear integration requires point samples.")
+    if not (isfinite(lo_mev) and isfinite(hi_mev)):
+        raise ValueError("Linear integration bounds must be finite.")
+    if hi_mev <= lo_mev:
+        return 0.0
+
+    if lo_mev < spectrum.x[0] or hi_mev > spectrum.x[-1]:
+        msg = "Integration interval is outside the source spectrum support."
+        raise ValueError(msg)
+
+    total = 0.0
+    for index in range(len(spectrum.x) - 1):
+        sample_lo = spectrum.x[index]
+        sample_hi = spectrum.x[index + 1]
+        segment_lo = max(lo_mev, sample_lo)
+        segment_hi = min(hi_mev, sample_hi)
+        if segment_hi <= segment_lo:
+            continue
+
+        sample_width = sample_hi - sample_lo
+        ordinate_lo = spectrum.y[index] + (
+            (spectrum.y[index + 1] - spectrum.y[index]) * (segment_lo - sample_lo) / sample_width
+        )
+        ordinate_hi = spectrum.y[index] + (
+            (spectrum.y[index + 1] - spectrum.y[index]) * (segment_hi - sample_lo) / sample_width
+        )
+        total += 0.5 * (ordinate_lo + ordinate_hi) * (segment_hi - segment_lo)
+
+    return total
+
+
 def _validate_differential_integration_grid(
     *,
     energies: Sequence[float],

@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Mapping
 
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
-from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
+from radar.core.spectrum_ops import (
+    derive_spectrum,
+    integrate_linear_point_samples,
+    mark_spectrum_incomplete,
+)
 from radar.core.types import (
     Particle,
     RadiationSource,
@@ -184,42 +188,6 @@ def _interpolate_zero_outside(
         return 0.0
 
     return _interpolate_strict(x=x, xp=xp, fp=fp, quantity="proton spectrum")
-
-
-def _integrate_spectrum_linear(
-    *,
-    spectrum: Spectrum1D,
-    lo_mev: float,
-    hi_mev: float,
-) -> float:
-    """Integrate supported POINT_SAMPLE ordinates with linear interpolation."""
-
-    if hi_mev <= lo_mev:
-        return 0.0
-
-    if lo_mev < spectrum.x[0] or hi_mev > spectrum.x[-1]:
-        msg = "Proton integration interval is outside the source spectrum support."
-        raise ValueError(msg)
-
-    total = 0.0
-    for index in range(len(spectrum.x) - 1):
-        sample_lo = spectrum.x[index]
-        sample_hi = spectrum.x[index + 1]
-        segment_lo = max(lo_mev, sample_lo)
-        segment_hi = min(hi_mev, sample_hi)
-        if segment_hi <= segment_lo:
-            continue
-
-        sample_width = sample_hi - sample_lo
-        ordinate_lo = spectrum.y[index] + (
-            (spectrum.y[index + 1] - spectrum.y[index]) * (segment_lo - sample_lo) / sample_width
-        )
-        ordinate_hi = spectrum.y[index] + (
-            (spectrum.y[index + 1] - spectrum.y[index]) * (segment_hi - sample_lo) / sample_width
-        )
-        total += 0.5 * (ordinate_lo + ordinate_hi) * (segment_hi - segment_lo)
-
-    return total
 
 
 def log_bin_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
@@ -455,7 +423,7 @@ def shield_proton_spectrum_primary_through_al(
         supported_integral = (
             spectrum.integral_over_bins(supported_source_lo, supported_source_hi)
             if spectrum.bin_edges is not None
-            else _integrate_spectrum_linear(
+            else integrate_linear_point_samples(
                 spectrum=spectrum, lo_mev=supported_source_lo, hi_mev=supported_source_hi,
             )
         )
