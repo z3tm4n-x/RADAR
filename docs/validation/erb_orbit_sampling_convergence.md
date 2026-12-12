@@ -147,6 +147,88 @@ This changed the AE8 split at 1.5 MeV but not the full-band integrals
 on the four tracks compared with archived IRENE Mean. The regression uses
 the input coordinates directly; no Fortran or IRENE runtime is required.
 
+### Can another E.3 triple recover the missing intervals? (2026-12-12)
+
+**No, on the tested tracks.** At each missing position count *all* L
+shells that can supply this B/B0, not just adjacent shells. For a shell
+to qualify, its ratio grid must bracket the ratio with three nodes or
+include it exactly. At least three qualifying shells, with at least one
+strictly below and one strictly above L, are necessary and sufficient
+for an enclosing triple. This test does not assume a nearest-neighbor
+rule. It found **zero** additional positions in each of the four tables
+on all 88,480 midpoint visits (10 turns, node 0°; LEO 92/184/368/560/1120,
+GEO 572/1144/2288 and HEO 360/720/1440 steps/turn). No failed traces.
+
+Concrete reproduction for a methodology query: LEO, N=1120, midpoint
+index 10883 (zero based), proton MIN, L=2.995294513160401,
+B/B0=23.79385361417298. In A.2.1 (printed pp. 55–56) the last ratios
+at L=2.8 and 3.0 are 21.901 and 27.816. No shell below the query L
+reaches the required ratio. A straight chord between these endpoints
+would reach 27.677, but this does not establish a lower shell for E.3.
+The last row at L=2.8 still has 15000 cm⁻² s⁻¹ MeV⁻¹ at 0.2 MeV.
+What rule gives the flux at this point, and what is its check value?
+
+Section 5.1 and Appendix A, printed p. 93, distinguish the parent AE8/AP8
+integral maps from the OST **differential omnidirectional** data. The
+proton tables A.2.1 and A.2.2 include refinements at L ≤ 1.5. The first
+shells are L=1.14 for protons and 1.2 for electrons (pp. 15, 30, 45, 69).
+The [Kuznetsov & Nikolayeva model](https://doi.org/10.1134/S0010952512010054)
+matches the description of the pitch-angle study, but p. 93 does not
+identify a version or give a reconstruction procedure. The authors'
+abstract concerns **directional** equatorial proton spectra for quiet
+near-minimum conditions, 0.03–140 MeV and L=1.14–1.4. This does not
+authorize a MAX table, 300 MeV values, values below L=1.14, or a zero
+boundary. No formula from that publication enters the OST calculation.
+
+For a sensitivity test only, evaluate the bundled integral maps at the
+**same OST magnetic coordinates**, not the historical-field profile.
+For each particle and state separately, put D = I(>Elo) − I(>Ehi).
+Report 100 × sum(D on positions without OST support) / sum(D on all
+in-range positions), with equal time weights. No solar mixing, duration
+factor, differentiation or replacement flux. Reject a band if its total
+is zero or an individual difference is negative. Count magnetic failures
+and out-of-map samples separately. The straight line between the two
+last B/B0 rows is used only to label gaps inside vs beyond a local strip;
+neither the numerator nor denominator depends on this geometric split.
+
+| Orbit | Map | Steps/turn | Full band MIN / MAX, % | Upper band MIN / MAX, % |
+|---|---|---:|---:|---:|
+| LEO | AP8 | 1120 | 47.59 / 49.47 | 64.86 / 82.00 |
+| LEO | AE8 | 1120 | 40.64 / 29.45 | 23.24 / 11.54 |
+| HEO | AP8 | 1440 | 0.0120 / 0.0094 | 40.62 / 52.01 |
+| HEO | AE8 | 1440 | 0.0073 / 0.0216 | 0 / 0 |
+
+Full and upper bands: 0.2–300 and 125–300 MeV for protons; 0.16–6.5
+and 5.5–6.5 MeV for electrons. Each entry gives two solar states, not
+the quotient of MIN by MAX. On GEO (2288 steps/turn) no OST positions
+are missing and the upper-band map denominators vanish (undefined %).
+These percentages are **neither an error estimate nor a correction to
+OST**. Unlike the preceding geographic comparison, there is no second
+magnetic solver here, and each map is compared to its own table mask.
+
+Outside the map input limits: LEO 125 proton / 3110 electron samples,
+HEO 713 / 765, GEO 0 / 0. Passing the input limits does not prove
+contour support. In each AP8 state, positions beyond the last populated
+L row (13516/2048) supply 0% of the full band on LEO, about 9.33% on
+HEO and 100% on GEO. They supply 0% of the upper band on LEO and HEO.
+These are raw map outputs; do not use them as a GEO accuracy reference.
+
+On LEO, for AP8 MIN / MAX, gaps *inside* the local strip at L > 1.5
+account for 46.27 / 47.86% of the full band (257 / 253 positions).
+In contrast, all gaps at L ≤ 1.5 account for 55.57 / 68.69% of the
+upper band and only 1.07 / 1.23% of the full band. Replacing the
+whole missing region with zero or using raw AP8 to fill the corrected
+low shells would have no basis in the cited OST procedure.
+
+Repeat with new output names. For other step counts change the integer
+after `--map-gaps`. All files remain local; no API or IRENE is needed.
+
+```text
+python -m scripts.check_erb_boundaries --orbit LEO --map-gaps 1120 --workers 3 --output outputs/leo-gaps.json
+python -m scripts.check_erb_boundaries --orbit HEO --map-gaps 1440 --workers 2 --output outputs/heo-gaps.json
+python -m scripts.check_erb_boundaries --orbit GEO --map-gaps 2288 --output outputs/geo-gaps.json
+```
+
 ### Boundary interpolation challenge (2026-12-12)
 
 **Decision: keep v4 partial.** OST 134-1044-2007, Appendix E, pp. 116–117,
