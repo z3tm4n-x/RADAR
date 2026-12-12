@@ -155,6 +155,54 @@ Jensen–Cain 1960 for AE8 MIN/MAX and AP8 MIN; GSFC 12/66 extrapolated
 to 1970 for AP8 MAX. Changing the denominator does not resolve that issue.
 Do not use these results to fill OST gaps.
 
+## McIlwain L and historical fields (diagnostic only)
+
+Run `python -m scripts.check_radbelt_mcilwain --case leo370 --include-native --output outputs/lm.json`
+in an isolated **offline** validation environment with SpacePy 0.8.0
+(IRBEM b334492). The normal RADAR environment does not require SpacePy.
+Use leo500, geo36000 or high42000 for the remaining cases. Scale 2 or 4
+refines both axes. Omit --include-native to test the field change alone.
+
+Three variants at the same GEO positions:
+
+1. Native v4 minimum-B proxy, IGRF-1985.
+2. McIlwain Lm from IRBEM, still IGRF-1985. No external field. In this
+   IRBEM revision, year 1984 + day 366 / 366 selects 1985.0. Local B
+   agreed with RADAR within 1.1e-10 nT on shared traces.
+3. Same Lm procedure, Jensen–Cain 1960 for both electron states and proton
+   MIN, GSFC 12/66 updated to 1970 for proton MAX (Table 9-1 above).
+
+Follow [IRBEM fly-in](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/AE8_AP8.f#L112-L171):
+reject missing Lm before abs; count negative finite Lm separately;
+B/B0 = B_local[nT] × |Lm|³ / 31165.3, not B_local/Bmin.
+The experiment uses the nominal constant in double precision. For a bitwise
+Fortran check the single-precision literal becomes 31165.30078125.
+Keep the same RADAR ASC maps, ratio floor, bin edges and zero convention.
+This is not a switch to IRBEM's domain masks or differential operator.
+
+Relative change in the sum of differential fluence times **actual bin
+width**, on the v4 grid. The second percentage is relative to variant 2,
+not variant 1. Do not add the percentages. Full-duration denominator also
+on common traces. No new authorization of the edge bins or of the AP8
+interpolation beyond the last populated L row.
+
+| km / deg | Traces common to all / 1800 | p 1→2 | p 2→3 | e 1→2 | e 2→3 |
+|---|---:|---:|---:|---:|---:|
+| 370 / 97 | 1746 | −3.46% | −84.29% | −2.13% | −53.76% |
+| 500 / 98 | 1742 | −1.57% | −75.55% | −2.50% | −46.96% |
+| 36000 / 0 | 1800 | +33.11% | −5.05% | +3.44% | −1.05% |
+| 42000 / 51.7 | 1800 | +37.53% | −1.98% | +5.37% | −0.31% |
+
+On these four grids taking the intersection did not change any reported
+bin. Keeping only complete bins below 300 MeV for p and 7 MeV for e
+changed neither conclusion. With 200 × 144 samples instead of 50 × 36,
+the 2→3 change in full-grid fluence was −84.58% / −53.95% (p/e) at
+370 km and −75.60% / −47.38% at 500 km. This is a sensitivity test;
+individual peaks are **not** demonstrated converged. These are differences
+between models, not errors against a physical standard. Keep v4 unchanged;
+a new coordinate backend would need separate versioning, map support
+masks, independent validation and an offline distribution decision.
+
 ## Recheck of OST v3, 2026-12-12
 
 **Decision: the 48×36 production grid is not converged; the adaptive
