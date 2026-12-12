@@ -18,7 +18,7 @@ from radar.core.units import Unit
 from radar.data.audit import normative_resource_paths_for_profile
 from radar.erb import ErbModelInput, IreneErbModel, IreneError, OstErbModel, irene, irene_cli
 from radar.erb.constants import ERB_SECONDS_PER_YEAR
-from radar.erb.irene_cli import IreneSamples
+from radar.erb.irene_io import IreneSamples
 from radar.erb.output_tables import erb_product_output_tables
 from radar.model_registry import source_model_instances_for_config
 from radar.pipelines.erb import calculate_erb_pipeline
@@ -108,14 +108,15 @@ def _simulate(positions, proton, electron, *, home):
         flux = np.full((len(positions), len(grid)), value)
         flux[0] *= 3.0
         flux[-1] = 0.0
-        valid = np.arange(len(positions)) != len(positions) - 1
-        return IreneSamples(flux, valid, "a" * 64, "b" * 64)
+        lm = np.full(len(positions), 2.0)
+        lm[-1] = -1.0e31
+        return IreneSamples(flux, lm, lm == -1.0e31, "a" * 64, "b" * 64)
 
     return samples(proton, 2.0), samples(electron, 5.0)
 
 
 @pytest.mark.parametrize("years", [1, 5])
-def test_time_basis_and_partial_trace_denominator(monkeypatch, years):
+def test_time_basis_and_full_window_denominator(monkeypatch, years):
     monkeypatch.setattr(irene, "run_irene", _simulate)
     result = IreneErbModel(steps_per_orbit=2).calculate(ErbModelInput(config(years)))
     assert len(result.products) == 6
@@ -135,6 +136,31 @@ def test_time_basis_and_partial_trace_denominator(monkeypatch, years):
     tables = erb_product_output_tables(result.products)
     assert all("IRENE" in t.title and "19" in t.title for t in tables)
     assert "не экстремум" in tables[1].title
+
+
+@pytest.mark.parametrize("lm", [-1.0e31, -1.7, 0.0])
+def test_single_angle_diagnostic_does_not_veto_native_mean_or_peak(monkeypatch, lm):
+    def run(*args, **kwargs):
+        samples = _simulate(*args, **kwargs)
+        for data in samples:
+            data.lm90[:] = lm
+            data.missing_pair90[:] = True
+        return samples
+
+    monkeypatch.setattr(irene, "run_irene", run)
+    result = IreneErbModel(steps_per_orbit=2).calculate(ErbModelInput(config(1)))
+    mean, peak, cumulative = result.spectra[:3]
+    np.testing.assert_allclose(mean.y, 2.1)
+    np.testing.assert_allclose(peak.y, 6.0)
+    np.testing.assert_allclose(cumulative.y, 2.1 * ERB_SECONDS_PER_YEAR)
+    metadata = dict(peak.transformation_chain[0].parameters)
+    assert metadata["irene_flux_samples"] == "20"
+    assert metadata["irene_lm_positive_90"] == "0"
+    assert metadata["irene_lm_fill_90"] == ("20" if lm == -1.0e31 else "0")
+    assert metadata["irene_lm_other_90"] == ("0" if lm == -1.0e31 else "20")
+    assert metadata["irene_nonzero_missing_pair_90"] == "19"
+    assert metadata["irene_zero_vectors"] == "1"
+    assert all(s.completeness is SpectrumCompleteness.INCOMPLETE for s in result.spectra)
 
 
 @pytest.mark.parametrize("mode", list(AssessmentMode))
@@ -170,7 +196,9 @@ def test_pipeline_respects_requested_mode(monkeypatch, mode):
         assert dict(p.spectrum.transformation_chain[0].parameters)["irene_version"] == "1.58.001"
     assert result.shielded_products
     for table in result.calculation_result.output_tables:
-        assert dict(table.metadata)["irene_valid_samples"] == "19"
+        assert dict(table.metadata)["irene_flux_samples"] == "20"
+        assert dict(table.metadata)["irene_lm_positive_90"] == "19"
+        assert "irene_valid_samples" not in dict(table.metadata)
     with pytest.raises(ValueError, match="incomplete"):
         result.production_release_products()
 

@@ -82,8 +82,12 @@ def _trace_qualifier(metadata: Mapping[str, str]) -> str:
             "sampled_mean_map_envelope": "максимум по точкам карт Mean, не экстремум за САС",
             "stationary_window_mean_times_mission_seconds": "оценка за САС по среднему за 10 витков",
         }.get(metadata["irene_operator"], "среднее за 10 витков")
-        n = metadata["irene_valid_samples"]
         total = metadata["irene_total_samples"]
+        if "irene_flux_samples" in metadata:
+            count = metadata["irene_flux_samples"]
+            lm = metadata["irene_lm_positive_90"]
+            return f" (IRENE: {note}; поток {count}/{total} точек; Lm > 0 при 90°: {lm}/{total})"
+        n = metadata["irene_valid_samples"]  # Historical Mean v1.
         return f" (IRENE: {note}; допустимый Lm в {n} из {total} точек)"
     if "radbelt_required_maps" in metadata:
         if metadata["radbelt_trace_support"] == "unavailable":

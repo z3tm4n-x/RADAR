@@ -2,12 +2,43 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 
 import numpy as np
 
 IRENE_VERSION = "1.58.001"
+_UNDEFINED = -1.0e31  # IRENE User's Guide, Appendix E, p. 83 (AdiabatOut).
+
+
+@dataclass(frozen=True)
+class IreneSamples:
+    """Validated omnidirectional rows and independent 90-degree diagnostics."""
+
+    flux: np.ndarray
+    lm90: np.ndarray
+    missing_pair90: np.ndarray
+    flux_sha256: str
+    adiabat_sha256: str
+
+    @property
+    def positive_lm90(self) -> np.ndarray:
+        # Only for diagnostics and replay of the historical three-model mask.
+        return (self.lm90 > 0) & (self.lm90 < 1.0e30)
+
+    def diagnostics(self) -> dict[str, int]:
+        positive = np.any(self.flux > 0, axis=1)
+        fill = self.lm90 == _UNDEFINED
+        return {
+            "lm_positive_90": int(self.positive_lm90.sum()),
+            "lm_fill_90": int(fill.sum()),
+            "lm_other_90": int(np.count_nonzero(~fill & ~self.positive_lm90)),
+            "nonzero_lm_fill_90": int(np.count_nonzero(positive & fill)),
+            "missing_pair_90": int(self.missing_pair90.sum()),
+            "nonzero_missing_pair_90": int(np.count_nonzero(positive & self.missing_pair90)),
+            "zero_vectors": int(np.count_nonzero(~positive)),
+        }
 
 
 def _read_table(
@@ -43,15 +74,15 @@ def _read_table(
     return data[:, 4:], hashlib.sha256(raw).hexdigest(), lines[:header_count]
 
 
-def read_irene(
+def read_irene_samples(
     folder: Path,
     name: str,
     positions: np.ndarray,
     energies: tuple[float, ...],
     *,
     differential: bool = False,
-) -> tuple[np.ndarray, np.ndarray, dict[str, str | int]]:
-    """Never infer zero flux from an invalid IRENE Lm (e.g. -1e31)."""
+) -> IreneSamples:
+    """Validate all flux rows independently of the diagnostic coordinates."""
     version = IRENE_VERSION
     if name not in ("AP9", "AE9"):
         raise ValueError("Unsupported IRENE particle model.")
@@ -106,14 +137,29 @@ def read_irene(
     )
     if not np.all(aux[:, 0] == 90):
         raise ValueError(f"{name}: expected 90 degree trace diagnostics")
-    lm = aux[:, 7]
-    valid = (lm > 0) & (lm < 1.0e30)
+    # K, Phi and Hmin are columns 8, 9 and 11 after MJD and GEO xyz.
+    # AdiabatOut reports only one pitch angle, not a model validity flag.
+    missing = (aux[:, 8] == _UNDEFINED) | ((aux[:, 9] == _UNDEFINED) & (aux[:, 11] == _UNDEFINED))
+    return IreneSamples(flux, aux[:, 7], missing, sha, aux_sha)
+
+
+def read_irene(
+    folder: Path,
+    name: str,
+    positions: np.ndarray,
+    energies: tuple[float, ...],
+    *,
+    differential: bool = False,
+) -> tuple[np.ndarray, np.ndarray, dict[str, str | int]]:
+    """Preserve the historical positive-Lm comparison, not a flux validity test."""
+    data = read_irene_samples(folder, name, positions, energies, differential=differential)
+    flux, valid = data.flux, data.positive_lm90
     return (
         flux,
         valid,
         {
-            "flux_sha256": sha,
-            "adiabat_sha256": aux_sha,
+            "flux_sha256": data.flux_sha256,
+            "adiabat_sha256": data.adiabat_sha256,
             "nonzero_without_lm": int(np.count_nonzero(np.any(flux[~valid] != 0, axis=1))),
         },
     )

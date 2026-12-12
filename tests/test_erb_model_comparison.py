@@ -7,6 +7,7 @@ import pytest
 
 from radar.erb.field import ErbFieldLineSample
 from radar.erb.irbem import GSFC70, JC60, Track
+from radar.erb.irene_io import read_irene_samples
 from radar.erb.model import OstErbModel
 from scripts import check_erb_models as audit
 
@@ -69,6 +70,45 @@ def test_native_differential_can_increase_but_is_not_an_integral(tmp_path):
     _write_exports(tmp_path, xyz, edges)
     with pytest.raises(ValueError):
         audit.read_irene(tmp_path, "AP9", xyz, edges, differential=True)
+
+
+def test_diagnostic_pairs_and_historical_mask_are_not_flux_validity(tmp_path):
+    xyz = audit.trajectory("LEO", 4)[1][:6]
+    edges = (.2, .6)
+    _write_exports(tmp_path, xyz, edges, differential=True)
+    path = tmp_path / "AP9_out_adiabat.txt"
+    header = "\n".join(path.read_text(encoding="ascii").splitlines()[:12])
+    a = np.loadtxt(path, delimiter=",")
+    a[0, 11] = -1.e31
+    a[1, 11] = -1.5
+    a[2, 12] = -1.e31  # K absent
+    a[3, [13, 15]] = -1.e31  # neither Phi nor Hmin
+    a[4, 13] = -1.e31  # Hmin alone with K is a reported pair
+    a[4, 15] = -340.
+    np.savetxt(path, a, delimiter=",", comments="", header=header)
+    data = read_irene_samples(tmp_path, "AP9", xyz, edges, differential=True)
+    assert data.diagnostics() == {
+        "lm_positive_90": 3, "lm_fill_90": 2, "lm_other_90": 1,
+        "nonzero_lm_fill_90": 1, "missing_pair_90": 2,
+        "nonzero_missing_pair_90": 2, "zero_vectors": 1,
+    }
+    flux, old_mask, _ = audit.read_irene(tmp_path, "AP9", xyz, edges, differential=True)
+    np.testing.assert_array_equal(flux, data.flux)
+    assert old_mask.tolist() == [False, False, True, True, True, False]
+
+
+@pytest.mark.parametrize("value", [-1.e31, np.nan, np.inf, -1.])
+def test_bad_native_value_is_not_a_zero_or_diagnostic_fill(tmp_path, value):
+    xyz = audit.trajectory("LEO", 4)[1][:3]
+    edges = (.2, .6)
+    _write_exports(tmp_path, xyz, edges, differential=True)
+    path = tmp_path / "AP9_out_mean_flux.txt"
+    header = "\n".join(path.read_text(encoding="ascii").splitlines()[:14])
+    a = np.loadtxt(path, delimiter=",")
+    a[-1, -1] = value
+    np.savetxt(path, a, delimiter=",", comments="", header=header)
+    with pytest.raises(ValueError):
+        read_irene_samples(tmp_path, "AP9", xyz, edges, differential=True)
 
 
 def test_same_positions_time_and_channels_required(tmp_path):

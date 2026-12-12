@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -12,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from radar.erb.irene_io import read_irene
+from radar.erb.irene_io import IreneSamples, read_irene_samples
 
 IRENE_HOME_VARIABLE = "RADAR_IRENE_HOME"
 # Baseline of the x64 distribution used for the paired integral comparisons.
@@ -64,14 +63,6 @@ def verify_installation(home: Path | None = None) -> Path:
         except OSError as exc:
             raise IreneError(f"Missing or unreadable local IRENE file: {name}") from exc
     return root
-
-
-@dataclass(frozen=True)
-class IreneSamples:
-    flux: np.ndarray
-    valid: np.ndarray
-    flux_sha256: str
-    adiabat_sha256: str
 
 
 def _database_path(root: Path, work: Path) -> str:
@@ -141,14 +132,9 @@ OrbitFile: points.csv
     ):
         raise IreneError(f"{name}: IRENE did not finish cleanly ({job.returncode}): {log[-500:]}")
     try:
-        flux, valid, provenance = read_irene(work, name, positions, energies, differential=True)
+        return read_irene_samples(work, name, positions, energies, differential=True)
     except (OSError, ValueError) as exc:
         raise IreneError(f"{name}: invalid IRENE output: {exc}") from exc
-    if not valid.any() or provenance["nonzero_without_lm"]:
-        raise IreneError(f"{name}: invalid IRENE magnetic trace coverage.")
-    return IreneSamples(
-        flux, valid, str(provenance["flux_sha256"]), str(provenance["adiabat_sha256"])
-    )
 
 
 def run_irene(

@@ -21,8 +21,8 @@ from radar.core.types import (
 )
 from radar.core.units import Unit
 from radar.erb.constants import ERB_SECONDS_PER_YEAR
-from radar.erb.irene_cli import IreneSamples, run_irene
-from radar.erb.irene_io import IRENE_VERSION
+from radar.erb.irene_cli import run_irene
+from radar.erb.irene_io import IRENE_VERSION, IreneSamples
 from radar.erb.model import ErbModelInput, ErbModelResult, _erb_product, _erb_spectrum
 from radar.erb.orbit import ErbOrbitSample
 from radar.erb.trajectory import TRACK_ORBITS, recommended_erb_steps, sample_erb_trajectory
@@ -77,7 +77,7 @@ class IreneErbModel:
 
     model = "irene_ae9_ap9"
     document = IRENE_DOCUMENT
-    version = f"irene_{IRENE_VERSION}_mean_v1"
+    version = f"irene_{IRENE_VERSION}_mean_v2"
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -120,7 +120,8 @@ class IreneErbModel:
             (Particle.ELECTRON, "AE9", AE9_MEV, electron),
         ):
             support = (
-                ("irene_valid_samples", str(int(data.valid.sum()))),
+                ("irene_flux_samples", str(len(data.flux))),
+                *((f"irene_{key}", str(value)) for key, value in data.diagnostics().items()),
                 ("irene_flux_sha256", data.flux_sha256),
                 ("irene_adiabat_sha256", data.adiabat_sha256),
             )
@@ -145,14 +146,17 @@ class IreneErbModel:
         seconds: float,
         parameters: tuple[tuple[str, str], ...],
     ) -> list[SpectrumProduct]:
-        retained = data.flux[data.valid]
         n = len(data.flux)
-        # Missing traces are not observations of zero and never shorten the denominator.
-        mean = retained.sum(axis=0) / n
-        peak = retained.max(axis=0)
+        # The CLI supplied an omnidirectional value at every time. AdiabatOut
+        # at a single pitch angle cannot mask those values or change time weights.
+        mean = data.flux.mean(axis=0)
+        peak = data.flux.max(axis=0)
         reasons = ["IRENE Mean: ten-orbit engineering preview; not an OST ERB product."]
-        if len(retained) < n:
-            reasons.append(f"{name}: valid Lm at {len(retained)}/{n} samples; partial coverage.")
+        if not data.positive_lm90.all():
+            reasons.append(
+                f"{name}: positive diagnostic Lm at 90 deg for {data.positive_lm90.sum()}/{n} "
+                "samples; no flux rows dropped. Physical coverage not verified."
+            )
         outputs = []
         for kind, quantity, unit, suffix, values, operator in (
             (
@@ -161,7 +165,7 @@ class IreneErbModel:
                 Unit.DIFFERENTIAL_FLUX,
                 "mean_flux",
                 mean,
-                "valid_sum_over_total_samples",
+                "native_omnidirectional_mean_all_samples",
             ),
             (
                 RadiationProductKind.MAXIMUM_FLUX,
