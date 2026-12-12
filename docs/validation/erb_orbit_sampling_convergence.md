@@ -418,6 +418,85 @@ coverage. All eight ERB tables per mode were incomplete. Required
 coordinates covered 1432/1728 proton positions for peak, 1425/1728
 for cumulative and 1087/1728 for electrons in both modes.
 
+## Three-model track comparison
+
+12 December 2026. **Diagnostic, INCOMPLETE.** OST Appendix A v4 with its
+own D.2.6 split, McIlwain v5 with historical fields, and local IRENE
+1.58.001 [Mean](https://www.vdl.afrl.af.mil/programs/ae9ap9/modes.php).
+Same geographic track, not identical magnetic fields or solar physics.
+Ten consecutive revolutions, equal-time midpoints from 2026-01-01 UTC,
+initial node longitude and argument of perigee 0°. LEO 400 km / 51.6°,
+GEO 35786 km / 0°, HEO 500–39700 km / 63.4°. The five-year mean-cycle
+mission sets the OST and v5 MAX weight (0.337188434696); IRENE has
+no such weight. No duration or 4π factor. This is neither a five-year
+ephemeris, a peak, nor a change to the default 48×36 ensemble.
+
+Pre-shielding omnidirectional **contributions**, cm⁻² s⁻¹, in 0.2–300 MeV
+for p and 0.16–6.5 MeV for e. Only positions supporting both OST states,
+both v5 states within their L limits, and positive non-sentinel IRENE Lm.
+Divide by the **original** position count throughout. The final column is
+the share of IRENE's own valid band outside the OST two-state support,
+not the percentage missing from OST. No gap filling.
+
+| Orbit | Particle | Common / total | OST | AE8/AP8 v5 | AE9/AP9 | Outside OST pair |
+|---|---|---:|---:|---:|---:|---:|
+| LEO | p | 283 / 11200 | 277.95 | 65.25 | 35.05 | 56.845% |
+| LEO | e | 552 / 11200 | 8950.04 | 5576.60 | 29306.62 | 25.040% |
+| GEO | p | 22880 / 22880 | 1133934 | 1198819 | 849774 | 0% |
+| GEO | e | 22880 / 22880 | 17147294 | 19239971 | 14583389 | 0% |
+| HEO | p | 12904 / 14400 | 809831 | 857917 | 699442 | 0.034% |
+| HEO | e | 13185 / 14400 | 9575802 | 10294678 | 9285629 | 0.040% |
+
+Integrate the OST mean differential spectrum between its ten native nodes
+(local power law, linear at a zero endpoint). For v5, evaluate RADAR's
+integral maps **directly at those thresholds**, not an interpolation of
+its regular bin centres. For IRENE use Integral output. Difference adjacent
+thresholds after averaging. No extrapolation above the last edge. Mean
+spectra with rising cumulative pairs are rejected, local v5 rises counted.
+Zero bands do not have a normalized shape. All GEO AP8 positions are
+beyond the last populated L row even though they pass the wrapper limits.
+Agreement of masks or totals does not establish physical accuracy.
+
+### Resolution and replay
+
+Double steps per revolution: LEO 560→1120, GEO 1144→2288, HEO 720→1440.
+For each model's **own available** contribution, relative to the finer
+value, the OST band / largest positive channel change (%) was:
+
+| Orbit | Protons | Electrons |
+|---|---:|---:|
+| LEO | 4.596 / 6.316 | 0.794 / 1.482 |
+| GEO | <0.001 / <0.001 | <0.001 / <0.001 |
+| HEO | 0.00019 / 17.742 | 0.00269 / 0.736 |
+
+On HEO, OST 125–300 MeV changed from 0.43171 to 0.36666 cm⁻² s⁻¹.
+Restricting to the three-way intersection increased that change to
+20.82%. Outside the OST pair lies 22.13% of AP9's 12.5–300 MeV band
+on the fine HEO track (14.74% on the coarse track, not converged),
+despite only 0.034% for 0.2–300 MeV on the fine track. On LEO those shares are 63.94% and
+56.84%. The time-support issue is energy dependent. Do not equate this
+test to convergence of individual maxima or shielded spectra.
+
+Use the optional v5 dependency above. Example for one grid:
+
+```text
+python -m scripts.check_erb_models --orbit LEO --steps 1120 --positions --output points.csv
+python -m scripts.check_erb_models --orbit LEO --steps 1120 --irene EXPORTS --output audit.json
+```
+
+Between commands run local IRENE for AP9 and AE9 on the exported MJD,
+GEO Cartesian km CSV, comma delimiter in and out. Use FluxType Integral,
+FluxOut Mean, AdiabatOut true (90°) and output basenames AP9_out.txt and
+AE9_out.txt. Energy thresholds in MeV: p 0.2,0.6,1.25,3,5,12.5,30,50,125,300;
+e 0.16,0.35,0.6,0.9,1.5,2.5,3.5,4.5,5.5,6.5. Keep the four generated
+`*_out_mean_flux.txt` and `*_out_adiabat.txt` files together. The script
+only reads these exports. It checks row count, time, coordinates, units,
+version, species, thresholds and monotonicity and records file hashes.
+The JSON distinguishes `available`, `common89` (without OST restriction)
+and `common` (all three). Each `bins` value is a channel integral. Index i
+in `fraction9_outside_ost_pair_to_last_edge` runs from threshold i to
+the last threshold, not just to i+1. A zero denominator yields null.
+
 ## Recheck of OST v3, 2026-12-12
 
 **Decision: the 48×36 production grid is not converged; the adaptive
