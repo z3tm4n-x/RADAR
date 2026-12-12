@@ -40,7 +40,12 @@ from radar.erb.appendix_e import (
     fit_ost_erb_proton_integral_approximation,
     integrate_differential_flux_tail_power_law,
 )
-from radar.erb.constants import DEFAULT_IGRF_EPOCH, EARTH_REFERENCE_RADIUS_KM, ERB_SECONDS_PER_YEAR
+from radar.erb.constants import (
+    DEFAULT_IGRF_EPOCH,
+    EARTH_REFERENCE_RADIUS_KM,
+    ERB_DIPOLE_MOMENT_GAUSS,
+    ERB_SECONDS_PER_YEAR,
+)
 from radar.erb.field import (
     ErbFieldLineSample,
     ost_l_shell_b_over_b0_for_orbit,
@@ -54,7 +59,7 @@ from radar.erb.ost_tables import (
     OstErbTableSet,
     load_ost_erb_appendix_a_tables,
 )
-from radar.erb.radbelt import RADBELT_LOG_BIN_RATIO, RadbeltAscMap
+from radar.erb.radbelt import RADBELT_L_CAP, RADBELT_LOG_BIN_RATIO, RadbeltAscMap
 from radar.erb.refinement import ErbRefinement, RefinedOrbit
 from radar.erb.resources import load_ae8_ap8_radbelt_maps, load_igrf14_coefficients
 from radar.solar_activity.model import (
@@ -83,6 +88,10 @@ AE8_AP8_MAP_DATASET_REFS = {
 }
 AE8_AP8_PROVISIONAL_REASON = (
     "AE8/AP8 RADBELT maps have no retained immutable upstream provenance"
+)
+AE8_AP8_COORDINATE_REASON = (
+    "AE8/AP8 uses a common IGRF minimum-B proxy, not McIlwain L with "
+    "the reference magnetic field of each map"
 )
 OST_ERB_ORBIT_SAMPLING_CONVERGENCE_REASON = (
     "OST ERB orbit sampling convergence below 1% has not been established "
@@ -1036,7 +1045,7 @@ class Ae8Ap8ErbModel:
 
     model: str = "ae8_ap8_radbelt_model"
     document: str = AE8_AP8_RADBELT_REFERENCE
-    version: str = "ae8_ap8_radbelt_asc_v3"
+    version: str = "ae8_ap8_radbelt_asc_v4"
     solar_mode: Ae8Ap8SolarMode = "cosrad"
     peak_state: OstErbPeakState = "worst"
     anomaly_samples: int = 48
@@ -1147,13 +1156,14 @@ class Ae8Ap8ErbModel:
         maximum_map: RadbeltAscMap,
         worst_map: RadbeltAscMap,
         field_line_samples: tuple[ErbFieldLineSample, ...],
+        trace_metadata: tuple[tuple[str, str], ...],
+        trace_reasons: tuple[str, ...],
         fraction_max: float,
         mission_seconds: float,
     ) -> tuple[tuple[SpectrumProduct, ...], tuple[ErbIntegralSpectrum, ...]]:
         energy_count = len(energies_mev)
         mean_accumulator = [0.0 for _ in range(energy_count)]
         maximum_flux = tuple(0.0 for _ in range(energy_count))
-        valid_count = 0
 
         for field_line_sample in field_line_samples:
             if not field_line_sample.valid:
@@ -1189,14 +1199,15 @@ class Ae8Ap8ErbModel:
                 peak_flux = _max_vector(minimum_flux, maximum_state_flux)
 
             maximum_flux = _max_vector(maximum_flux, peak_flux)
-            valid_count += 1
 
-        mean_flux = _divide_vector(mean_accumulator, valid_count)
+        # Equal-time nodes on equally weighted orientations. Failed traces
+        # leave terms unknown; never redistribute their weight to the rest.
+        mean_flux = _divide_vector(mean_accumulator, len(field_line_samples))
         fluence = _multiply_vector(mean_flux, mission_seconds)
 
         particle_label = particle.value
         model_prefix = f"{self.model}:{particle_label}"
-        incomplete_reasons = [AE8_AP8_PROVISIONAL_REASON]
+        incomplete_reasons = [AE8_AP8_PROVISIONAL_REASON, AE8_AP8_COORDINATE_REASON, *trace_reasons]
         if self.maps is not None:
             incomplete_reasons.append(
                 "caller-supplied RADBELT maps are not tied to the bundled integrity manifest"
@@ -1224,6 +1235,7 @@ class Ae8Ap8ErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ae8_ap8_orbit_spectrum",
+            sampling_parameters=trace_metadata,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=tuple(incomplete_reasons),
         )
@@ -1240,6 +1252,7 @@ class Ae8Ap8ErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ae8_ap8_orbit_spectrum",
+            sampling_parameters=trace_metadata,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=tuple(incomplete_reasons),
         )
@@ -1256,9 +1269,14 @@ class Ae8Ap8ErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ae8_ap8_orbit_spectrum",
+            sampling_parameters=trace_metadata,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=tuple(incomplete_reasons),
         )
+        qualifier = {
+            "partial_contribution": " (traced contribution only)",
+            "unavailable": " (no valid traces; unavailable)",
+        }.get(dict(trace_metadata)["radbelt_trace_support"], "")
         mean_integral_spectrum = ErbIntegralSpectrum(
             energies_mev=energies_mev,
             integral_flux_gt_e=integrate_differential_flux_tail_power_law(
@@ -1268,7 +1286,7 @@ class Ae8Ap8ErbModel:
             particle=particle,
             model=f"{model_prefix}:mean_integral_flux",
             document=self.document,
-            label=f"AE8/AP8 RADBELT {particle_label} mean integral flux",
+            label=f"AE8/AP8 RADBELT {particle_label} mean integral flux{qualifier}",
         )
 
         return (
@@ -1297,6 +1315,40 @@ class Ae8Ap8ErbModel:
 
         maps = self._maps()
         field_line_samples = self._field_line_samples(model_input)
+        total = len(field_line_samples)
+        if not total:
+            raise ValueError("AE8/AP8 requires a non-empty orbit sample grid.")
+        failed = sum(not sample.valid for sample in field_line_samples)
+        support = "covered"
+        reasons = [reason for s in field_line_samples for reason in s.incomplete_reasons]
+        if failed:
+            support = "unavailable" if failed == total else "partial_contribution"
+            reasons.append(
+                f"AE8/AP8 magnetic-coordinate tracing failed for {failed}/{total} orbit samples; "
+                "missing fluxes are unknown, not zero"
+            )
+        # A decreasing field at the step limit can already imply a proxy
+        # L beyond TRARA1's clamp. Do not assign coordinates or query a map
+        # for that point: neither the equator nor McIlwain L was determined.
+        cap_b_nt = ERB_DIPOLE_MOMENT_GAUSS * 1.0e5 / RADBELT_L_CAP**3
+        failed_at_cap = sum(
+            s.trace_end_b_nt is not None and s.trace_end_b_nt <= cap_b_nt
+            for s in field_line_samples
+        )
+        traced_at_cap = sum(s.valid and s.l_shell >= RADBELT_L_CAP for s in field_line_samples)
+        if failed_at_cap or traced_at_cap:
+            reasons.append(
+                f"RADBELT L input limit {RADBELT_L_CAP:g} reached by {traced_at_cap} traced "
+                f"and {failed_at_cap} unfinished paths (minimum-B proxy, not a physical cutoff)"
+            )
+        trace_reasons = tuple(dict.fromkeys(reasons))
+        trace_metadata = (
+            ("radbelt_trace_support", support),
+            ("radbelt_l_input_cap", str(RADBELT_L_CAP)),
+            ("radbelt_traced_at_or_above_cap", str(traced_at_cap)),
+            ("radbelt_failed_at_or_above_cap", str(failed_at_cap)),
+            *_field_line_coverage_metadata(prefix="radbelt", field_line_samples=field_line_samples),
+        )
 
         solar_activity = _erb_solar_activity(
             model_input=model_input,
@@ -1319,6 +1371,8 @@ class Ae8Ap8ErbModel:
             maximum_map=maps["AP8MAX"],
             worst_map=maps["AP8MIN"],
             field_line_samples=field_line_samples,
+            trace_metadata=trace_metadata,
+            trace_reasons=trace_reasons,
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
         )
@@ -1329,6 +1383,8 @@ class Ae8Ap8ErbModel:
             maximum_map=maps["AE8MAX"],
             worst_map=maps["AE8MAX"],
             field_line_samples=field_line_samples,
+            trace_metadata=trace_metadata,
+            trace_reasons=trace_reasons,
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
         )
@@ -1342,10 +1398,6 @@ class Ae8Ap8ErbModel:
             *electron_integral_spectra,
         )
         spectra = tuple(product.spectrum for product in products)
-        field_line_metadata = _field_line_coverage_metadata(
-            prefix="radbelt",
-            field_line_samples=field_line_samples,
-        )
 
         return ErbModelResult(
             spectra=spectra,
@@ -1374,7 +1426,10 @@ class Ae8Ap8ErbModel:
                 ("peak_state", self.peak_state),
                 ("radbelt_log_bin_ratio", f"{RADBELT_LOG_BIN_RATIO:.12g}"),
                 *solar_activity.metadata,
-                *field_line_metadata,
+                ("radbelt_mean_denominator", str(total)),
+                ("radbelt_mean_weighting", "known_contributions_over_full_grid"),
+                ("radbelt_peak_sampling", "maximum_over_traced_samples"),
+                *trace_metadata,
             ),
         )
 

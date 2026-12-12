@@ -85,6 +85,8 @@ def test_unreached_dipole_minimum_is_explicit_failure(latitude_deg: float) -> No
 def test_dipole_axis_has_no_finite_equator(latitude_deg: float) -> None:
     result = trace_l_shell_b_over_b0(_sample(2.0, latitude_deg), _axial_dipole(), max_steps=32)
     assert not result.valid
+    expected_end = 2 * ERB_DIPOLE_MOMENT_GAUSS * 1e5 / (2 + 32 * 0.06) ** 3
+    assert result.trace_end_b_nt == pytest.approx(expected_end, rel=1e-12)
     assert any("max_steps" in reason for reason in result.incomplete_reasons)
 
 

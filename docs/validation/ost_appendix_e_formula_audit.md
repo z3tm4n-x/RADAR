@@ -58,8 +58,9 @@ the full denominator; the sampled peak remains the maximum among known
 points and is also incomplete. Cumulative fluence applies the declared mission
 duration once. Peak flux has no mission-duration multiplication.
 
-The experimental AE8/AP8 implementation still uses a conditional valid-sample
-mean; this audit does not qualify that profile for normative release.
+The experimental AE8/AP8 v4 [trace check](erb_orbit_sampling_convergence.md#radbelt-trace-coverage-v4)
+uses the same accounting of missing samples. This is a RADAR convention
+for partial contributions, not qualification of AE8/AP8 under Appendix E.
 
 ## Additional interpolation rules and unresolved work
 

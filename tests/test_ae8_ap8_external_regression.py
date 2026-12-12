@@ -261,7 +261,7 @@ def test_current_ae8_ap8_unmocked_integration_keeps_solver_and_provisional_statu
     assert len(result.integral_spectra) == 2
     for spectrum in result.spectra:
         assert spectrum.model_reference is not None
-        assert spectrum.model_reference.version == "ae8_ap8_radbelt_asc_v3"
+        assert spectrum.model_reference.version == "ae8_ap8_radbelt_asc_v4"
         assert spectrum.completeness is SpectrumCompleteness.INCOMPLETE
         assert AE8_AP8_PROVISIONAL_REASON in spectrum.incomplete_reasons
         assert any(value > 0.0 for value in spectrum.y)

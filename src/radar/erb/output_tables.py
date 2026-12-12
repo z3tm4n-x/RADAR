@@ -62,14 +62,26 @@ def _metadata_with(
     return metadata
 
 
-def _appendix_e_support(spectrum: Spectrum1D) -> dict[str, str]:
+def _orbit_support(spectrum: Spectrum1D) -> dict[str, str]:
     """Keep the upstream coverage visible even in a shielded table."""
     for step in spectrum.transformation_chain:
         if step.name == "ost_erb_appendix_a_orbit_spectrum":
             status = dict(step.parameters).get("appendix_e_support")
             if status:
                 return {"appendix_e_support": status}
+        elif step.name == "ae8_ap8_orbit_spectrum":
+            return {k: v for k, v in step.parameters if k.startswith("radbelt_")}
     return {}
+
+
+def _trace_qualifier(metadata: Mapping[str, str]) -> str:
+    if metadata.get("radbelt_trace_support") == "unavailable":
+        return " (нет успешных трасс; нули не являются оценкой потока)"
+    if metadata.get("radbelt_trace_support") == "partial_contribution":
+        count = metadata["radbelt_valid_samples"]
+        total = metadata["radbelt_total_samples"]
+        return f" (неполные данные: успешных трасс {count} из {total})"
+    return ""
 
 
 def _product_metadata(product: SpectrumProduct) -> dict[str, str]:
@@ -77,7 +89,7 @@ def _product_metadata(product: SpectrumProduct) -> dict[str, str]:
 
     metadata = {
         "stage": "source_model",
-        **_appendix_e_support(spectrum),
+        **_orbit_support(spectrum),
         "shielding": ERB_OUTPUT_SHIELDING_NOT_APPLIED,
         "product_kind": product.kind.value,
         "spectrum_quantity": spectrum.quantity.value,
@@ -124,7 +136,7 @@ def erb_product_output_tables(
         qualifier = {
             "partial_contribution": " (только вклад участков с данными)",
             "unavailable": " (нет данных; нули не являются оценкой потока)",
-        }.get(product_metadata.get("appendix_e_support", ""), "")
+        }.get(product_metadata.get("appendix_e_support", ""), _trace_qualifier(product_metadata))
         tables.append(
             spectrum_output_table(
                 table_id=_product_table_id(product),
@@ -179,7 +191,7 @@ def _shielding_metadata(
         if isinstance(result, ErbProtonShieldingResult)
         else result.primary
     )
-    metadata.update(_appendix_e_support(output_spectrum))
+    metadata.update(_orbit_support(output_spectrum))
     if output_spectrum.location is None:
         metadata["location"] = ERB_OUTPUT_LOCATION_BEHIND_SHIELDING
 
@@ -211,9 +223,8 @@ def erb_electron_shielding_output_tables(
         spectrum_output_table(
             table_id="erb_electron_primary_energy_behind_al",
             title=(
-                "????. ????????? "
-                "?? Al-???????. "
-                "????????? CSDA-??????"
+                "ЕРПЗ. Электроны за Al-защитой. Первичный CSDA-спектр"
+                + _trace_qualifier(_orbit_support(result.primary))
             ),
             spectrum=result.primary,
             metadata=_shielding_metadata(result=result, component="primary_csda"),
@@ -244,6 +255,7 @@ def erb_proton_shielding_output_tables(
 ) -> tuple[OutputTable, ...]:
     """Return ERB proton behind-shielding energy spectrum tables."""
 
+    qualifier = _trace_qualifier(_orbit_support(result.total))
     tables = [
         spectrum_output_table(
             table_id="erb_proton_total_energy_behind_al",
@@ -253,7 +265,7 @@ def erb_proton_shielding_output_tables(
                 "\u041f\u043e\u043b\u043d\u044b\u0439 "
                 "\u044d\u043d\u0435\u0440\u0433\u0435\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0439 "
                 "\u0441\u043f\u0435\u043a\u0442\u0440"
-            ),
+            ) + qualifier,
             spectrum=result.total,
             metadata=_shielding_metadata(result=result, component="total"),
         )
@@ -269,7 +281,7 @@ def erb_proton_shielding_output_tables(
                         "\u0437\u0430 Al-\u0437\u0430\u0449\u0438\u0442\u043e\u0439. "
                         "\u041f\u0435\u0440\u0432\u0438\u0447\u043d\u044b\u0439 "
                         "CSDA-\u0441\u043f\u0435\u043a\u0442\u0440"
-                    ),
+                    ) + qualifier,
                     spectrum=result.primary,
                     metadata=_shielding_metadata(result=result, component="primary_csda"),
                 ),
@@ -281,7 +293,7 @@ def erb_proton_shielding_output_tables(
                         "\u041f\u0435\u0440\u0432\u0438\u0447\u043d\u044b\u0439 "
                         "\u0441\u043f\u0435\u043a\u0442\u0440 "
                         "\u0441 survival"
-                    ),
+                    ) + qualifier,
                     spectrum=result.primary_survived,
                     metadata=_shielding_metadata(
                         result=result,
@@ -295,7 +307,7 @@ def erb_proton_shielding_output_tables(
                         "\u0437\u0430 Al-\u0437\u0430\u0449\u0438\u0442\u043e\u0439. "
                         "\u0412\u0442\u043e\u0440\u0438\u0447\u043d\u044b\u0439 "
                         "\u0441\u043f\u0435\u043a\u0442\u0440"
-                    ),
+                    ) + qualifier,
                     spectrum=result.secondary,
                     metadata=_shielding_metadata(result=result, component="secondary"),
                 ),

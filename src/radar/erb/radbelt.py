@@ -7,6 +7,7 @@ import math
 from typing import Iterable
 
 RADBELT_LOG_BIN_RATIO = 10.0**0.1
+RADBELT_L_CAP = 15.6  # TRARA1 input clamp, not a physical boundary of the belts.
 
 
 @dataclass(frozen=True)
@@ -300,7 +301,7 @@ class RadbeltAscMap:
         descriptor = self.descriptor
         escale = float(descriptor[3])
         fscale = float(descriptor[6])
-        xnl = min(15.6, abs(float(l_shell)))
+        xnl = min(RADBELT_L_CAP, abs(float(l_shell)))
         nl = int(xnl * descriptor[4])
         bb0 = max(1.0, float(b_over_b0))
         nb = int((bb0 - 1.0) * descriptor[5])

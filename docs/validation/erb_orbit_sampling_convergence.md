@@ -115,6 +115,46 @@ the largest contributor per energy to expose such concentration. Do not
 substitute either estimator for a missing contribution, assign zero, or
 renormalize by the supported duration.
 
+## RADBELT trace coverage, v4
+
+Only the experimental source changed. In `ae8_ap8_radbelt_asc_v4`, for
+N equally weighted mean-anomaly/RAAN samples and valid traces V:
+
+- mean contribution = sum of the cycle-weighted flux on V divided by N,
+  **not** by |V| as in v3. Fluence multiplies it by mission seconds once;
+- each peak is the maximum over V in its requested solar state convention,
+  without any multiplication by duration or coverage fraction;
+- `radbelt_trace_support` records `covered`, `partial_contribution`, or
+  `unavailable`. With V empty the arrays are placeholders, not zero
+  estimates. A grid with N=0 is invalid. All products remain INCOMPLETE.
+
+Checks on four circular cases (50 × 36, argument 0°, mean cycle beginning
+in the launch year, `solar_mode=ost`, worst peaks, IGRF-1985):
+
+| km / inclination / years | Successful / N | Successful at L≥15.6 | Failed past cap | v4/v3 nonzero mean and fluence |
+|---|---:|---:|---:|---:|
+| 370 / 97° / 8 | 1749/1800 | 159 | 51 | 1749/1800 |
+| 500 / 98° / 10 | 1744/1800 | 138 | 56 | 1744/1800 |
+| 36000 / 0° / 10 | 1800/1800 | 0 | 0 | 1 |
+| 42000 / 51.7° / 3 | 1800/1800 | 413 | 0 | 1 |
+
+Paired replay: all 248 peak ordinates unchanged. The 107 lost paths
+exhausted both 1500 × 0.06 and 3000 × 0.03 Earth radii. Independent
+DOP853 integration of the same internal-field equations reached
+B = 31165.3 / 15.6³ nT after 18.05–18.46 Earth radii on each path.
+This is a numerical diagnostic, not a physical field model at that distance.
+The final field at exhaustion is only used to count paths already beyond
+the TRARA1 input cap under the decreasing-field proxy. It never substitutes
+for an equatorial field, L or measured flux. The cap is **not** the edge
+of each map. Trace coverage alone says nothing about map support.
+
+The current minimum-B proxy with a shared IGRF epoch differs from
+[IRBEM's McIlwain L input convention](https://prbem.github.io/IRBEM/api/radiation_models.html)
+and the fields specified by [ECSS-E-ST-10-04C, Table 9-1](https://www.spenvis.oma.be/ecss/e_st_10_04c/ecss_09_04_00.htm):
+Jensen–Cain 1960 for AE8 MIN/MAX and AP8 MIN; GSFC 12/66 extrapolated
+to 1970 for AP8 MAX. Changing the denominator does not resolve that issue.
+Do not use these results to fill OST gaps.
+
 ## Recheck of OST v3, 2026-12-12
 
 **Decision: the 48×36 production grid is not converged; the adaptive

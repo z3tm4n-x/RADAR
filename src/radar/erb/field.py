@@ -62,8 +62,14 @@ class ErbFieldLineSample:
     incomplete_reasons: tuple[str, ...] = ()
     classifier_l_shell: float | None = None
     alternative_l_shell: float | None = None
+    # Diagnostic only on step-budget exhaustion. This is not a located B0.
+    trace_end_b_nt: float | None = None
 
     def __post_init__(self) -> None:
+        if self.trace_end_b_nt is not None and (
+            self.valid or not isfinite(self.trace_end_b_nt) or self.trace_end_b_nt <= 0.0
+        ):
+            raise ValueError("Only failed traces may retain a positive finite end field.")
         if self.valid:
             if not all(
                 isfinite(value)
@@ -366,7 +372,10 @@ def trace_l_shell_b_over_b0(
                 )
             previous, current, current_b = current, next_point, next_b
         else:
-            return _empty_field_line_sample("Magnetic equator not located within max_steps")
+            return replace(
+                _empty_field_line_sample("Magnetic equator not located within max_steps"),
+                trace_end_b_nt=current_b if current_b > 0 else None,
+            )
     except ArithmeticError as exc:
         return _empty_field_line_sample(str(exc))
 
