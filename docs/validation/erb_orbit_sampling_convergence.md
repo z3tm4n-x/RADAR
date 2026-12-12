@@ -1,5 +1,69 @@
 # OST ERB orbit-sampling convergence
 
+## Bounded Appendix E.3 contributions, v4 (2026-12-12)
+
+**Not a complete orbit estimate when coverage is missing.** The current
+source is `ost_appendix_a_v4`. The v3 results below are historical.
+The legacy `vector()` remains available for paired audits, not the source
+calculation. No change to the Appendix A data, D.2.6 split or default
+48×36 ensemble. E.1 midpoint tracks below are a separate numerical control.
+
+For both uniform and adaptive evaluation, use the local E.3 lookup described
+[below](#holding-the-trajectory-fixed). Never insert a missing shell as a
+zero inside the Lagrange polynomial. An unavailable state has no known
+term in the E.5 sum. Keep the original weight of every available term and
+the entire duration in the denominator of E.3. Peaks are per energy; the
+default p MIN and e MAX do not require the other state. No peak is multiplied
+by mission duration. Adaptive mean coverage counts final quadrature nodes,
+not peak-only probes. The method-level table counters describe all probes;
+the older `bb0_above_*` counters describe v3, not the coverage decision.
+
+`appendix_e_support` on a product's source step is one of `covered`,
+`partial_contribution`, `unavailable`. In the last case the required
+numeric vector is an empty-sum placeholder, not a measured zero. The
+support classification is separate from the mandatory INCOMPLETE release
+status. In the sampling audit, a missing stencil prevents a positive
+convergence verdict even for numerically identical partial spectra.
+Pinned v3 secondary-proton inputs remain historical; rebuilding generates
+v4 inputs without authorizing them against the old archive hash.
+
+### Paired diagnostics, before shielding
+
+Replayed nine ten-revolution tracks (51,200 positions). All 360 source
+ordinates from the v4 reducer agreed with separately summed supported
+contributions. These trajectories use the same Stage 4 inputs as below.
+Absolute change relative to the finer result, %, of the finite-band
+integral of each output spectrum. Use piecewise powers between positive
+values, linear when either endpoint is zero; 0.2–300 MeV for protons
+and 0.16–6.5 MeV for electrons. An integral of maxima at different times
+is **not** the maximum instantaneous integral.
+
+| Orbit, steps/rev | p peak | p fluence | e peak | e fluence | E.3 |
+|---|---:|---:|---:|---:|---|
+| LEO 92→184 | 20.378 | 4.215 | 30.124 | 36.919 | partial |
+| LEO 184→368 | 2.489 | 10.094 | 31.492 | 12.072 | partial |
+| LEO 560→1120 | 1.758 | 4.596 | 5.964 | 0.794 | partial |
+| GEO 572→1144 | 0.0000675 | <0.000001 | 0.0000013 | <0.000001 | covered |
+| HEO 360→720 | 0.0844 | 0.00293 | 0.0977 | 0.00934 | partial |
+
+Doubling the integration subdivisions per energy interval 64→128 changed
+the band integrals by at most 0.03215% across these tracks and both orders
+of operations. This tests quadrature, **not** resolution of the original
+ten-point spectra or the physical choice of interpolant.
+
+At 560 LEO samples per revolution, only 137 of 5,600 positions have both
+proton tables. Positions lacking one or both contribute 49.29% of the AP8
+and 56.94% of the AP9 Mean fluence on the same geographic track. For HEO
+at 720 steps the corresponding figures are 0.00595% and 0.0328%. These
+are **other models' fractions**, not estimates of an omitted OST term.
+No blending or rescaling. GEO has full spatial coverage on the tested track.
+
+The experimental `ae8_ap8_radbelt_asc_v3` corrects TRARA2 fall-through
+after DO 27 exhaustion, compared to [IRBEM](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/AE8_AP8.f#L765-L790).
+This changed the AE8 split at 1.5 MeV but not the full-band integrals
+on the four tracks compared with archived IRENE Mean. The regression uses
+the input coordinates directly; no Fortran or IRENE runtime is required.
+
 ## Recheck of OST v3, 2026-12-12
 
 **Decision: the 48×36 production grid is not converged; the adaptive

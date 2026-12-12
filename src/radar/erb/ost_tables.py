@@ -265,13 +265,14 @@ class OstErbFluxTable:
 
     def bounded_vector(
         self, *, l_shell: float, b_over_b0: float,
+        mode: OstErbInterpolationMode = OstErbInterpolationMode.STRICT,
     ) -> tuple[float, ...] | None:
-        """Diagnostic (E.2) value; None means missing support, not zero flux."""
+        """Appendix E.2 value; None means missing support, not zero flux."""
         indices = self.bounded_shell_indices(l_shell=l_shell, b_over_b0=b_over_b0)
         if not indices:
             return None
         return self._vector_on_shells(
-            l_shell, b_over_b0, indices, OstErbInterpolationMode.STRICT, direct_nodes=True,
+            l_shell, b_over_b0, indices, mode, direct_nodes=True,
         )
 
     def vector(
@@ -349,6 +350,10 @@ class OstErbTableSet:
     electron_max: OstErbFluxTable
     proton_min: OstErbFluxTable
     proton_max: OstErbFluxTable
+
+    def __post_init__(self) -> None:
+        if len({table.name for table in self.tables}) != len(self.tables):
+            raise ValueError("OST ERB coverage requires unique Appendix A table names.")
 
     def by_name(self, name: OstErbTableName) -> OstErbFluxTable:
         """Return a table by its resource name."""

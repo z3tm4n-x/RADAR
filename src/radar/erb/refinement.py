@@ -56,6 +56,7 @@ class ErbRefinement:
 @dataclass(frozen=True)
 class RefinedOrbit:
     samples: tuple[ErbFieldLineSample, ...]
+    mean_samples: tuple[ErbFieldLineSample, ...]
     mean: tuple[float, ...]
     peak: tuple[float, ...]
     metadata: tuple[tuple[str, str], ...]
@@ -67,8 +68,12 @@ def _flux(
     if not field.valid:
         zeros = (0.0,) * (len(tables.proton_min.energies_mev) + len(tables.electron_min.energies_mev))
         return zeros, zeros
+    # A missing state contributes no term to the full-area quadrature.
+    # Never substitute zero *inside* either Lagrange interpolation. Coverage
+    # and incomplete reasons are recorded separately by OstErbModel.
     p_min, p_max, e_min, e_max = (
-        t.vector(l_shell=field.l_shell, b_over_b0=field.b_over_b0)
+        t.bounded_vector(l_shell=field.l_shell, b_over_b0=field.b_over_b0)
+        or (0.0,) * len(t.energies_mev)
         for t in (tables.proton_min, tables.proton_max, tables.electron_min, tables.electron_max)
     )
     mean = tuple(
@@ -270,8 +275,13 @@ def _refine(
         m, omega = angles(keys[index])
         f = fields[index]
         locations.append([m, omega, f.l_shell, f.b_over_b0])
+    # Peak-only probes have no area. Only final leaf stencils have nonzero
+    # weights in the composite trapezoid used for the reported mean.
+    weighted = {indices[k] for cell in leaves for k in _stencil(cell, shape)}
+    mean_samples = tuple(f for i, f in enumerate(fields) if i in weighted)
     metadata = (
         ("adaptive_mean_rule", "periodic_area_weighted_nested_trapezoid_v1"),
+        ("adaptive_mean_points", str(len(mean_samples))),
         ("adaptive_peak_rule", "periodic_independent_local_maxima_v1"),
         ("adaptive_unique_points", str(len(keys))),
         ("adaptive_leaf_count", str(len(leaves))),
@@ -282,7 +292,9 @@ def _refine(
         ("adaptive_peak_M_Omega_rad_L_B_over_B0", json.dumps(locations, allow_nan=False)),
         ("adaptive_rounds", json.dumps(history, allow_nan=False, separators=(",", ":"))),
     )
-    return RefinedOrbit(tuple(fields), tuple(map(float, mean)), tuple(map(float, peak)), metadata)
+    return RefinedOrbit(
+        tuple(fields), mean_samples, tuple(map(float, mean)), tuple(map(float, peak)), metadata,
+    )
 
 
 def _trace_point(

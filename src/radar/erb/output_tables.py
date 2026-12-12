@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 
 from radar.core.products import SpectrumProduct
+from radar.core.spectra import Spectrum1D
 from radar.core.source_products import validate_product_allowed_for_source
 from radar.core.types import AssessmentMode, Particle, RadiationSource, SpectrumQuantity
 from radar.erb.proton_let import ErbProtonLetDiagnostic
@@ -61,11 +62,22 @@ def _metadata_with(
     return metadata
 
 
+def _appendix_e_support(spectrum: Spectrum1D) -> dict[str, str]:
+    """Keep the upstream coverage visible even in a shielded table."""
+    for step in spectrum.transformation_chain:
+        if step.name == "ost_erb_appendix_a_orbit_spectrum":
+            status = dict(step.parameters).get("appendix_e_support")
+            if status:
+                return {"appendix_e_support": status}
+    return {}
+
+
 def _product_metadata(product: SpectrumProduct) -> dict[str, str]:
     spectrum = product.spectrum
 
     metadata = {
         "stage": "source_model",
+        **_appendix_e_support(spectrum),
         "shielding": ERB_OUTPUT_SHIELDING_NOT_APPLIED,
         "product_kind": product.kind.value,
         "spectrum_quantity": spectrum.quantity.value,
@@ -108,6 +120,11 @@ def erb_product_output_tables(
         )
 
         spectrum = product.spectrum
+        product_metadata = _product_metadata(product)
+        qualifier = {
+            "partial_contribution": " (только вклад участков с данными)",
+            "unavailable": " (нет данных; нули не являются оценкой потока)",
+        }.get(product_metadata.get("appendix_e_support", ""), "")
         tables.append(
             spectrum_output_table(
                 table_id=_product_table_id(product),
@@ -115,11 +132,11 @@ def erb_product_output_tables(
                     f"\u0415\u0420\u041f\u0417. {_particle_title(spectrum.particle)}. "
                     f"{product.kind.value}. \u0421\u043f\u0435\u043a\u0442\u0440 "
                     f"\u043d\u0430 \u043e\u0440\u0431\u0438\u0442\u0435 "
-                    f"\u0434\u043e \u0437\u0430\u0449\u0438\u0442\u044b"
+                    f"\u0434\u043e \u0437\u0430\u0449\u0438\u0442\u044b{qualifier}"
                 ),
                 spectrum=spectrum,
                 metadata=_metadata_with(
-                    _product_metadata(product),
+                    product_metadata,
                     {
                         "shielding_material": "none",
                     },
@@ -162,6 +179,7 @@ def _shielding_metadata(
         if isinstance(result, ErbProtonShieldingResult)
         else result.primary
     )
+    metadata.update(_appendix_e_support(output_spectrum))
     if output_spectrum.location is None:
         metadata["location"] = ERB_OUTPUT_LOCATION_BEHIND_SHIELDING
 

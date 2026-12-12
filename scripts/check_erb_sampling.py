@@ -2,6 +2,8 @@
 
 The dense grid is a numerical comparator, not a physical reference. One ERB
 source calculation yields both requested statistics, without applying shielding.
+Partial contributions retain their numerical differences but cannot pass the
+grid test, even if the same unavailable positions happen to cancel.
 """
 from __future__ import annotations
 
@@ -41,7 +43,7 @@ def _percent(a: float, b: float) -> float | None:
 
 
 def compare(coarse: Record, reference: Record) -> Record:
-    """Use the second spectrum as denominator. Lost or new support always fails."""
+    """Use the second spectrum as denominator; only judge fully covered pairs."""
     x = tuple(reference["x"])
     if (not x or x != tuple(coarse["x"]) or coarse.get("unit") != reference.get("unit")
             or any(not isfinite(e) or e <= 0 for e in x)
@@ -61,12 +63,15 @@ def compare(coarse: Record, reference: Record) -> Record:
             failed.append(energy)
         if change is not None and (largest is None or change > largest):
             largest, worst = change, energy
+    verdict = None
+    if all(item.get("support_complete") is True for item in (coarse, reference)):
+        verdict = integral is not None and integral < 1 and not failed
     return {
         "integral_percent": integral, "max_node_percent": largest, "worst_energy_mev": worst,
         "integral_zero_transition": (coarse["integral"] == 0) != (reference["integral"] == 0),
         "zero_transitions_mev": transitions, "both_zero_mev": both_zero,
         "failed_nodes": len(failed), "failed_energies_mev": failed,
-        "below_one_percent": integral is not None and integral < 1 and not failed,
+        "below_one_percent": verdict,
     }
 
 
@@ -82,20 +87,38 @@ def peak_support(model: OstErbModel, locations: list[Any]) -> list[Record]:
         if location is None:
             continue
         _, _, l_shell, b = location
-        support = table.interpolation_support(l_shell=l_shell, b_over_b0=b)
+        indices = table.bounded_shell_indices(l_shell=l_shell, b_over_b0=b)
+        # A missing enclosing triple can be due to too few rows, not just
+        # crossing a B/B0 limit. Do not flag unused neighbours at exact L.
+        outside = () if indices else table.interpolation_support(
+            l_shell=l_shell, b_over_b0=b,
+        ).b_over_b0_above_shell_indices
         result.append({
             "particle": particle, "energy_mev": table.energies_mev[i],
-            "l_shell": l_shell, "b_over_b0": b, "fully_supported": support.fully_supported,
+            "l_shell": l_shell, "b_over_b0": b, "fully_supported": bool(indices),
+            "selected_shells": [table.shells[k].l_shell for k in indices],
             "outside_shells": [
                 {"l_shell": table.shells[k].l_shell, "max_b_over_b0": table.shells[k].b_over_b0[-1]}
-                for k in support.b_over_b0_above_shell_indices
+                for k in outside
             ],
         })
     return result
 
 
 def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
+    if model.peak_state != "worst":
+        raise ValueError("This ladder requires proton MIN and electron MAX peaks.")
     result = model.calculate(inputs)
+    details = dict(result.method_metadata)
+    fraction = float(details["solar_fraction_max"])
+    if not 0 <= fraction <= 1:
+        raise ValueError("Invalid ERB solar fraction.")
+    support = {}
+    for prefix in ("proton", "proton_max", "electron", "electron_max"):
+        flag = details.get(f"{prefix}_support_complete")
+        if flag not in ("true", "false"):
+            raise ValueError(f"Missing or invalid ERB support flag: {prefix}")
+        support[prefix] = flag == "true"
     spectra = {}
     for product in result.products:
         if product.kind not in KINDS:
@@ -104,13 +127,33 @@ def _run(model: OstErbModel, inputs: ErbModelInput) -> Record:
         label = f"{s.particle.value} {product.kind.value}"
         if label in spectra:
             raise ValueError(f"Duplicate ERB product: {label}")
+        low = s.particle.value
+        high = f"{low}_max"
+        if product.kind is RadiationProductKind.MAXIMUM_FLUX:
+            required = [low if s.particle is Particle.PROTON else high]
+        else:
+            required = [name for name, weight in ((low, 1 - fraction), (high, fraction))
+                        if weight > 0]
+        complete = all(support[name] for name in required)
+        if model.refinement is not None and product.kind is RadiationProductKind.MISSION_FLUENCE:
+            # Peak-only probes must not change the quadrature support verdict.
+            complete = dict(s.transformation_chain[0].parameters).get("appendix_e_support") == "covered"
         spectra[label] = {
             "x": s.x, "y": s.y, "unit": s.y_unit.value, "integral": s.integral_conserved(),
+            "required_tables": required,
+            "support_complete": complete,
         }
     if spectra.keys() != {f"{p.value} {k.value}" for p in (Particle.PROTON, Particle.ELECTRON)
                           for k in KINDS}:
         raise ValueError("Incomplete ERB product roster.")
-    metadata: Record = {k: v for k, v in result.method_metadata if k.startswith("adaptive_")}
+    # The legacy B/B0 counters describe v3's preferred shells, not the
+    # enclosing shells actually used in v4.
+    metadata: Record = {
+        k: v for k, v in details.items()
+        if k.startswith("adaptive_") or k == "solar_fraction_max"
+        or (k.startswith(("proton_", "electron_")) and "_bb0_above_" not in k
+            and k.endswith(("_samples", "_support_complete")))
+    }
     for key in ("adaptive_rounds", "adaptive_peak_M_Omega_rad_L_B_over_B0"):
         if key in metadata:
             metadata[key] = json.loads(metadata[key])
@@ -152,9 +195,13 @@ def main(argv: list[str] | None = None) -> None:
     policy = ErbRefinement(workers=args.workers)
     names = [args.orbit] if args.orbit else list(SCENARIOS)
     write_new_json_report(args.output, {
-        "schema": "radar.stage4.erb_sampling.v1", "radar_version": __version__,
+        "schema": "radar.stage4.erb_sampling.v2", "radar_version": __version__,
         "status": "INCOMPLETE", "normative_export_allowed": False,
         "metric": "abs(left-right)/right*100; strictly <1%; zero denominator is undefined",
+        "support_policy": (
+            "Appendix E.3; partial contributions are not whole-orbit estimates. "
+            "below_one_percent is null if either grid lacks required table support."
+        ),
         "policy": asdict(policy),
         "cases": {name: check_orbit(SCENARIOS[name], policy) for name in names},
     })

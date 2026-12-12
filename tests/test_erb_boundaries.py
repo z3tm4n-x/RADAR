@@ -1,4 +1,4 @@
-"""Cross-check the E.1/E.3 diagnostic against the production v3 reducer."""
+"""Cross-check the E.1/E.3 diagnostic against the bounded v4 reducer."""
 
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ from radar.erb.model import OstErbModel
 from scripts import check_erb_boundaries as check
 
 
-def test_audit_matches_v3_for_partial_support_and_failed_trace() -> None:
+def test_audit_matches_v4_for_partial_support_and_failed_trace() -> None:
     model = OstErbModel()
     tables = model._tables()
     points = [(1.3, 1.56), None, (1.333038, 1.567019), (2.03, 1.04)]
@@ -24,9 +24,9 @@ def test_audit_matches_v3_for_partial_support_and_failed_trace() -> None:
             minimum_table=low, maximum_table=high, worst_table=worst,
             field_line_samples=fields, fraction_max=fraction,
         )
-        v3 = result["v3"]
-        assert v3[low.particle.value + " maximum_flux"]["y"] == pytest.approx(peak)
-        assert v3[low.particle.value + " mission_fluence"]["y"] == pytest.approx(
+        supported = result["supported"]
+        assert supported[low.particle.value + " maximum_flux"]["y"] == pytest.approx(peak)
+        assert supported[low.particle.value + " mission_fluence"]["y"] == pytest.approx(
             [x * seconds for x in mean]
         )
     for row in result["coverage"].values():

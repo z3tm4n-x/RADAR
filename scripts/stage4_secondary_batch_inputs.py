@@ -2,7 +2,8 @@
 
 Do not use the historical v3 GCR/v1 ERB outputs. The two event-aware source
 levels are independent evaluations; only the unchanged native ERB energy
-table is intentionally shared between levels.
+table is intentionally shared between levels. levels() replays the pinned v3
+archive. --rebuild-erb emits v4 inputs for a separate, not yet pinned matrix.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ ERB = BASE / "outputs/validation/secondary_erb_inputs_v3_20261203.json"
 ERB_SHA = "2f29e889921bc68838cea9d06c8a02a3bc8188715947f432e069c253734283af"
 VERSIONS = {"gcr": "ost_134_1044_2007_change_2_appendix_v_v4",
             "sep": "ost_134_1044_2007_change_2_appendix_b_v1", "erb": "ost_appendix_a_v3"}
+CURRENT_ERB = "ost_appendix_a_v4"
 ORBITS = ("LEO", "GEO", "HEO")
 Key = tuple[str, str, str]
 Matrix = dict[Key, Spectrum1D]
@@ -44,7 +46,10 @@ def expected_kind(src: str, mode: str) -> str:
     return "peak_flux" if src == "sep" else "maximum_flux"
 
 
-def validate(s: Spectrum1D, src: str, mode: str, kind: str) -> None:
+def validate(
+    s: Spectrum1D, src: str, mode: str, kind: str, *, rebuild_erb: bool = False,
+) -> None:
+    version = CURRENT_ERB if rebuild_erb and src == "erb" else VERSIONS.get(src)
     cumulative = mode == "cumulative"
     if (kind != expected_kind(src, mode) or s.assessment_mode != mode or s.source != src
             or s.particle != "proton" or s.species is None or s.species.atomic_number != 1
@@ -56,7 +61,7 @@ def validate(s: Spectrum1D, src: str, mode: str, kind: str) -> None:
             or s.temporal_basis != ("mission_total" if cumulative else "sep_peak" if src == "sep" else "source_maximum")
             or s.quantity != ("differential_fluence" if cumulative else
                               "peak_differential_flux" if src == "sep" else "maximum_differential_flux")
-            or s.model_reference is None or s.model_reference.version != VERSIONS[src]
+            or s.model_reference is None or s.model_reference.version != version
             or len(s.x) < 2 or not all(isfinite(x) and x > 0 for x in s.x)
             or not all(b > a for a, b in zip(s.x, s.x[1:]))
             or not all(isfinite(y) and y >= 0 for y in s.y)):
@@ -67,7 +72,7 @@ def _erb_orbit(name: str) -> dict[str, Any]:
     orbit, = (s for s in STAGE4_REFERENCE_SCENARIOS if s.name == name)
     cfg = build_stage4_reference_config(orbit, AssessmentMode.PEAK)
     model = build_pipeline_source_models(cfg).erb_model
-    if (not isinstance(model, OstErbModel) or model.version != VERSIONS["erb"]
+    if (not isinstance(model, OstErbModel) or model.version != CURRENT_ERB
             or model.peak_state != "worst" or (model.anomaly_samples, model.node_samples) != (48, 36)):
         raise ValueError("OST ERB native orbit sampling or peak selection changed.")
     calc = model.calculate(ErbModelInput(cfg, build_calculation_solar_activity(cfg)))
@@ -75,7 +80,7 @@ def _erb_orbit(name: str) -> dict[str, Any]:
     for mode in ("peak", "cumulative"):
         p, = (p for p in calc.products if p.kind == expected_kind("erb", mode)
               and p.spectrum.particle == "proton")
-        validate(p.spectrum, "erb", mode, p.kind)
+        validate(p.spectrum, "erb", mode, p.kind, rebuild_erb=True)
         result[mode] = asdict(p.spectrum)
     return {"scenario": name, "config": asdict(cfg), "method_metadata": dict(calc.method_metadata),
             "spectra": result}

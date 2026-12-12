@@ -613,14 +613,20 @@ class _OstErbTableCoverage:
     bb0_above_nearest_shell: int
     bb0_above_interpolation_stencil: int
     bb0_above_interpolation_stencil_shells: int
+    no_local_stencil: int
+    alternate_stencil: int
 
     @property
     def unsupported_valid_samples(self) -> int:
         return (
             self.l_below_table
             + self.l_above_table
-            + self.bb0_above_interpolation_stencil
+            + self.no_local_stencil
         )
+
+    @property
+    def supported_samples(self) -> int:
+        return self.valid_samples - self.unsupported_valid_samples
 
     @property
     def support_complete(self) -> bool:
@@ -640,6 +646,8 @@ def _table_coverage(
     bb0_above_nearest_shell = 0
     bb0_above_interpolation_stencil = 0
     bb0_above_interpolation_stencil_shells = 0
+    no_local_stencil = 0
+    alternate_stencil = 0
 
     for sample in field_line_samples:
         if not sample.valid:
@@ -656,6 +664,16 @@ def _table_coverage(
             l_above_table += 1
             continue
 
+        indices = table.bounded_shell_indices(
+            l_shell=sample.l_shell, b_over_b0=sample.b_over_b0,
+        )
+        if not indices:
+            no_local_stencil += 1
+        elif len(indices) == 3 and indices != support.selected_shell_indices:
+            alternate_stencil += 1
+
+        # Retain the old preferred-stencil counters for v3 comparisons.
+        # They do not measure v4 coverage at exact nodes or alternate triples.
         nearest_shell = min(
             table.shells,
             key=lambda shell: abs(shell.l_shell - sample.l_shell),
@@ -680,6 +698,8 @@ def _table_coverage(
         bb0_above_interpolation_stencil_shells=(
             bb0_above_interpolation_stencil_shells
         ),
+        no_local_stencil=no_local_stencil,
+        alternate_stencil=alternate_stencil,
     )
 
 
@@ -687,15 +707,17 @@ def _table_coverage_metadata(
     *,
     prefix: str,
     table: OstErbFluxTable,
-    field_line_samples: tuple[ErbFieldLineSample, ...],
+    coverage: _OstErbTableCoverage,
 ) -> tuple[tuple[str, str], ...]:
-    coverage = _table_coverage(table=table, field_line_samples=field_line_samples)
     valid_divisor = max(coverage.valid_samples, 1)
 
     return (
         (f"{prefix}_total_samples", str(coverage.total_samples)),
         (f"{prefix}_valid_samples", str(coverage.valid_samples)),
         (f"{prefix}_invalid_samples", str(coverage.invalid_samples)),
+        (f"{prefix}_supported_samples", str(coverage.supported_samples)),
+        (f"{prefix}_no_local_stencil_samples", str(coverage.no_local_stencil)),
+        (f"{prefix}_alternate_stencil_samples", str(coverage.alternate_stencil)),
         (f"{prefix}_l_below_table_samples", str(coverage.l_below_table)),
         (f"{prefix}_l_above_table_samples", str(coverage.l_above_table)),
         (
@@ -762,14 +784,15 @@ def _table_support_reason(
         f"incomplete for {coverage.unsupported_valid_samples}/"
         f"{coverage.valid_samples} valid orbit samples: "
         f"L below={coverage.l_below_table}, L above={coverage.l_above_table}, "
-        "B/B0 above at least one selected interpolation shell="
-        f"{coverage.bb0_above_interpolation_stencil}"
+        f"no enclosing E.3 stencil={coverage.no_local_stencil}; "
+        "missing contributions are unknown, not zero flux"
     )
 
 
 def _ost_erb_product_incomplete_reasons(
     *,
     tables: tuple[OstErbFluxTable, ...],
+    coverage_by_table: dict[str, _OstErbTableCoverage],
     field_line_samples: tuple[ErbFieldLineSample, ...],
     common_reasons: tuple[str, ...],
 ) -> tuple[str, ...]:
@@ -790,15 +813,23 @@ def _ost_erb_product_incomplete_reasons(
     for table in dict.fromkeys(tables):
         reason = _table_support_reason(
             table=table,
-            coverage=_table_coverage(
-                table=table,
-                field_line_samples=field_line_samples,
-            ),
+            coverage=coverage_by_table[table.name],
         )
         if reason is not None:
             reasons.append(reason)
 
     return tuple(dict.fromkeys(reasons))
+
+
+def _support_status(
+    tables: tuple[OstErbFluxTable, ...], coverage: dict[str, _OstErbTableCoverage],
+) -> str:
+    """Coverage of required sample/state pairs, not a physical zero test."""
+    if all(coverage[t.name].support_complete for t in tables):
+        return "covered"
+    if any(coverage[t.name].supported_samples for t in tables):
+        return "partial_contribution"
+    return "unavailable"
 
 
 def _erb_spectrum(
@@ -1354,7 +1385,7 @@ class OstErbModel:
 
     model: str = "ost_erb_model"
     document: str = OST_134_1044_2007_DOCUMENT
-    version: str = "ost_appendix_a_v3"
+    version: str = "ost_appendix_a_v4"
     interpolation: OstErbInterpolationMode = OstErbInterpolationMode.STRICT
     peak_state: OstErbPeakState = "worst"
     anomaly_samples: int = 48
@@ -1478,38 +1509,46 @@ class OstErbModel:
             if not field_line_sample.valid:
                 continue
 
-            minimum_flux = minimum_table.vector(
+            minimum_flux = minimum_table.bounded_vector(
                 l_shell=field_line_sample.l_shell,
                 b_over_b0=field_line_sample.b_over_b0,
                 mode=self.interpolation,
             )
-            maximum_state_flux = maximum_table.vector(
+            maximum_state_flux = maximum_table.bounded_vector(
                 l_shell=field_line_sample.l_shell,
                 b_over_b0=field_line_sample.b_over_b0,
                 mode=self.interpolation,
             )
-            cycle_flux = _weighted_vector(
-                minimum=minimum_flux,
-                maximum=maximum_state_flux,
-                fraction_max=fraction_max,
-            )
-
+            # E.5 is linear. Keep each known term at its own weight, even
+            # when its companion state lacks a bracketing E.3 stencil.
+            if minimum_flux is not None and maximum_state_flux is not None:
+                cycle_flux = _weighted_vector(
+                    minimum=minimum_flux, maximum=maximum_state_flux, fraction_max=fraction_max,
+                )
+            elif minimum_flux is not None:
+                cycle_flux = _multiply_vector(minimum_flux, 1.0 - fraction_max)
+            elif maximum_state_flux is not None:
+                cycle_flux = _multiply_vector(maximum_state_flux, fraction_max)
+            else:
+                continue
             _add_to_vector(mean_accumulator, cycle_flux)
 
             if self.peak_state == "cycle":
                 peak_flux = cycle_flux
             elif self.peak_state == "worst":
-                peak_flux = worst_table.vector(
-                    l_shell=field_line_sample.l_shell,
-                    b_over_b0=field_line_sample.b_over_b0,
-                    mode=self.interpolation,
-                )
+                worst = minimum_flux if worst_table is minimum_table else maximum_state_flux
+                if worst is None:
+                    continue
+                peak_flux = worst
             else:
-                peak_flux = _max_vector(minimum_flux, maximum_state_flux)
+                for available in (minimum_flux, maximum_state_flux):
+                    if available is not None:
+                        maximum_flux = _max_vector(maximum_flux, available)
+                continue
 
             maximum_flux = _max_vector(maximum_flux, peak_flux)
 
-        # E.3 divides by the whole sampled duration.  Failed magnetic traces
+        # E.3 divides by the whole sampled duration. Failed traces and gaps
         # leave an unknown contribution, not a shorter mission.  Retain only
         # the computed contribution over that full duration and mark every
         # product INCOMPLETE below; never renormalize to the valid subset.
@@ -1525,6 +1564,8 @@ class OstErbModel:
         field_line_samples: tuple[ErbFieldLineSample, ...],
         fraction_max: float,
         mission_seconds: float,
+        coverage_by_table: dict[str, _OstErbTableCoverage],
+        mean_coverage: dict[str, _OstErbTableCoverage],
         refined: RefinedOrbit | None = None,
     ) -> tuple[
         tuple[SpectrumProduct, ...],
@@ -1568,20 +1609,35 @@ class OstErbModel:
                 "caller-supplied IGRF coefficients are not tied to the bundled integrity manifest"
             )
         common_reasons = tuple(common_incomplete_reasons)
+        mean_tables = tuple(
+            table for table, weight in (
+                (minimum_table, 1.0 - fraction_max), (maximum_table, fraction_max),
+            ) if weight > 0
+        )
         mean_incomplete_reasons = _ost_erb_product_incomplete_reasons(
-            tables=(minimum_table, maximum_table),
-            field_line_samples=field_line_samples,
+            tables=mean_tables,
+            coverage_by_table=mean_coverage,
+            field_line_samples=field_line_samples if refined is None else refined.mean_samples,
             common_reasons=common_reasons,
         )
         peak_tables: tuple[OstErbFluxTable, ...]
         if self.peak_state == "worst":
             peak_tables = (worst_table,)
+        elif self.peak_state == "cycle":
+            peak_tables = mean_tables
         else:
             peak_tables = (minimum_table, maximum_table)
         maximum_incomplete_reasons = _ost_erb_product_incomplete_reasons(
             tables=peak_tables,
+            coverage_by_table=coverage_by_table,
             field_line_samples=field_line_samples,
             common_reasons=common_reasons,
+        )
+        mean_parameters = sampling_parameters + (
+            ("appendix_e_support", _support_status(mean_tables, mean_coverage)),
+        )
+        peak_parameters = sampling_parameters + (
+            ("appendix_e_support", _support_status(peak_tables, coverage_by_table)),
         )
         dataset_refs = (
             OST_ERB_TABLE_DATASET_REF,
@@ -1602,7 +1658,7 @@ class OstErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ost_erb_appendix_a_orbit_spectrum",
-            sampling_parameters=sampling_parameters,
+            sampling_parameters=mean_parameters,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=mean_incomplete_reasons,
         )
@@ -1619,7 +1675,7 @@ class OstErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ost_erb_appendix_a_orbit_spectrum",
-            sampling_parameters=sampling_parameters,
+            sampling_parameters=peak_parameters,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=maximum_incomplete_reasons,
         )
@@ -1636,7 +1692,7 @@ class OstErbModel:
             document_refs=(self.document,),
             dataset_refs=dataset_refs,
             transformation_name="ost_erb_appendix_a_orbit_spectrum",
-            sampling_parameters=sampling_parameters,
+            sampling_parameters=mean_parameters,
             completeness=SpectrumCompleteness.INCOMPLETE,
             incomplete_reasons=mean_incomplete_reasons,
         )
@@ -1715,6 +1771,15 @@ class OstErbModel:
             )
             field_line_samples = refined.samples
 
+        def table_counts(samples: tuple[ErbFieldLineSample, ...]) -> dict[str, _OstErbTableCoverage]:
+            return {
+                table.name: _table_coverage(table=table, field_line_samples=samples)
+                for table in tables.tables
+            }
+
+        coverage = table_counts(field_line_samples)
+        mean_coverage = coverage if refined is None else table_counts(refined.mean_samples)
+
         (
             proton_products,
             proton_integral_spectra,
@@ -1724,6 +1789,8 @@ class OstErbModel:
             minimum_table=tables.proton_min,
             maximum_table=tables.proton_max,
             worst_table=tables.proton_min,
+            coverage_by_table=coverage,
+            mean_coverage=mean_coverage,
             field_line_samples=field_line_samples,
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
@@ -1738,6 +1805,8 @@ class OstErbModel:
             minimum_table=tables.electron_min,
             maximum_table=tables.electron_max,
             worst_table=tables.electron_max,
+            coverage_by_table=coverage,
+            mean_coverage=mean_coverage,
             field_line_samples=field_line_samples,
             fraction_max=fraction_max,
             mission_seconds=mission_seconds,
@@ -1760,22 +1829,22 @@ class OstErbModel:
         proton_coverage_metadata = _table_coverage_metadata(
             prefix="proton",
             table=tables.proton_min,
-            field_line_samples=field_line_samples,
+            coverage=coverage[tables.proton_min.name],
         )
         electron_coverage_metadata = _table_coverage_metadata(
             prefix="electron",
             table=tables.electron_min,
-            field_line_samples=field_line_samples,
+            coverage=coverage[tables.electron_min.name],
         )
         proton_max_coverage_metadata = _table_coverage_metadata(
             prefix="proton_max",
             table=tables.proton_max,
-            field_line_samples=field_line_samples,
+            coverage=coverage[tables.proton_max.name],
         )
         electron_max_coverage_metadata = _table_coverage_metadata(
             prefix="electron_max",
             table=tables.electron_max,
-            field_line_samples=field_line_samples,
+            coverage=coverage[tables.electron_max.name],
         )
         proton_fit_metadata = _appendix_e_fit_quality_metadata(
             prefix="proton",
@@ -1851,6 +1920,8 @@ class OstErbModel:
                     "sum_squared_relative_integral_flux_residuals",
                 ),
                 ("appendix_e_interpolation", "three_point_lagrange_with_log_positive_flux_values"),
+                ("appendix_e_table_support", "exact_node_or_enclosing_local_triple"),
+                ("appendix_e_missing_support", "known_terms_only_full_duration_incomplete"),
                 (
                     "appendix_e_zero_node_interpolation_policy",
                     "lagrange_on_linear_flux_then_clamp_negative_to_zero",

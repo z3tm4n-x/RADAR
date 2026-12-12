@@ -40,6 +40,13 @@ def test_time_and_source_scope(tool: ModuleType, source: str, mode: str) -> None
                    mission_duration_s=157788000. if c else None)
     kind = tool.expected_kind(source, mode)
     tool.validate(s, source, mode, kind)  # genuine all-zero ordinate is not missing
+    if source == "erb":
+        current = replace(s, model_reference=ModelReference("test", "ost_appendix_a_v4"))
+        tool.validate(current, source, mode, kind, rebuild_erb=True)
+        with pytest.raises(ValueError, match="Unexpected"):
+            tool.validate(current, source, mode, kind)
+        with pytest.raises(ValueError, match="Unexpected"):
+            tool.validate(s, source, mode, kind, rebuild_erb=True)
     with pytest.raises(ValueError, match="Unexpected"):
         tool.validate(s, source, mode, "mean_flux")
     with pytest.raises(ValueError, match="Unexpected"):

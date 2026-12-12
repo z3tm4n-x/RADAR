@@ -11,8 +11,8 @@ from radar.erb.model import ErbModelInput, OstErbModel
 from scripts import check_erb_sampling as check
 
 
-def test_peak_support_reports_partial_shell_even_just_outside_the_table():
-    locations = [None] * 20
+def test_peak_support_reports_partial_shell_even_just_outside_the_table() -> None:
+    locations: list[list[float] | None] = [None] * 20
     locations[9] = [0., 0., 1.333038, 1.567019]
     locations[19] = [0., 0., 2.774643, 8.487669]
     proton, electron = check.peak_support(OstErbModel(), locations)
@@ -23,9 +23,22 @@ def test_peak_support_reports_partial_shell_even_just_outside_the_table():
         check.peak_support(OstErbModel(), locations[:-1])
 
 
+def test_peak_support_uses_exact_rows_and_alternate_or_unavailable_triples() -> None:
+    locations: list[list[float] | None] = [None] * 20
+    locations[0] = [0., 0., 1.3, 1.56]
+    locations[10] = [0., 0., 9.5, 2.]
+    locations[11] = [0., 0., 11., 2.]
+    exact, alternate, missing = check.peak_support(OstErbModel(), locations)
+    assert exact["fully_supported"] and exact["selected_shells"] == [1.3]
+    assert not exact["outside_shells"]
+    assert alternate["fully_supported"] and alternate["selected_shells"] == [8., 9., 10.]
+    assert not missing["fully_supported"] and not missing["selected_shells"]
+    assert not missing["outside_shells"]  # L=11 has two rows, both bracketing the query.
+
+
 def test_compare_preserves_support_gaps_and_fails_exact_threshold() -> None:
-    coarse = {"x": (1, 2, 3, 4), "y": (0, 0, 99, 2), "integral": 99}
-    fine = {"x": (1, 2, 3, 4), "y": (0, 3, 100, 0), "integral": 100}
+    coarse = {"x": (1, 2, 3, 4), "y": (0, 0, 99, 2), "integral": 99, "support_complete": True}
+    fine = {"x": (1, 2, 3, 4), "y": (0, 3, 100, 0), "integral": 100, "support_complete": True}
     result = check.compare(coarse, fine)
     assert result["integral_percent"] == 1
     assert result["max_node_percent"] == 100
@@ -37,11 +50,11 @@ def test_compare_preserves_support_gaps_and_fails_exact_threshold() -> None:
     assert check.compare(fine, fine)["below_one_percent"]
     assert not check.compare({**fine, "integral": 99}, fine)["below_one_percent"]
     assert not check.compare({**fine, "y": (0, 3, 101, 0)}, fine)["below_one_percent"]
-    zeros = {"x": (1, 2), "y": (0, 0), "integral": 0}
+    zeros = {"x": (1, 2), "y": (0, 0), "integral": 0, "support_complete": True}
     empty = check.compare(zeros, zeros)
     assert empty["max_node_percent"] is empty["integral_percent"] is None
-    assert not empty["below_one_percent"]
-    lost = check.compare({"x": (1, 2), "y": (1, 0), "integral": 0.5}, zeros)
+    assert empty["below_one_percent"] is False
+    lost = check.compare({**zeros, "y": (1, 0), "integral": 0.5}, zeros)
     assert lost["integral_zero_transition"] and lost["zero_transitions_mev"] == [1]
     assert lost["integral_percent"] is None and not lost["below_one_percent"]
     for bad in ({"x": (1, 2)}, {"y": (1,)}, {"unit": "other"}, {"integral": float("nan")}):
@@ -49,9 +62,22 @@ def test_compare_preserves_support_gaps_and_fails_exact_threshold() -> None:
             check.compare({**fine, **bad}, fine)
 
 
-@pytest.mark.parametrize("names", [("HEO",), ("LEO", "GEO", "HEO")])
+def test_no_convergence_verdict_for_unavailable_or_unknown_support() -> None:
+    numeric = {"x": (1, 2), "y": (1, 1), "integral": 1}
+    complete = {**numeric, "support_complete": True}
+    partial = {**numeric, "support_complete": False}
+    for left, right in ((complete, partial), (partial, complete), (partial, partial),
+                        (complete, numeric)):
+        delta = check.compare(left, right)
+        assert delta["integral_percent"] == delta["max_node_percent"] == 0
+        assert delta["below_one_percent"] is None
+
+
+@pytest.mark.parametrize(("names", "fraction"), [
+    (("HEO",), 0.0), (("GEO",), 1.0), (("LEO", "GEO", "HEO"), 0.35),
+])
 def test_campaign_reuses_both_statistics_and_refuses_overwrite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], fraction: float,
 ) -> None:
     calls = []
 
@@ -65,13 +91,25 @@ def test_campaign_reuses_both_statistics_and_refuses_overwrite(
                 kind=kind,
                 spectrum=SimpleNamespace(
                     particle=particle, x=(1., 2.), y=(value, value),
+                    transformation_chain=(SimpleNamespace(parameters={
+                        "appendix_e_support": "covered" if fraction == 0 else "partial_contribution",
+                    }),),
                     y_unit=SimpleNamespace(value=kind.value), integral_conserved=lambda: value,
                 ),
             )
             for kind in (*check.KINDS, RadiationProductKind.MEAN_FLUX)
             for particle in (Particle.ELECTRON, Particle.PROTON)
         ]
-        metadata = (("adaptive_rounds", "[1,2]"),) if workers else ()
+        metadata: tuple[tuple[str, str], ...] = (
+            ("solar_fraction_max", str(fraction)),
+            ("proton_support_complete", "true"),
+            ("proton_max_support_complete", "false"),
+            ("electron_support_complete", "true"),
+            ("electron_max_support_complete", "false" if workers else "true"),
+            ("proton_max_unsupported_valid_samples", "2"),
+        )
+        if workers:
+            metadata += (("adaptive_rounds", "[1,2]"),)
         return SimpleNamespace(products=products, method_metadata=metadata)
 
     monkeypatch.setattr(OstErbModel, "calculate", calculate)
@@ -81,16 +119,28 @@ def test_campaign_reuses_both_statistics_and_refuses_overwrite(
         args += ["--orbit", names[0]]
     check.main(args)
     report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["schema"] == "radar.stage4.erb_sampling.v2"
     assert set(report["cases"]) == set(names)
     assert report["status"] == "INCOMPLETE" and not report["normative_export_allowed"]
     for case in report["cases"].values():
         assert len(case["runs"]) == 5
         assert case["runs"]["adaptive"]["metadata"]["adaptive_rounds"] == [1, 2]
         assert len(case["comparisons"]) == 5
-        assert all(diff["below_one_percent"]
-                   for diff in case["comparisons"]["48x36_vs_384x288"].values())
+        assert case["runs"]["48x36"]["metadata"]["proton_max_unsupported_valid_samples"] == "2"
+        uniform_diff = case["comparisons"]["48x36_vs_384x288"]
+        assert uniform_diff["proton maximum_flux"]["below_one_percent"] is True
+        assert uniform_diff["proton mission_fluence"]["below_one_percent"] is (
+            True if fraction == 0 else None
+        )
+        assert uniform_diff["electron maximum_flux"]["below_one_percent"] is True
+        assert uniform_diff["electron mission_fluence"]["below_one_percent"] is True
         diffs = case["comparisons"]["adaptive_vs_384x288"]
         assert len(diffs) == 4 and all(s["integral_percent"] == 1 for s in diffs.values())
+        assert diffs["proton maximum_flux"]["below_one_percent"] is False
+        assert diffs["electron maximum_flux"]["below_one_percent"] is None
+        assert diffs["electron mission_fluence"]["below_one_percent"] is (
+            False if fraction == 0 else None
+        )
     with pytest.raises(SystemExit):
         check.main(args)
     uniform = [(a, n, None) for a, n in check.GRIDS]

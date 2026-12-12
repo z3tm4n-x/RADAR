@@ -463,7 +463,7 @@ def test_adaptive_erb_is_opt_in_and_versioned_once() -> None:
     original = OstErbModel(anomaly_samples=2, node_samples=2)
     policy = ErbRefinement(max_rounds=2, max_points=500, cells_per_round=2)
     model = replace(original, refinement=policy)
-    assert model.version == model.metadata.version == "ost_appendix_a_v3_adaptive_v1"
+    assert model.version == model.metadata.version == "ost_appendix_a_v4_adaptive_v1"
     assert replace(model).version == model.version
     assert replace(model, refinement=None) == original
     with pytest.raises(ValueError, match="STRICT"):
