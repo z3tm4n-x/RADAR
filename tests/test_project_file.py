@@ -6,6 +6,10 @@ import pytest
 from radar import __version__
 from radar.core.profiles import MethodologyProfile, SourceModelFamily
 from radar.core.project import CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig
+from radar.core.project_snapshot import (
+    calculation_config_from_snapshot_json,
+    calculation_config_snapshot_json,
+)
 from radar.core.result import CalculationResult, ComponentStatus, ModelInfo
 from radar.core.units import Unit
 from radar.output_tables import OutputTableColumn, OutputTableKind, output_table_from_rows
@@ -259,3 +263,36 @@ def test_project_file_create_rejects_result_config_mismatch() -> None:
 def test_project_file_from_json_rejects_non_object_root() -> None:
     with pytest.raises(ValueError, match="Project file JSON root must be an object"):
         project_file_from_json("[]")
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
+def test_project_json_rejects_nonfinite_tokens_even_in_unknown_fields(token: str) -> None:
+    config = _calculation_config()
+    extra = '{"extra": ' + token + ','
+    with pytest.raises(ValueError, match="finite"):
+        project_file_from_json(extra + ProjectFile.create(config).to_json()[1:])
+    with pytest.raises(ValueError, match="finite"):
+        calculation_config_from_snapshot_json(extra + calculation_config_snapshot_json(config)[1:])
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), -float("inf")])
+def test_project_writers_refuse_nonfinite_values(number: float) -> None:
+    config = _calculation_config()
+    project = ProjectFile.create(config)
+    # Simulate a bad internal object bypassing the constructor guard.
+    object.__setattr__(config.orbit, "apogee_altitude_km", number)
+    with pytest.raises(ValueError):
+        project.to_json()
+    with pytest.raises(ValueError):
+        calculation_config_snapshot_json(config)
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), 10**400, True])
+def test_project_dict_rejects_bad_number_in_saved_result(number: float) -> None:
+    result = _calculation_result()
+    data = ProjectFile.create(result.config, calculation_result=result).to_dict()
+    saved = data["calculation_result"]
+    assert isinstance(saved, dict)
+    saved["calculation_config"]["shielding"]["thicknesses_g_cm2"] = [number]
+    with pytest.raises(ValueError, match="finite|number"):
+        project_file_from_dict(data)

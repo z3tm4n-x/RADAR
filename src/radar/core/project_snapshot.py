@@ -18,6 +18,7 @@ from radar.core.project import (
     OrbitConfig,
     ShieldingConfig,
     SourceModelSelectionConfig,
+    finite_project_number,
 )
 from radar.core.types import (
     AssessmentMode,
@@ -124,8 +125,28 @@ def calculation_config_snapshot_json(config: CalculationConfig) -> str:
 
     return json.dumps(
         calculation_config_snapshot(config),
+        allow_nan=False,
         ensure_ascii=False,
         sort_keys=True,
+    )
+
+
+def _json_number(token: str) -> float:
+    return finite_project_number(float(token), "Project JSON number")
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate project JSON field.")
+    return fields
+
+
+def load_project_json(data: str) -> object:
+    """Reject non-standard constants and overflowing exponents even in extra fields."""
+
+    return json.loads(
+        data, parse_constant=_json_number, parse_float=_json_number, object_pairs_hook=_unique_fields,
     )
 
 
@@ -193,11 +214,7 @@ def _required_int(data: Mapping[str, object], key: str) -> int:
 def _required_float(data: Mapping[str, object], key: str) -> float:
     """Return required floating-point value."""
 
-    value = _required_value(data, key)
-    if not isinstance(value, int | float) or isinstance(value, bool):
-        msg = f"Project field must be a number: {key}"
-        raise ValueError(msg)
-    return float(value)
+    return finite_project_number(_required_value(data, key), f"Project field {key}")
 
 
 def _required_float_tuple(data: Mapping[str, object], key: str) -> tuple[float, ...]:
@@ -208,14 +225,7 @@ def _required_float_tuple(data: Mapping[str, object], key: str) -> tuple[float, 
         msg = f"Project field must be a list: {key}"
         raise ValueError(msg)
 
-    result: list[float] = []
-    for item in value:
-        if not isinstance(item, int | float) or isinstance(item, bool):
-            msg = f"Project field must contain only numbers: {key}"
-            raise ValueError(msg)
-        result.append(float(item))
-
-    return tuple(result)
+    return tuple(finite_project_number(item, f"Project field {key}") for item in value)
 
 
 def _optional_int(data: Mapping[str, object], key: str, default: int) -> int:
@@ -439,7 +449,7 @@ def calculation_config_from_snapshot(data: Mapping[str, object]) -> CalculationC
 def calculation_config_from_snapshot_json(data: str) -> CalculationConfig:
     """Restore calculation configuration from saved JSON representation."""
 
-    loaded: object = json.loads(data)
+    loaded = load_project_json(data)
     if not isinstance(loaded, Mapping):
         msg = "Project JSON root must be an object."
         raise ValueError(msg)

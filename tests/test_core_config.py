@@ -47,6 +47,39 @@ def test_lifetime_must_be_integer() -> None:
         MissionConfig(launch_year=2027, lifetime_years=2.5)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), 10**400, True])
+def test_real_inputs_must_be_finite_numbers(value: float) -> None:
+    with pytest.raises(ValueError, match="finite|number"):
+        ShieldingConfig((value,))
+    with pytest.raises(ValueError, match="finite|number"):
+        MissionConfig(2026, 5, sep_exceedance_probability=value)
+    with pytest.raises(ValueError, match="finite|number"):
+        OrbitConfig(OrbitType.ELLIPTIC, value, 39700, 63.4)
+    with pytest.raises(ValueError, match="finite|number"):
+        OrbitConfig(OrbitType.ELLIPTIC, 500, value, 63.4)
+    with pytest.raises(ValueError, match="finite|number"):
+        OrbitConfig.circular(400, value)
+    with pytest.raises(ValueError, match="finite|number"):
+        OrbitConfig(OrbitType.ELLIPTIC, 500, 39700, 63.4, value)
+
+
+def test_booleans_and_integer_inputs_are_not_interchangeable() -> None:
+    with pytest.raises(ValueError, match="integer"):
+        MissionConfig(True, 5)
+    with pytest.raises(ValueError, match="integer"):
+        MissionConfig(2026, True)
+    with pytest.raises(ValueError, match="integer"):
+        CalculationConfig(MissionConfig(2026, 5), OrbitConfig.circular(400, 0), kp=True)
+    with pytest.raises(ValueError, match="integer"):
+        MethodologyConfig(solar_cycle_reference_start_year=True)
+    with pytest.raises(ValueError, match="integer"):
+        MethodologyConfig(solar_cycle_reference_number=True)
+    with pytest.raises(ValueError):
+        MethodologyConfig(calculate_gcr_electrons=0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        MethodologyConfig(include_bremsstrahlung=1)  # type: ignore[arg-type]
+
+
 def test_kp_default_and_range() -> None:
     mission = MissionConfig(launch_year=2027, lifetime_years=15)
     orbit = OrbitConfig.circular(altitude_km=35786.0, inclination_deg=0.0)

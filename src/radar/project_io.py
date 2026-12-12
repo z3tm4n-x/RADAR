@@ -3,18 +3,37 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from os import PathLike
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from radar.calculation import execute_calculation
 from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
+from radar.project_transport import ProjectHzeSelection
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
 )
 
 ProjectPath = str | PathLike[str]
+
+
+def _write_project(path: Path, contents: str) -> None:
+    """Keep the original file intact even if serialization or replacement fails."""
+    stream = NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=".radar-", delete=False,
+    )
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def save_project_file(
@@ -23,15 +42,18 @@ def save_project_file(
     *,
     calculation_result: CalculationResult | None = None,
     created_at: datetime | None = None,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> ProjectFile:
-    """Save calculation configuration to a RADAR project file."""
+    """Save a project. Pass the original options with an externally computed HZE result."""
 
+    selected = resolve_hze_transport(hze_transport=hze_transport)
     project_file = ProjectFile.create(
         calculation_config=calculation_config,
         calculation_result=calculation_result,
         created_at=created_at,
+        hze_transport=None if selected is None else ProjectHzeSelection.from_options(selected),
     )
-    Path(path).write_text(project_file.to_json() + "\n", encoding="utf-8")
+    _write_project(Path(path), project_file.to_json() + "\n")
     return project_file
 
 
@@ -45,7 +67,7 @@ def calculate_and_save_project_file(
 ) -> ProjectFile:
     """Execute calculation and save a RADAR project file with the result."""
 
-    resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
 
     if hze_transport is not None:
         calculation_result = execute_calculation(calculation_config, hze_transport=hze_transport)
@@ -61,6 +83,7 @@ def calculate_and_save_project_file(
         calculation_config=calculation_config,
         calculation_result=calculation_result,
         created_at=created_at,
+        hze_transport=selected,
     )
 
 
@@ -74,31 +97,29 @@ def calculate_project_file(
 ) -> ProjectFile:
     """Read a RADAR project file, execute calculation and save the result."""
 
-    resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
 
     source_project_file = read_project_file(input_path)
+    saved = source_project_file.hze_transport
+    if saved is not None:
+        saved.check_replay(selected)
+        if saved.let_edges is None and (
+            output_path is None or Path(input_path).resolve() == Path(output_path).resolve()
+        ):
+            raise ValueError(
+                "Схема 1.0 не сохраняла сетки ТЗЧ. Для пересчёта укажите отдельный --output."
+            )
     timestamp = created_at
 
     if timestamp is None:
         timestamp = datetime.fromisoformat(source_project_file.created_at)
 
-    if hze_transport is not None:
-        return calculate_and_save_project_file(
-            path=output_path or input_path,
-            calculation_config=source_project_file.calculation_config,
-            created_at=timestamp, hze_transport=hze_transport,
-        )
-    if srim_hze is not None:
-        return calculate_and_save_project_file(
-            path=output_path or input_path,
-            calculation_config=source_project_file.calculation_config,
-            created_at=timestamp,
-            srim_hze=srim_hze,
-        )
     return calculate_and_save_project_file(
         path=output_path or input_path,
         calculation_config=source_project_file.calculation_config,
         created_at=timestamp,
+        srim_hze=srim_hze,
+        hze_transport=hze_transport,
     )
 
 

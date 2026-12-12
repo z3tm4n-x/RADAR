@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from radar.aggregate_outputs import aggregate_spectral_output_tables
-from radar.spectral_coverage import coverage_blocks_required_spectra, spectral_coverage_table
+from radar.spectral_coverage import (
+    COVERAGE_TABLE_ID,
+    coverage_blocks_required_spectra,
+    spectral_coverage_table,
+)
 from radar.core.display_units import seconds_for_mission_years
 from radar.core.log import LogLevel
 from radar.core.profiles import MethodologyProfile
@@ -706,6 +710,17 @@ def _set_normative_release_state(
 
     reasons: list[str] = []
 
+    if result.has_errors():
+        reasons.append("the calculation contains errors or failed components")
+    if result.config.methodology.profile is not profile:
+        reasons.append("release profile does not match calculation profile")
+    if any(("status", "placeholder") in table.metadata for table in result.output_tables):
+        reasons.append("output tables contain placeholders")
+    tables = {table.table_id: table for table in result.output_tables if table.rows}
+    for required in (COVERAGE_TABLE_ID, "dose_by_thickness", SINGLE_EVENT_EFFECTS_COMPONENT):
+        if required not in tables:
+            reasons.append(f"required output table {required} is absent or empty")
+
     if profile is not MethodologyProfile.OST_134_1044_2007:
         reasons.append(
             f"methodology profile {profile.value} is experimental and is not "
@@ -741,12 +756,14 @@ def _set_normative_release_state(
                 )
 
     pipelines = (
-        ("SEP", sep_pipeline_result),
-        ("GCR", gcr_pipeline_result),
-        ("ERB", erb_pipeline_result),
+        ("SEP", SEP_PIPELINE_COMPONENT, sep_pipeline_result),
+        ("GCR", GCR_PIPELINE_COMPONENT, gcr_pipeline_result),
+        ("ERB", ERB_PIPELINE_COMPONENT, erb_pipeline_result),
     )
 
-    for source, pipeline_result in pipelines:
+    for source, component, pipeline_result in pipelines:
+        if result.component_status(component) is not ComponentStatus.COMPLETED:
+            reasons.append(f"{source} pipeline is not complete")
         if pipeline_result is None:
             reasons.append(f"{source} pipeline result is absent")
             continue
@@ -763,7 +780,9 @@ def _set_normative_release_state(
     if result.component_status("dose_pipeline") is not ComponentStatus.COMPLETED:
         reasons.append("dose calculation is not complete for the selected assessment mode")
 
-    if result.component_status("required_spectral_coverage") is not ComponentStatus.COMPLETED:
+    if result.component_status(COVERAGE_TABLE_ID) is not ComponentStatus.COMPLETED or (
+        COVERAGE_TABLE_ID in tables and coverage_blocks_required_spectra(tables[COVERAGE_TABLE_ID])
+    ):
         reasons.append("required spectral outputs are incomplete; see required_spectral_coverage")
 
     if (
@@ -784,15 +803,11 @@ def _set_normative_release_state(
             {"reasons": " | ".join(dict.fromkeys(reasons))},
         )
 
-    result = result.set_component_status(
-        NORMATIVE_RELEASE_COMPONENT,
-        ComponentStatus.COMPLETED,
-    )
     return result.add_log_entry(
         LogLevel.INFO,
         NORMATIVE_RELEASE_COMPONENT,
         "Normative-release validation completed.",
-    )
+    )._mark_release_validated()
 
 
 def execute_calculation(
@@ -890,16 +905,8 @@ def execute_calculation(
         SINGLE_EVENT_EFFECTS_COMPONENT,
         ComponentStatus.INCOMPLETE,
     )
-    result = _set_normative_release_state(
-        result=result,
-        profile=config.methodology.profile,
-        sep_pipeline_result=sep_pipeline_result,
-        gcr_pipeline_result=gcr_pipeline_result,
-        erb_pipeline_result=erb_pipeline_result,
-    )
-
     dose_pipeline_status = result.component_status("dose_pipeline")
-    return result.add_log_entry(
+    result = result.add_log_entry(
         LogLevel.WARNING,
         "\u0432\u044b\u0445\u043e\u0434\u043d\u044b\u0435 \u0442\u0430\u0431\u043b\u0438\u0446\u044b",
         "Available output tables and the temporary single-event-effects table were produced.",
@@ -908,4 +915,12 @@ def execute_calculation(
             "dose_pipeline_status": dose_pipeline_status.value,
             "single_event_effects_status": "placeholder",
         },
+    )
+    # Any later edit would invalidate the live release decision.
+    return _set_normative_release_state(
+        result=result,
+        profile=config.methodology.profile,
+        sep_pipeline_result=sep_pipeline_result,
+        gcr_pipeline_result=gcr_pipeline_result,
+        erb_pipeline_result=erb_pipeline_result,
     )

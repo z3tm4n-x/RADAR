@@ -1,0 +1,151 @@
+"""Verify project replay and recovery without needing a machine-local dataset."""
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from radar import project_io
+from radar.__main__ import main
+from radar.calculation_protocol import calculation_protocol_snapshot
+from radar.core.log import LogLevel
+from radar.core.result import CalculationResult, ModelInfo
+from radar.project_file import ProjectFile, project_file_from_dict, project_file_from_json
+from radar.shielding.hze_policy import HzeTransportOptions
+from radar.version import __version__
+from test_catima_runtime_entry import _options as catima
+from test_srim_runtime_entry import SHA, _config, _options as srim
+
+
+def _result(options: HzeTransportOptions) -> CalculationResult:
+    return CalculationResult(_config()).add_log_entry(
+        LogLevel.INFO, "sep", "HZE",
+        {"hze_backend": options.backend_id, "dataset_sha256": options.dataset.sha256},
+    )
+
+
+@pytest.mark.parametrize("options", [catima(), srim()])
+def test_pinned_replay_requires_same_provider_hash_and_grids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    options: HzeTransportOptions,
+) -> None:
+    options = replace(options, output_energy_edges=(0.1, 1.0, 10.0))
+    path = tmp_path / "source.radar.json"
+    out = tmp_path / "out.radar.json"
+    out.write_bytes(b"keep")
+    execute = Mock(return_value=_result(options))
+    monkeypatch.setattr(project_io, "execute_calculation", execute)
+    saved = project_io.calculate_and_save_project_file(path, _config(), hze_transport=options)
+    before = path.read_bytes()
+    assert saved == project_io.read_project_file(path)
+    assert saved.hze_transport.output_energy_edges == options.output_energy_edges
+    assert main(["show", str(path)]) == 0
+    summary = capsys.readouterr().out
+    assert options.display_name in summary and SHA in summary
+    execute.reset_mock()
+    assert main(["run", str(path)]) == 1
+    assert f"--{options.display_name.lower()}-hze-sha256 {SHA}" in capsys.readouterr().err
+    for wrong in (
+        None, catima() if options.display_name == "SRIM" else srim(),
+        replace(options, dataset=replace(options.dataset, sha256="b" * 64)),
+        replace(options, let_edges=(0., 2., 4.)), replace(options, output_energy_edges=None),
+    ):
+        with pytest.raises(ValueError, match="ТЗЧ|Проект требует"):
+            project_io.calculate_project_file(path, output_path=out, hze_transport=wrong)
+    execute.assert_not_called()
+    assert path.read_bytes() == before and out.read_bytes() == b"keep"
+    project_io.calculate_project_file(path, output_path=out, hze_transport=options)
+    execute.assert_called_once_with(_config(), hze_transport=options)
+    assert path.read_bytes() == before == out.read_bytes()
+
+
+def test_legacy_native_result_can_only_be_recomputed_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg, options = _config(), catima()
+    path = tmp_path / "old.json"
+    out = tmp_path / "new.json"
+    original = ProjectFile(
+        "1.0", "RADAR", __version__, "2026-01-01T00:00:00+00:00", cfg,
+        calculation_protocol_snapshot(cfg, schema_version="1.0"),
+    ).to_dict()
+    original["calculation_result"] = project_io.save_project_file(
+        out, cfg, calculation_result=_result(options), hze_transport=options,
+    ).to_dict()["calculation_result"]
+    path.write_text(json.dumps(original), encoding="utf-8")
+    before = path.read_bytes()
+    restored = project_io.read_project_file(path)
+    assert restored.to_dict() == original
+    assert restored.hze_transport.let_edges is None
+    execute = Mock(return_value=_result(options))
+    monkeypatch.setattr(project_io, "execute_calculation", execute)
+    with pytest.raises(ValueError, match="CATIMA"):
+        project_io.calculate_project_file(path, output_path=out)
+    for target in (None, path):
+        with pytest.raises(ValueError, match="--output"):
+            project_io.calculate_project_file(path, output_path=target, hze_transport=options)
+    execute.assert_not_called()
+    new = project_io.calculate_project_file(path, output_path=out, hze_transport=options)
+    assert path.read_bytes() == before
+    assert new.schema_version == "1.1" and new.hze_transport.let_edges == options.let_edges
+
+
+def test_reject_incomplete_or_contradictory_settings(tmp_path: Path) -> None:
+    options = catima()
+    saved = project_io.save_project_file(
+        tmp_path / "source.json", _config(), calculation_result=_result(options),
+        hze_transport=options,
+    )
+    data = saved.to_dict()
+    selection = data.pop("hze_transport")
+    with pytest.raises(ValueError, match="hze_transport"):
+        project_file_from_dict(data)
+    for corrupt in (
+        None, {}, {**selection, "backend_id": "srim_observed_bounded"},
+        {**selection, "dataset_sha256": "b" * 64}, {**selection, "let_edges": None},
+        {**selection, "let_edges": [False, 1., 2.]}, {**selection, "path": "local"},
+    ):
+        with pytest.raises(ValueError):
+            project_file_from_dict({**data, "hze_transport": corrupt})
+    conflicting = _result(options).add_log_entry(
+        LogLevel.INFO, "gcr", "HZE", {"hze_backend": options.backend_id, "dataset_sha256": "b"*64},
+    )
+    with pytest.raises(ValueError, match="противоречивые"):
+        ProjectFile.create(_config(), calculation_result=conflicting)
+    with pytest.raises(ValueError, match="Duplicate project JSON"):
+        project_file_from_json('{"hze_transport": {}, "hze_transport": null}')
+    for result in (CalculationResult(_config()), _result(options)):
+        contradictory_model = result.set_model_info(ModelInfo(
+            name="gcr_catima_hze", version="v1", status="diagnostic",
+            source="CATIMA HZE dataset sha256:" + "b" * 64,
+        ))
+        with pytest.raises(ValueError, match="не подтверждены"):
+            ProjectFile.create(_config(), calculation_result=contradictory_model)
+
+
+def test_failed_replace_preserves_original_and_removes_only_temporary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "project.json"
+    project_io.save_project_file(path, _config())
+    before = path.read_bytes()
+    monkeypatch.setattr(project_io.os, "replace", Mock(side_effect=PermissionError("busy")))
+    with pytest.raises(PermissionError, match="busy"):
+        project_io.save_project_file(path, _config(), hze_transport=catima())
+    assert path.read_bytes() == before and list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("command", ["init", "show"])
+def test_redirected_cp1251_cli_preserves_russian_and_units(tmp_path: Path, command: str) -> None:
+    path = tmp_path / "project.json"
+    project_io.save_project_file(path, _config())
+    result = subprocess.run(
+        [sys.executable, "-m", "radar", command, "--help" if command == "init" else str(path)],
+        env={**os.environ, "PYTHONIOENCODING": "cp1251"}, capture_output=True, check=True,
+    )
+    assert "г/см²" in result.stdout.decode("utf-8")

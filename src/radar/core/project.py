@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 
 from radar.core.constants import (
     DEFAULT_DOSE_QUANTITY,
@@ -47,6 +48,24 @@ DEFAULT_SOLAR_ACTIVITY_WOLF_VERSION = "1.0"
 DEFAULT_SOLAR_ACTIVITY_MONTHLY_POLICY = "ost_g1_annual_step_12_months"
 
 
+def _is_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def finite_project_number(value: object, name: str) -> float:
+    """Check a real-valued project input before comparisons or conversion."""
+
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ValueError(f"{name} must be a number.")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be finite.") from exc
+    if not isfinite(number):
+        raise ValueError(f"{name} must be finite.")
+    return number
+
+
 @dataclass(frozen=True)
 class MissionConfig:
     """Mission input parameters."""
@@ -57,11 +76,11 @@ class MissionConfig:
     sep_exceedance_probability: float = DEFAULT_SEP_EXCEEDANCE_PROBABILITY
 
     def __post_init__(self) -> None:
-        if not isinstance(self.launch_year, int):
+        if not _is_integer(self.launch_year):
             msg = "Launch year must be an integer."
             raise ValueError(msg)
 
-        if not isinstance(self.lifetime_years, int):
+        if not _is_integer(self.lifetime_years):
             msg = "Lifetime must be an integer number of years."
             raise ValueError(msg)
 
@@ -69,6 +88,10 @@ class MissionConfig:
             msg = "Lifetime must be at least one year."
             raise ValueError(msg)
 
+        if not isinstance(self.solar_activity_level, SolarActivityLevel):
+            raise ValueError("Invalid solar activity level.")
+
+        finite_project_number(self.sep_exceedance_probability, "SEP exceedance probability")
         if not 0.0 < self.sep_exceedance_probability < 1.0:
             msg = "SEP exceedance probability must be between 0 and 1."
             raise ValueError(msg)
@@ -97,6 +120,14 @@ class OrbitConfig:
         )
 
     def __post_init__(self) -> None:
+        if not isinstance(self.orbit_type, OrbitType):
+            raise ValueError("Invalid orbit type.")
+
+        finite_project_number(self.perigee_altitude_km, "Perigee altitude")
+        finite_project_number(self.apogee_altitude_km, "Apogee altitude")
+        finite_project_number(self.inclination_deg, "Inclination")
+        finite_project_number(self.argument_of_perigee_deg, "Argument of perigee")
+
         if self.perigee_altitude_km < 0.0:
             msg = "Perigee altitude must be non-negative."
             raise ValueError(msg)
@@ -131,7 +162,10 @@ class ShieldingConfig:
             msg = "Shield thickness list must not be empty."
             raise ValueError(msg)
 
-        if any(value <= 0.0 for value in self.thicknesses_g_cm2):
+        if any(
+            finite_project_number(value, "Shield thickness") <= 0.0
+            for value in self.thicknesses_g_cm2
+        ):
             msg = "Shield thicknesses must be positive."
             raise ValueError(msg)
 
@@ -259,11 +293,14 @@ class MethodologyConfig:
         return self.include_protons_in_let
 
     def __post_init__(self) -> None:
-        if self.calculate_gcr_electrons:
+        if not isinstance(self.profile, MethodologyProfile):
+            raise ValueError("Invalid methodology profile.")
+
+        if self.calculate_gcr_electrons is not False:
             msg = "GCR electrons are not calculated in the first version."
             raise ValueError(msg)
 
-        if not self.include_bremsstrahlung:
+        if self.include_bremsstrahlung is not True:
             msg = "Bremsstrahlung accounting is required."
             raise ValueError(msg)
 
@@ -271,11 +308,11 @@ class MethodologyConfig:
             msg = "Mixed proton+HZE diagnostic LET switch must be boolean."
             raise ValueError(msg)
 
-        if not isinstance(self.solar_cycle_reference_start_year, int):
+        if not _is_integer(self.solar_cycle_reference_start_year):
             msg = "Solar-cycle reference start year must be an integer."
             raise ValueError(msg)
 
-        if not isinstance(self.solar_cycle_reference_number, int):
+        if not _is_integer(self.solar_cycle_reference_number):
             msg = "Solar-cycle reference number must be an integer."
             raise ValueError(msg)
 
@@ -318,7 +355,7 @@ class CalculationConfig:
             msg = "Assessment mode must be peak or cumulative."
             raise ValueError(msg)
 
-        if not isinstance(self.kp, int):
+        if not _is_integer(self.kp):
             msg = "Kp must be an integer."
             raise ValueError(msg)
 

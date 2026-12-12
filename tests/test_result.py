@@ -27,13 +27,13 @@ def test_result_starts_without_errors() -> None:
     assert result.is_release_ready() is False
 
 
-def test_release_ready_requires_explicit_completed_validation() -> None:
+def test_manually_setting_release_status_cannot_authorize_release() -> None:
     result = CalculationResult(config=_config()).set_component_status(
         NORMATIVE_RELEASE_COMPONENT,
         ComponentStatus.COMPLETED,
     )
 
-    assert result.is_release_ready() is True
+    assert result.is_release_ready() is False
 
     incomplete = result.set_component_status(
         NORMATIVE_RELEASE_COMPONENT,

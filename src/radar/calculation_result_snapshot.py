@@ -284,17 +284,18 @@ def _component_statuses_from_snapshot(value: object) -> tuple[ComponentStatusEnt
         raise ValueError(msg)
 
     entries: list[ComponentStatusEntry] = []
+    seen: set[str] = set()
 
     for index, item in enumerate(value):
         if not isinstance(item, Mapping):
             msg = f"Calculation component status entry must be an object: {index}"
             raise ValueError(msg)
 
-        entries.append(
-            component_status_entry_from_snapshot(
-                cast("Mapping[str, object]", item),
-            ),
-        )
+        entry = component_status_entry_from_snapshot(cast("Mapping[str, object]", item))
+        if entry.component in seen:
+            raise ValueError(f"Duplicate calculation component status: {entry.component}")
+        seen.add(entry.component)
+        entries.append(entry)
 
     return tuple(entries)
 

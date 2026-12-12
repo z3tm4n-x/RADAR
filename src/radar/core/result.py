@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Mapping
 
@@ -103,6 +103,9 @@ class CalculationResult:
     model_info: tuple[ModelInfo, ...] = ()
     input_data_info: tuple[InputDataInfo, ...] = ()
     output_tables: tuple[OutputTable, ...] = ()
+    # A decision applies only to the exact result the live validator examined.
+    # Neither a snapshot nor dataclasses.replace carries init=False fields over.
+    _release_validated: bool = field(default=False, init=False, compare=False, repr=False)
 
     def add_log_entry(
         self,
@@ -196,11 +199,19 @@ class CalculationResult:
             for entry in self.component_statuses
         )
 
+    def _mark_release_validated(self) -> CalculationResult:
+        """Finalize a fresh result after all live release checks have passed."""
+
+        validated = self.set_component_status(NORMATIVE_RELEASE_COMPONENT, ComponentStatus.COMPLETED)
+        object.__setattr__(validated, "_release_validated", True)
+        return validated
+
     def is_release_ready(self) -> bool:
-        """Return whether explicit normative-release validation succeeded."""
+        """Saved component statuses are historical facts, not permission to issue."""
 
         return (
-            not self.has_errors()
+            self._release_validated
+            and not self.has_errors()
             and self.component_status(NORMATIVE_RELEASE_COMPONENT)
             is ComponentStatus.COMPLETED
         )

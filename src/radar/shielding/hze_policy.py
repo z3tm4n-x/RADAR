@@ -27,7 +27,7 @@ from radar.shielding.srim_hze import SrimIonStoppingTable
 DEFAULT_SRIM_LET_EDGES = (0., *(10 ** (-4 + 7 * i / 140) for i in range(141)))
 
 
-def _validate_grids(let_edges: tuple[float, ...], energy_edges: tuple[float, ...] | None) -> None:
+def validate_hze_grids(let_edges: tuple[float, ...], energy_edges: tuple[float, ...] | None) -> None:
     for grid, allow_zero in ((let_edges, True), (energy_edges, False)):
         if grid is None and not allow_zero:
             continue
@@ -76,7 +76,7 @@ class SrimHzeTransportOptions:
             self.dataset, tables_by_z=MappingProxyType(tables),
             manifest=MappingProxyType(dict(self.dataset.manifest)),
         ))
-        _validate_grids(self.let_edges, self.output_energy_edges)
+        validate_hze_grids(self.let_edges, self.output_energy_edges)
 
     @classmethod
     def from_bundle(cls, path: Path, *, expected_sha256: str) -> SrimHzeTransportOptions:
@@ -129,7 +129,7 @@ class CatimaHzeTransportOptions:
             self.dataset, tables_by_z=MappingProxyType(tables),
             manifest=MappingProxyType(dict(self.dataset.manifest)),
         ))
-        _validate_grids(self.let_edges, self.output_energy_edges)
+        validate_hze_grids(self.let_edges, self.output_energy_edges)
 
     @classmethod
     def from_bundle(cls, path: Path, *, expected_sha256: str) -> CatimaHzeTransportOptions:

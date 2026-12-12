@@ -17,9 +17,11 @@ from radar.core.project import CalculationConfig
 from radar.core.project_snapshot import (
     calculation_config_from_snapshot,
     calculation_config_snapshot,
+    load_project_json,
 )
 from radar.core.result import CalculationResult
 from radar.project_metadata import PROJECT_PROGRAM_NAME, PROJECT_SCHEMA_VERSION
+from radar.project_transport import ProjectHzeSelection, recorded_hze
 from radar.version import __version__
 
 
@@ -34,6 +36,23 @@ class ProjectFile:
     calculation_config: CalculationConfig
     calculation_protocol: tuple[dict[str, str], ...]
     calculation_result: CalculationResult | None = None
+    hze_transport: ProjectHzeSelection | None = None
+
+    def __post_init__(self) -> None:
+        identity = recorded_hze(self.calculation_result)
+        saved = self.hze_transport
+        if self.schema_version == "1.0":
+            if identity != saved:
+                raise ValueError("Несовместимые данные переноса ТЗЧ в старом проекте.")
+        elif identity is not None and (
+            saved is None or saved.backend_id != identity.backend_id
+            or saved.dataset_sha256 != identity.dataset_sha256
+        ):
+            raise ValueError(
+                "Укажите hze_transport с той же моделью ТЗЧ и SHA256, что и в результате расчёта."
+            )
+        elif saved is not None and saved.let_edges is None:
+            raise ValueError("Для сохранения проекта укажите сетки переноса ТЗЧ.")
 
     @classmethod
     def create(
@@ -42,6 +61,7 @@ class ProjectFile:
         *,
         calculation_result: CalculationResult | None = None,
         created_at: datetime | None = None,
+        hze_transport: ProjectHzeSelection | None = None,
     ) -> ProjectFile:
         """Create project file representation for a calculation configuration."""
 
@@ -59,6 +79,7 @@ class ProjectFile:
             calculation_config=calculation_config,
             calculation_protocol=calculation_protocol_snapshot(calculation_config),
             calculation_result=calculation_result,
+            hze_transport=hze_transport,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -68,7 +89,7 @@ class ProjectFile:
         if self.calculation_result is not None:
             result_snapshot = calculation_result_snapshot(self.calculation_result)
 
-        return {
+        data: dict[str, object] = {
             "schema_version": self.schema_version,
             "program_name": self.program_name,
             "program_version": self.program_version,
@@ -81,12 +102,16 @@ class ProjectFile:
             ],
             "calculation_result": result_snapshot,
         }
+        if self.schema_version != "1.0":
+            data["hze_transport"] = self.hze_transport.snapshot() if self.hze_transport else None
+        return data
 
     def to_json(self) -> str:
         """Return stable JSON project file representation."""
 
         return json.dumps(
             self.to_dict(),
+            allow_nan=False,
             ensure_ascii=False,
             sort_keys=True,
             indent=2,
@@ -180,7 +205,7 @@ def project_file_from_dict(data: Mapping[str, object]) -> ProjectFile:
     """Restore project file representation from saved dictionary."""
 
     schema_version = _required_str(data, "schema_version")
-    if schema_version != PROJECT_SCHEMA_VERSION:
+    if schema_version not in ("1.0", PROJECT_SCHEMA_VERSION):
         msg = (
             f"Unsupported project schema version: {schema_version}. "
             f"Expected: {PROJECT_SCHEMA_VERSION}."
@@ -199,7 +224,9 @@ def project_file_from_dict(data: Mapping[str, object]) -> ProjectFile:
         _required_mapping(data, "calculation_config"),
     )
     calculation_protocol = _required_protocol(data, "calculation_protocol")
-    expected_protocol = calculation_protocol_snapshot(calculation_config)
+    expected_protocol = calculation_protocol_snapshot(
+        calculation_config, schema_version=schema_version,
+    )
 
     if calculation_protocol != expected_protocol:
         msg = (
@@ -219,6 +246,14 @@ def project_file_from_dict(data: Mapping[str, object]) -> ProjectFile:
         msg = "Project file calculation result does not match calculation configuration."
         raise ValueError(msg)
 
+    if schema_version == "1.0":
+        if "hze_transport" in data:
+            raise ValueError("Поле hze_transport несовместимо со схемой 1.0.")
+        selection = recorded_hze(calculation_result)
+    else:
+        raw = _required_value(data, "hze_transport")
+        selection = None if raw is None else ProjectHzeSelection.restore(raw)
+
     return ProjectFile(
         schema_version=schema_version,
         program_name=program_name,
@@ -227,13 +262,14 @@ def project_file_from_dict(data: Mapping[str, object]) -> ProjectFile:
         calculation_config=calculation_config,
         calculation_protocol=calculation_protocol,
         calculation_result=calculation_result,
+        hze_transport=selection,
     )
 
 
 def project_file_from_json(data: str) -> ProjectFile:
     """Restore project file representation from JSON string."""
 
-    loaded: object = json.loads(data)
+    loaded = load_project_json(data)
     if not isinstance(loaded, Mapping):
         msg = "Project file JSON root must be an object."
         raise ValueError(msg)

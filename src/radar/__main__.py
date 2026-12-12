@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from io import TextIOWrapper
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -388,6 +389,13 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     )
     print(f"Толщины защиты, г/см²: {thicknesses}")
     print(f"Методика: {config.methodology.profile.value}")
+    transport = project_file.hze_transport
+    if transport is not None:
+        print(f"Перенос ТЗЧ: {transport.name}, SHA256: {transport.dataset_sha256}")
+        if transport.let_edges is None:
+            print("Сетки ТЗЧ не сохранены в схеме 1.0; пересчёт только в отдельный файл.")
+    elif result is not None:
+        print("Перенос ТЗЧ: штатные таблицы (без внешнего комплекта)")
     print(f"Режим расчёта: {config.assessment_mode.value}")
     print(f"Дозовая величина: {config.dose_quantity.value}")
     print(f"Единица дозы: {config.dose_unit.value}")
@@ -531,10 +539,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         filename = exc.filename or "неизвестный файл"
         print(f"Ошибка RADAR: файл не найден: {filename}", file=sys.stderr)
         return 1
-    except (ValueError, BadZipFile) as exc:
+    except (ValueError, BadZipFile, OSError) as exc:
         print(f"Ошибка RADAR: {exc}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
+    # Redirected Windows output may be cp1251, which cannot encode even г/см².
+    # Do not alter host application streams when main() is used as a library.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper):
+            try:
+                "г/см²".encode(stream.encoding)
+            except UnicodeEncodeError:
+                stream.reconfigure(encoding="utf-8")
     raise SystemExit(main())
