@@ -175,6 +175,17 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="аргумент перигея эллиптической орбиты, град; по умолчанию 0",
     )
     init_parser.add_argument(
+        "--ost-erb-longitude-deg",
+        type=float,
+        help="ЕРПЗ ОСТ: начальная восточная долгота узла в градусах; "
+             "выбирает 10 последовательных витков по Е.1 вместо сетки 48×36",
+    )
+    init_parser.add_argument(
+        "--ost-erb-steps-per-orbit",
+        type=int,
+        help="ЕРПЗ ОСТ: отрезков за виток, с --ost-erb-longitude-deg; по умолчанию по Е.1",
+    )
+    init_parser.add_argument(
         "--kp",
         type=int,
         default=DEFAULT_KP,
@@ -347,6 +358,8 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         ),
         shielding=shielding,
         kp=args.kp,
+        ost_erb_longitude_deg=args.ost_erb_longitude_deg,
+        ost_erb_steps_per_orbit=args.ost_erb_steps_per_orbit,
         assessment_mode=assessment_mode,
         dose_quantity=dose_quantity,
         dose_unit=dose_unit,
@@ -402,6 +415,7 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
+    _print_ost_erb_coverage(project_file)
     print("Протоны: CATIMA (Al и Si), без нормативного допуска.")
     if project_file.hze_transport is not None:
         print(f"ТЗЧ: {project_file.hze_transport.name} (Al и Si), без нормативного допуска.")
@@ -410,6 +424,29 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     print(f"Версия схемы: {project_file.schema_version}")
     print(f"Дата создания: {project_file.created_at}")
     return 0
+
+
+def _print_ost_erb_coverage(project_file: ProjectFile) -> None:
+    """Only show recorded coverage, never recompute it for an old project."""
+    result = project_file.calculation_result
+    if result is None:
+        return
+    for table in result.output_tables:
+        md = dict(table.metadata)
+        if md.get("stage") != "source_model" or "appendix_e_support" not in md:
+            continue
+        particle = {"proton": "протоны", "electron": "электроны"}.get(md.get("particle", ""))
+        if particle is None:
+            continue
+        track = "track_full_intervals" in md
+        counts = [md.get(f"track_{k}_intervals" if track else f"appendix_e_{k}_points")
+                  for k in ("full", "partial", "missing")]
+        unit = "отрезки Е.1" if track else "точки"
+        if all(counts):
+            print(f"ЕРПЗ ОСТ, {particle}, {unit}: полные {counts[0]}, "
+                  f"частичные {counts[1]}, без данных {counts[2]}.")
+        if md["appendix_e_support"] != "covered":
+            print(f"ЕРПЗ ОСТ, {particle}: INCOMPLETE. Пропуски не означают нулевой поток.")
 
 
 def _print_project_summary(project_file: ProjectFile) -> None:
@@ -434,6 +471,10 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     print(f"Апогей, км: {config.orbit.apogee_altitude_km}")
     print(f"Наклонение, град: {config.orbit.inclination_deg}")
     print(f"Kp: {config.kp}")
+    if config.ost_erb_longitude_deg is not None:
+        print(f"ЕРПЗ ОСТ Е.1: 10 витков, начальная долгота узла "
+              f"{config.ost_erb_longitude_deg}°, отрезков на виток: "
+              f"{config.ost_erb_steps_per_orbit or 'по формуле Е.1'}")
     print(f"Геометрия защиты: {config.shielding.geometry.value}")
     thicknesses = ", ".join(
         str(thickness) for thickness in config.shielding.thicknesses_g_cm2
@@ -467,6 +508,7 @@ def _print_project_summary(project_file: ProjectFile) -> None:
         return
 
     print("Результат расчёта: есть")
+    _print_ost_erb_coverage(project_file)
     print(f"Нормативная готовность: {str(result.is_release_ready()).lower()}")
     if result.input_data_info:
         for info in result.input_data_info:

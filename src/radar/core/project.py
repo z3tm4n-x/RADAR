@@ -343,6 +343,8 @@ class CalculationConfig:
     dose_quantity: DoseQuantity = DEFAULT_DOSE_QUANTITY
     dose_unit: Unit = DEFAULT_DOSE_UNIT
     assessment_mode: AssessmentMode = AssessmentMode.CUMULATIVE
+    ost_erb_longitude_deg: float | None = None
+    ost_erb_steps_per_orbit: int | None = None
 
     @property
     def source_model_selection(self) -> SourceModelSelectionConfig:
@@ -354,6 +356,19 @@ class CalculationConfig:
         if not isinstance(self.assessment_mode, AssessmentMode):
             msg = "Assessment mode must be peak or cumulative."
             raise ValueError(msg)
+
+        if self.ost_erb_longitude_deg is not None:
+            if self.source_model_selection.erb_model_family is not SourceModelFamily.OST_134_1044_2007:
+                raise ValueError("The E.1 track requires the OST ERB model.")
+            longitude = finite_project_number(self.ost_erb_longitude_deg, "ERB initial longitude")
+            object.__setattr__(self, "ost_erb_longitude_deg", longitude % 360.0)
+        if self.ost_erb_steps_per_orbit is not None:
+            if self.ost_erb_longitude_deg is None:
+                raise ValueError("ERB steps require an explicit initial longitude.")
+            # Ten revolutions, two samples per midpoint, 400000-sample orbit budget.
+            steps = self.ost_erb_steps_per_orbit
+            if not _is_integer(steps) or not 2 <= steps <= 20_000:
+                raise ValueError("OST ERB steps per orbit must be an integer in 2..20000.")
 
         if not _is_integer(self.kp):
             msg = "Kp must be an integer."

@@ -853,10 +853,11 @@ def _support_status(
     return "unavailable"
 
 
-def _track_support(
+def _joint_support(
     tables: tuple[OstErbFluxTable, ...], coverage: dict[str, _OstErbTableCoverage],
+    *, track: bool,
 ) -> tuple[tuple[str, str], ...]:
-    """Partition equal-duration intervals, matching solar states by time, not by count."""
+    """Match required solar states by position, never by total counts."""
     masks = [coverage[table.name].supported_mask for table in tables]
     complete = partial = missing = 0
     for terms in zip(*masks, strict=True):
@@ -866,6 +867,13 @@ def _track_support(
             partial += 1
         else:
             missing += 1
+    # Ensemble samples (including adaptive probes) are not time intervals.
+    if not track:
+        return (
+            ("appendix_e_full_points", str(complete)),
+            ("appendix_e_partial_points", str(partial)),
+            ("appendix_e_missing_points", str(missing)),
+        )
     return (
         ("track_full_intervals", str(complete)),
         ("track_partial_intervals", str(partial)),
@@ -1747,11 +1755,11 @@ class OstErbModel:
         )
         mean_parameters = sampling_parameters + (
             ("appendix_e_support", _support_status(mean_tables, mean_coverage)),
-            *(_track_support(mean_tables, mean_coverage) if self.trajectory else ()),
+            *_joint_support(mean_tables, mean_coverage, track=self.trajectory is not None),
         )
         peak_parameters = sampling_parameters + (
             ("appendix_e_support", _support_status(peak_tables, coverage_by_table)),
-            *(_track_support(peak_tables, coverage_by_table) if self.trajectory else ()),
+            *_joint_support(peak_tables, coverage_by_table, track=self.trajectory is not None),
         )
         dataset_refs = (
             OST_ERB_TABLE_DATASET_REF,
@@ -1853,6 +1861,12 @@ class OstErbModel:
 
     def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
         """Calculate OST Appendix A proton and electron ERB spectra."""
+
+        cfg = model_input.config
+        if cfg.ost_erb_longitude_deg is not None and self.trajectory != ErbTimeTrack(
+            cfg.ost_erb_longitude_deg, cfg.ost_erb_steps_per_orbit,
+        ):
+            raise ValueError("OST ERB model does not match the saved E.1 track.")
 
         tables = self._tables()
         solar_activity = _erb_solar_activity(

@@ -214,6 +214,10 @@ def calculation_protocol_entries(
             "Толщины защиты, г/см²",
             _float_sequence_title(config.shielding.thicknesses_g_cm2),
         ),
+        *((_entry("ЕРПЗ ОСТ", "Е.1: начальная долгота узла, °", config.ost_erb_longitude_deg),
+           _entry("ЕРПЗ ОСТ", "Е.1: отрезков на виток",
+                  config.ost_erb_steps_per_orbit or "по формуле Е.1"))
+          if config.ost_erb_longitude_deg is not None else ()),
         _entry("Параметры расчёта", "Kp", config.kp),
         _entry(
             "Параметры расчёта",

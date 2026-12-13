@@ -112,6 +112,10 @@ def calculation_config_snapshot(config: CalculationConfig) -> dict[str, object]:
             config.source_model_selection,
         ),
         "kp": config.kp,
+        **({"ost_erb_longitude_deg": config.ost_erb_longitude_deg}
+           if config.ost_erb_longitude_deg is not None else {}),
+        **({"ost_erb_steps_per_orbit": config.ost_erb_steps_per_orbit}
+           if config.ost_erb_steps_per_orbit is not None else {}),
         "assessment_mode": config.assessment_mode.value,
         "dose": {
             "quantity": config.dose_quantity.value,
@@ -425,6 +429,10 @@ def calculation_config_from_snapshot(data: Mapping[str, object]) -> CalculationC
             _required_mapping(data, "methodology"),
         ),
         kp=_required_int(data, "kp"),
+        ost_erb_longitude_deg=(_required_float(data, "ost_erb_longitude_deg")
+                               if "ost_erb_longitude_deg" in data else None),
+        ost_erb_steps_per_orbit=(_required_int(data, "ost_erb_steps_per_orbit")
+                                 if "ost_erb_steps_per_orbit" in data else None),
         assessment_mode=(
             _assessment_mode(_required_str(data, "assessment_mode"))
             if "assessment_mode" in data

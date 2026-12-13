@@ -20,6 +20,7 @@ from radar.core.types import RadiationSource
 from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
 from radar.erb.irene import IreneErbModel
 from radar.erb.model import Ae8Ap8ErbModel, OstErbModel
+from radar.erb.trajectory import ErbTimeTrack
 from radar.gcr.model import GostGcrModel, OstGcrModel
 from radar.sep.model import GostSepModel, OstSepModel
 from radar.solar_activity.model import (
@@ -331,6 +332,10 @@ def source_model_instances_for_config(
         SourceModelFamily.AE8_AP8_MCILWAIN,
     ):
         erb_kwargs = {"solar_activity": solar_activity}
+        if config.ost_erb_longitude_deg is not None:
+            erb_kwargs["trajectory"] = ErbTimeTrack(
+                config.ost_erb_longitude_deg, config.ost_erb_steps_per_orbit,
+            )
         if config.source_model_selection.erb_model_family is SourceModelFamily.AE8_AP8:
             # Production AE8/AP8 blending follows the same explicit OST G.1
             # calendar as SEP/GCR.  The model's legacy ``cosrad`` default is

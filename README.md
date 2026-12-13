@@ -150,8 +150,22 @@ python -m radar irene leo.radar.json --scenarios 40 --percentiles 50 90 95 --out
 Для ЕРПЗ [сравнение плотности орбитальной сетки](docs/validation/erb_orbit_sampling_convergence.md)
 проверяет обе частицы, оба режима и каждый энергетический узел на LEO, GEO и HEO.
 В Python для проверки доступен `OstErbModel(refinement=ErbRefinement())`
-из `radar.erb`. Это отдельный диагностический вариант. Штатный `run` по ОСТ использует
-сетку 48×36, которая может пропускать узкие пики, особенно у перигея HEO.
+из `radar.erb`. Это отдельный диагностический вариант. Без явной долготы
+по ОСТ сохраняется сетка 48×36, которая может пропускать узкие пики.
+
+Для десяти последовательных витков по Е.1 укажите начальную восточную
+долготу узла (в примере 0° — заданное условие, не универсальная долгота):
+
+```text
+python -m radar init in.json --profile ost --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --ost-erb-longitude-deg 0 --assessment-mode cumulative
+python -m radar run in.json --output out.json
+python -m radar show out.json
+```
+
+Для проверки шага добавьте при создании `--ost-erb-steps-per-orbit 184`.
+Оба параметра применимы только к ЕРПЗ по ОСТ. В `run` и `show` отражается
+покрытие каждого спектра. При неполном покрытии выводится только известный
+вклад, а не весь поток. [Ограничения Е.3 и проверка до и за Al](docs/validation/ost_erb_decision.md).
 
 Для автономного сравнения есть отдельный экспериментальный профиль
 [`ost_with_ae8_ap8_mcilwain`](docs/validation/erb_orbit_sampling_convergence.md#experimental-mcilwain-profile-v5).

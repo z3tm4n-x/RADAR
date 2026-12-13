@@ -8,6 +8,7 @@ models are available.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from math import isfinite
 
 from radar.core.products import SpectrumProduct
@@ -66,9 +67,8 @@ def _orbit_support(spectrum: Spectrum1D) -> dict[str, str]:
     """Keep the upstream coverage visible even in a shielded table."""
     for step in spectrum.transformation_chain:
         if step.name == "ost_erb_appendix_a_orbit_spectrum":
-            status = dict(step.parameters).get("appendix_e_support")
-            if status:
-                return {"appendix_e_support": status}
+            return {k: v for k, v in step.parameters
+                    if k.startswith(("appendix_e_", "track_"))}
         elif step.name == "ae8_ap8_orbit_spectrum":
             return {k: v for k, v in step.parameters if k.startswith("radbelt_")}
         elif step.name == "irene_orbit_spectrum":
@@ -77,6 +77,10 @@ def _orbit_support(spectrum: Spectrum1D) -> dict[str, str]:
 
 
 def _trace_qualifier(metadata: Mapping[str, str]) -> str:
+    if metadata.get("appendix_e_support") == "unavailable":
+        return " (нет данных Е.3; нули не являются оценкой потока)"
+    if metadata.get("appendix_e_support") == "partial_contribution":
+        return " (только вклад участков с данными по Е.3)"
     if "irene_operator" in metadata:
         note = {
             "sampled_mean_map_envelope": "огибающая Mean за первые 10 витков, не экстремум за САС",
@@ -163,10 +167,7 @@ def erb_product_output_tables(
 
         spectrum = product.spectrum
         product_metadata = _product_metadata(product)
-        qualifier = {
-            "partial_contribution": " (только вклад участков с данными)",
-            "unavailable": " (нет данных; нули не являются оценкой потока)",
-        }.get(product_metadata.get("appendix_e_support", ""), _trace_qualifier(product_metadata))
+        qualifier = _trace_qualifier(product_metadata)
         tables.append(
             spectrum_output_table(
                 table_id=_product_table_id(product),
@@ -268,7 +269,7 @@ def erb_proton_let_output_table(
     diagnostic: ErbProtonLetDiagnostic,
 ) -> OutputTable:
     """Keep unknown LET distinct from zero and out of dose/SEE products."""
-    return proton_let_diagnostic_output_table(
+    table = proton_let_diagnostic_output_table(
         table_id="erb_proton_let_behind_al", diagnostic=diagnostic, source=RadiationSource.ERB,
         thickness=result.thickness_g_cm2,
         mode=(AssessmentMode.CUMULATIVE if result.total.quantity is SpectrumQuantity.DIFFERENTIAL_FLUENCE
@@ -276,6 +277,10 @@ def erb_proton_let_output_table(
         metadata={**_shielding_metadata(result=result, component="proton_let_diagnostic"),
                   "input_component": "erb_proton_total_energy_behind_al"},
     )
+    support = _orbit_support(result.total)
+    if "appendix_e_support" in support:
+        return replace(table, title=table.title + _trace_qualifier(support))
+    return table
 
 
 def erb_proton_shielding_output_tables(
