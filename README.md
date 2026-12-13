@@ -91,7 +91,7 @@ python -m radar show leo-result.radar.json
 [проверка разных участков полёта](docs/validation/irene_engineering.md#mission-window)
 показала, что такая экстраполяция чувствительна к выбору витков.
 
-Для [сценария IRENE на весь срок](docs/validation/irene_engineering.md#mission-scenarios)
+Для [сценариев IRENE на весь срок](docs/validation/irene_engineering.md#mission-scenarios)
 используйте отдельную команду. Она читает проект `engineering` и пишет
 **ЕРПЗ до защиты и за каждой толщиной Al из проекта** в новый JSON.
 Флаг `--incident-only` отключает перенос. Обычный `run` не переключается на
@@ -99,19 +99,28 @@ python -m radar show leo-result.radar.json
 
 ```powershell
 python -m radar irene leo.radar.json --scenario 1 --output leo-scenario-1.json
+python -m radar irene leo.radar.json --scenarios 40 --percentiles 50 90 95 --output leo-ensemble.json
 ```
 
 Для проекта `cumulative` вычисляется флюенс Perturbed Mean. Для проекта
 `peak` используется Monte Carlo с общей эпохой всех участков. Один номер
-сценария не задаёт перцентиль. Выборка `--sample-turns` доступна только
+сценария не задаёт процентиль. Выборка `--sample-turns` доступна только
 для `cumulative`; для НОО и ВЭО её точность не подтверждена.
 
-В `shielding.layers` для каждой толщины указаны спектры AP9 (первичные
+В `shielding.layers` для каждой толщины указаны результаты AP9 (первичные
 после неупругих потерь и вторичные протоны) и AE9 (только первичные
-электроны). Для `peak` поле `total` — спектр в момент максимума интегрального
+электроны). Для **одного сценария** в `peak` поле `total` — спектр в момент максимума интегрального
 потока **за данной защитой**, отдельно для каждой частицы. Поканальная
 огибающая хранится отдельно. Для `cumulative` поле `total` — флюенс за САС.
 Доза и ОРЭ в эту команду не входят.
+
+Для [ансамбля](docs/validation/irene_engineering.md#ensemble) укажите
+`--scenarios N` вместо `--scenario`. Используются сценарии от 1 до N
+(10–999), по умолчанию выдаются P50, P90 и P95. Например,
+`shielding.layers[0].AE9.percentiles.P95` содержит `fluence_per_cm2`
+в суммарном режиме или `flux_per_cm2_s` в пиковом. Это P95 по интегралам
+отдельных сценариев. Интегрирование поканальных процентилей даёт другую
+величину. При N=40 P99 совпадает с максимумом выборки.
 
 ### Контрольные расчёты
 

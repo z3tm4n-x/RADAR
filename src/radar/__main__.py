@@ -229,7 +229,12 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "irene", help="сценарий ЕРПЗ до и за защитой, по проекту engineering",
     )
     scenario.add_argument("input", type=Path, help="файл проекта RADAR")
-    scenario.add_argument("--scenario", type=int, required=True, help="номер сценария IRENE: 1–999")
+    runs = scenario.add_mutually_exclusive_group(required=True)
+    runs.add_argument("--scenario", type=int, help="номер сценария IRENE: 1–999")
+    runs.add_argument("--scenarios", type=int, help="ансамбль 1…N: 10–999 сценариев, рекомендуется 40")
+    scenario.add_argument("--percentiles", nargs="+", type=int, help=(
+        "для --scenarios: целые процентили ЕРПЗ, по умолчанию 50 90 95"
+    ))
     scenario.add_argument("--sample-turns", type=int, help=(
         "только cumulative: выборка полных витков, степень двойки; без флага — вся миссия"
     ))
@@ -580,14 +585,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             config = read_project_file(args.input).calculation_config
             if args.sample_turns is not None:
                 print("Выборка витков: сходимость по сроку и за защитой не гарантирована.")
-            report = scenario_report(
-                config, args.scenario, sample_turns=args.sample_turns,
-                include_shielding=not args.incident_only,
-            )
+            if args.scenarios is None:
+                if args.percentiles is not None:
+                    raise ValueError("Для --percentiles требуется ансамбль --scenarios N.")
+                report = scenario_report(
+                    config, args.scenario, sample_turns=args.sample_turns,
+                    include_shielding=not args.incident_only,
+                )
+                description = f"сценарий {args.scenario}, без доверительного уровня"
+            else:
+                from radar.erb.irene_ensemble import DEFAULT_PERCENTILES, ensemble_report
+
+                report = ensemble_report(
+                    config, args.scenarios, percentiles=tuple(args.percentiles or DEFAULT_PERCENTILES),
+                    sample_turns=args.sample_turns, include_shielding=not args.incident_only,
+                )
+                description = f"{args.scenarios} сценариев: {', '.join(report['ranks'])}"
+                for label, rank in report["ranks"].items():
+                    if rank["endpoint"]:
+                        end = "минимум" if rank["endpoint"] == "minimum" else "максимум"
+                        print(f"{label} при N={args.scenarios} — {end} выборки.")
             write_new_json_report(args.output, report)
-            print(f"IRENE {report['mode']}, сценарий {args.scenario}: {args.output}")
+            print(f"IRENE {report['mode']}, {description}: {args.output}")
             scope = "до защиты" if args.incident_only else "до и за защитой Al"
-            print(f"ЕРПЗ {scope}. Один сценарий, без доверительного уровня. INCOMPLETE.")
+            print(f"ЕРПЗ {scope}. INCOMPLETE.")
             return 0
 
         parser.error(f"Неподдерживаемая команда: {args.command}")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
@@ -79,20 +81,24 @@ def _database_path(root: Path, work: Path) -> str:
     raise IreneError("IRENE requires an ASCII path to its local modelData directory.")
 
 
-def _run_one(
+def _produce(
     root: Path,
     work: Path,
     positions: np.ndarray,
     name: str,
     energies: tuple[float, ...],
     *,
-    scenario: IreneScenario | None = None,
-) -> IreneSamples:
+    scenario: IreneScenario | None,
+    last: int | None = None,
+) -> None:
     db = _database_path(root, work)
     cfg = work / f"{name}.txt"
+    count = 1 if scenario is None or last is None else last - scenario.number + 1
     flux_out = "Mean"
     if scenario is not None:
         flux_out = f"{scenario.mode}, {scenario.number}"
+        if last is not None and last != scenario.number:
+            flux_out += f"-{last}"
         if scenario.epoch_mjd is not None:
             if scenario.epoch_mjd > positions[0, 0]:
                 raise ValueError("MCEpoch cannot follow the first requested instant.")
@@ -127,7 +133,7 @@ OrbitFile: points.csv
             cwd=work,
             # A fixed five minutes can truncate a dense HEO run. Allow
             # additional time per requested spectrum value, not per mission year.
-            timeout=300 + len(positions) * len(energies) / 2000,
+            timeout=300 + len(positions) * len(energies) * count / 2000,
             check=False,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -144,6 +150,15 @@ OrbitFile: points.csv
         or re.search("error|fail|warning", log, re.I)
     ):
         raise IreneError(f"{name}: IRENE did not finish cleanly ({job.returncode}): {log[-500:]}")
+
+
+def _read_one(
+    work: Path,
+    positions: np.ndarray,
+    name: str,
+    energies: tuple[float, ...],
+    scenario: IreneScenario | None,
+) -> IreneSamples:
     try:
         return read_irene_samples(
             work, name, positions, energies, differential=True, scenario=scenario
@@ -152,15 +167,26 @@ OrbitFile: points.csv
         raise IreneError(f"{name}: invalid IRENE output: {exc}") from exc
 
 
-def run_irene(
+def _run_one(
+    root: Path,
+    work: Path,
+    positions: np.ndarray,
+    name: str,
+    energies: tuple[float, ...],
+    *,
+    scenario: IreneScenario | None = None,
+) -> IreneSamples:
+    _produce(root, work, positions, name, energies, scenario=scenario)
+    return _read_one(work, positions, name, energies, scenario)
+
+
+def _validate_request(
     positions: np.ndarray,
     proton: tuple[float, ...],
     electron: tuple[float, ...],
     *,
     home: Path | None = None,
-    scenario: IreneScenario | None = None,
-) -> tuple[IreneSamples, IreneSamples]:
-    """Run both species in an isolated directory; return both or neither."""
+) -> Path:
     root = verify_installation(home)
     if os.name != "nt":
         raise IreneError("Local IRENE support requires the Windows x64 distribution.")
@@ -179,9 +205,56 @@ def run_irene(
             or np.any(np.diff(energies) <= 0)
         ):
             raise ValueError("Invalid IRENE energy grid.")
+    return root
+
+
+def run_irene(
+    positions: np.ndarray,
+    proton: tuple[float, ...],
+    electron: tuple[float, ...],
+    *,
+    home: Path | None = None,
+    scenario: IreneScenario | None = None,
+) -> tuple[IreneSamples, IreneSamples]:
+    """Run both species in an isolated directory; return both or neither."""
+    root = _validate_request(positions, proton, electron, home=home)
     with TemporaryDirectory(prefix="radar_irene_") as folder:
         work = Path(folder)
         np.savetxt(work / "points.csv", positions, delimiter=",", fmt="%.12f")
         p = _run_one(root, work, positions, "AP9", proton, scenario=scenario)
         e = _run_one(root, work, positions, "AE9", electron, scenario=scenario)
         return p, e
+
+
+def run_irene_batch(
+    positions: np.ndarray,
+    proton: tuple[float, ...],
+    electron: tuple[float, ...],
+    *,
+    start: IreneScenario,
+    last: int,
+    home: Path | None = None,
+) -> Iterator[tuple[int, IreneSamples, IreneSamples]]:
+    """Request native scenario ranges, never a static Percentile map.
+
+    Limit scratch disk to 40 members per species and read only one pair
+    at a time. Missing or invalid members invalidate the whole calculation.
+    """
+    if type(last) is not int or not start.number <= last <= 999:
+        raise ValueError("Invalid IRENE scenario range.")
+    root = _validate_request(positions, proton, electron, home=home)
+    for lo in range(start.number, last + 1, 40):
+        hi = min(last, lo + 39)
+        first = replace(start, number=lo)
+        with TemporaryDirectory(prefix="radar_irene_") as folder:
+            work = Path(folder)
+            np.savetxt(work / "points.csv", positions, delimiter=",", fmt="%.12f")
+            for name, grid in (("AP9", proton), ("AE9", electron)):
+                _produce(root, work, positions, name, grid, scenario=first, last=hi)
+            for number in range(lo, hi + 1):
+                scenario = replace(first, number=number)
+                yield (
+                    number,
+                    _read_one(work, positions, "AP9", proton, scenario),
+                    _read_one(work, positions, "AE9", electron, scenario),
+                )

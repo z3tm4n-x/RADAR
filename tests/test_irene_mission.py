@@ -311,7 +311,7 @@ def test_cumulative_transport_applies_time_weights_once(monkeypatch):
 
 def test_ap9_peak_matches_direct_transport_with_changing_support():
     tables = transport.load_normative_shielding_tables(include_hze=False)
-    shield = transport._PeakShield("AP9", 0.01, tables, 100.0)
+    shield = transport._Transfer("AP9", 0.01, tables, 100.0)
     rows = np.zeros((3, len(mission.KNOTS["AP9"])))
     rows[0, 4] = 2
     rows[1, 5] = 1

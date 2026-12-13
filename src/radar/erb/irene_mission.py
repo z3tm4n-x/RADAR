@@ -24,8 +24,8 @@ from radar.erb.irene import (
     _positions_at_seconds,
     irene_steps,
 )
-from radar.erb.irene_cli import run_irene
-from radar.erb.irene_io import IRENE_VERSION, IreneScenario
+from radar.erb.irene_cli import run_irene, run_irene_batch
+from radar.erb.irene_io import IRENE_VERSION, IreneSamples, IreneScenario
 from radar.erb.irene_shielding import KNOTS as KNOTS, ScenarioShields
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
 
@@ -138,14 +138,56 @@ def mission_blocks(
             yield MissionBlock(_positions_at_seconds(orbit, epoch_mjd, times[rows]), seconds[rows])
 
 
-def scenario_report(
+class _Member:
+    """Streaming accumulators for a single realisation, including all time blocks."""
+
+    def __init__(self, number: int):
+        self.number = number
+        self.values = {s: np.zeros(len(x)) for s, x in KNOTS.items()}
+        self.simultaneous: dict[str, Any] = {}
+        self.diagnostics: dict[str, dict[str, int]] = {s: {} for s in KNOTS}
+        self.checksums = {s: hashlib.sha256() for s in KNOTS}
+
+    def observe(
+        self,
+        block: MissionBlock,
+        pair: tuple[IreneSamples, IreneSamples],
+        peak: bool,
+        shields: ScenarioShields | None,
+    ) -> None:
+        p = block.positions
+        for (s, x), result in zip(KNOTS.items(), pair, strict=True):
+            for key, cnt in result.diagnostics().items():
+                self.diagnostics[s][key] = self.diagnostics[s].get(key, 0) + cnt
+            self.checksums[s].update(bytes.fromhex(result.flux_sha256))
+            y = result.flux
+            if peak:
+                if shields is not None:
+                    shields.observe(s, y, p, self.number)
+                self.values[s] = np.maximum(self.values[s], y.max(0))
+                # Integral of one simultaneous row, not integral of the envelope.
+                band = (0.5 * (y[:, 1:] + y[:, :-1])) @ np.diff(x)
+                i = int(np.argmax(band))
+                if s not in self.simultaneous or band[i] > self.simultaneous[s]["flux_per_cm2_s"]:
+                    self.simultaneous[s] = {
+                        "mjd": float(p[i, 0]),
+                        "geo_km": p[i, 1:].tolist(),
+                        "flux_per_cm2_s": float(band[i]),
+                        "spectrum": y[i].tolist(),
+                    }
+            else:
+                self.values[s] += block.seconds @ y
+
+
+def _mission_reports(
     config: CalculationConfig,
-    number: int,
+    first: int,
+    last_id: int,
     *,
-    sample_turns: int | None = None,
-    include_shielding: bool = True,
-) -> dict[str, Any]:
-    """One traceable ERB realisation, not a confidence level or a release result."""
+    sample_turns: int | None,
+    include_shielding: bool,
+) -> Iterator[dict[str, Any]]:
+    """One trajectory and epoch shared by the standalone and ensemble paths."""
     if config.methodology.profile is not DEFAULT_ENGINEERING_PROFILE:
         raise ValueError("IRENE requires the engineering profile.")
     epoch = float((date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days)
@@ -154,17 +196,19 @@ def scenario_report(
     if peak and sample_turns is not None:
         raise ValueError("MonteCarlo requires complete mission coverage.")
     scenario = (
-        IreneScenario("MonteCarlo", number, epoch) if peak else IreneScenario("Perturbed", number)
+        IreneScenario("MonteCarlo", first, epoch) if peak else IreneScenario("Perturbed", first)
     )
     shields = (
-        ScenarioShields(config.shielding.thicknesses_g_cm2, peak=peak, seconds=duration)
+        ScenarioShields(
+            config.shielding.thicknesses_g_cm2,
+            peak=peak,
+            seconds=duration,
+            ensemble=first != last_id,
+        )
         if include_shielding
         else None
     )
-    values = {s: np.zeros(len(x)) for s, x in KNOTS.items()}
-    simultaneous: dict[str, Any] = {}
-    diagnostics: dict[str, dict[str, int]] = {s: {} for s in KNOTS}
-    checksums = {s: hashlib.sha256() for s in KNOTS}
+    states = [_Member(n) for n in range(first, last_id + 1)]
     count = 0
     elapsed = 0.0
     last = -np.inf
@@ -175,37 +219,23 @@ def scenario_report(
         last = float(p[-1, 0])
         count += len(p)
         elapsed += float(block.seconds.sum())
-        pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, scenario=scenario)
-        for (s, x), result in zip(KNOTS.items(), pair, strict=True):
-            for key, cnt in result.diagnostics().items():
-                diagnostics[s][key] = diagnostics[s].get(key, 0) + cnt
-            checksums[s].update(bytes.fromhex(result.flux_sha256))
-            y = result.flux
-            if peak:
-                if shields is not None:
-                    shields.observe(s, y, p)
-                values[s] = np.maximum(values[s], y.max(0))
-                # Integral of one simultaneous row, not integral of the envelope.
-                band = (0.5 * (y[:, 1:] + y[:, :-1])) @ np.diff(x)
-                i = int(np.argmax(band))
-                if s not in simultaneous or band[i] > simultaneous[s]["flux_per_cm2_s"]:
-                    simultaneous[s] = {
-                        "mjd": float(p[i, 0]),
-                        "geo_km": p[i, 1:].tolist(),
-                        "flux_per_cm2_s": float(band[i]),
-                        "spectrum": y[i].tolist(),
-                    }
-            else:
-                values[s] += block.seconds @ y
+        if first == last_id:
+            pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, scenario=scenario)
+            states[0].observe(block, pair, peak, shields)
+        else:
+            samples = run_irene_batch(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, start=scenario, last=last_id)
+            for state, (number, proton, electron) in zip(states, samples, strict=True):
+                if state.number != number:
+                    raise ValueError("Missing or out-of-order IRENE scenario.")
+                state.observe(block, (proton, electron), peak, shields)
     if not np.isclose(elapsed, duration, atol=1e-6, rtol=1e-12):
         raise ValueError("IRENE mission weights do not cover the requested lifetime.")
     orbit = config.orbit
-    report: dict[str, Any] = {
+    common: dict[str, Any] = {
         "status": "INCOMPLETE",
         "scope": "ERB only, before shielding; one scenario, not a confidence level",
         "version": IRENE_VERSION,
         "mode": scenario.mode,
-        "scenario": number,
         "epoch_mjd": epoch,
         "duration_s": duration,
         "samples": count,
@@ -221,23 +251,42 @@ def scenario_report(
         "quadrature_weight_sum_s": elapsed,
         "convergence": "not_certified",
         "energies_mev": KNOTS,
-        "diagnostics": diagnostics,
-        "sha256_of_flux_file_digests": {s: h.hexdigest() for s, h in checksums.items()},
     }
     if sample_turns is not None:
-        report["sobol_seed"] = SEED
-        report["sampled_turns_zero_based"] = turn_design(
+        common["sobol_seed"] = SEED
+        common["sampled_turns_zero_based"] = turn_design(
             floor(duration / _period(orbit)), sample_turns
         )[0].tolist()
-    spectra = {s: y.tolist() for s, y in values.items()}
-    if peak:
-        report["envelope_per_cm2_s_mev"] = spectra
-        report["max_simultaneous_full_band"] = simultaneous
-    else:
-        report["fluence_per_cm2_mev"] = spectra
-    if shields is not None:
-        report["scope"] = (
-            "ERB only, incident and behind aluminium; one scenario, not a confidence level"
-        )
-        report["shielding"] = shields.report(values)
+    for state in states:
+        report: dict[str, Any] = {
+            **common,
+            "scenario": state.number,
+            "diagnostics": state.diagnostics,
+            "sha256_of_flux_file_digests": {s: h.hexdigest() for s, h in state.checksums.items()},
+        }
+        spectra = {s: y.tolist() for s, y in state.values.items()}
+        if peak:
+            report["envelope_per_cm2_s_mev"] = spectra
+            report["max_simultaneous_full_band"] = state.simultaneous
+        else:
+            report["fluence_per_cm2_mev"] = spectra
+        if shields is not None:
+            report["scope"] = (
+                "ERB only, incident and behind aluminium; one scenario, not a confidence level"
+            )
+            report["shielding"] = shields.report(state.values, state.number)
+        yield report
+
+
+def scenario_report(
+    config: CalculationConfig,
+    number: int,
+    *,
+    sample_turns: int | None = None,
+    include_shielding: bool = True,
+) -> dict[str, Any]:
+    """One traceable ERB realisation, not a confidence level or a release result."""
+    (report,) = _mission_reports(
+        config, number, number, sample_turns=sample_turns, include_shielding=include_shielding
+    )
     return report

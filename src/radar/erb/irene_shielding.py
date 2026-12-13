@@ -169,17 +169,36 @@ def _primary(tables: ShieldingNormativeTables, depth: float, source: Spectrum1D)
     ).primary
 
 
-class _PeakShield:
-    """Streaming peak of full-band counts, preserving the simultaneous components."""
+class _Peak:
+    """One realisation's maximum. No mutable peak state is shared between scenarios."""
 
-    def __init__(self, name: str, depth: float, tables: ShieldingNormativeTables, seconds: float):
+    def __init__(self, size: int, protons: bool):
+        self.envelope = np.zeros(size)
+        self.primary = np.zeros(size)
+        self.produced = np.zeros(size) if protons else None
+        self.maximum = 0.0
+        self.location: Array | None = None
+        self.incident: Array | None = None
+
+
+class _Transfer:
+    """One species and depth. Only source-independent response maps are shared."""
+
+    def __init__(
+        self,
+        name: str,
+        depth: float,
+        tables: ShieldingNormativeTables,
+        seconds: float,
+        *,
+        peak: bool = True,
+    ):
         self.name = name
         self.depth = depth
         self.tables = tables
         self.seconds = seconds
-        self.incident: Array | None = None
         outputs = [
-            _primary(tables, depth, incident_spectrum(name, row, peak=True, seconds=seconds))
+            _primary(tables, depth, incident_spectrum(name, row, peak=peak, seconds=seconds))
             for row in np.eye(len(KNOTS[name]))
         ]
         grid = outputs[0]
@@ -191,45 +210,57 @@ class _PeakShield:
         self.edges = np.asarray(grid.bin_edges)
         self.matrix = np.asarray([o.y for o in outputs])
         self.secondary = _SecondaryMatrix(tables, depth, self.edges) if name == "AP9" else None
-        self.envelope = np.zeros(len(self.x))
-        self.primary = np.zeros(len(self.x))
-        self.produced = np.zeros(len(self.x)) if self.secondary is not None else None
-        self.maximum = 0.0
-        self.location: Array | None = None
+        self.peaks: dict[int, _Peak] = {}
 
-    def observe(self, rows: Array, positions: Array) -> None:
+    def _apply(self, rows: Array) -> tuple[Array, Array | None]:
         primary = rows @ self.matrix
         produced = self.secondary.apply(rows) if self.secondary is not None else None
+        return primary, produced
+
+    def observe(self, rows: Array, positions: Array, member: int = 1) -> None:
+        if member not in self.peaks:
+            self.peaks[member] = _Peak(len(self.x), self.secondary is not None)
+        state = self.peaks[member]
+        primary, produced = self._apply(rows)
         total = primary if produced is None else primary + produced
         band = total @ np.diff(self.edges)
         if not np.isfinite(band).all() or np.any(total < 0):
             raise ValueError("Invalid transmitted IRENE flux.")
-        self.envelope = np.maximum(self.envelope, total.max(axis=0))
+        state.envelope = np.maximum(state.envelope, total.max(axis=0))
         i = int(np.argmax(band))
-        if band[i] > self.maximum:
-            self.maximum = float(band[i])
-            self.incident = rows[i].copy()
-            self.location = positions[i].copy()
-            self.primary = primary[i].copy()
+        if band[i] > state.maximum:
+            state.maximum = float(band[i])
+            state.incident = rows[i].copy()
+            state.location = positions[i].copy()
+            state.primary = primary[i].copy()
             if produced is not None:
-                self.produced = produced[i].copy()
+                state.produced = produced[i].copy()
 
-    def report(self) -> dict[str, Any]:
-        result = _product(self.x, self.edges, self.primary, self.produced, peak=True)
-        result["envelope_per_cm2_s_mev"] = self.envelope.tolist()
-        result["mjd"] = None if self.location is None else float(self.location[0])
-        result["geo_km"] = None if self.location is None else self.location[1:].tolist()
+    def report(self, member: int = 1) -> dict[str, Any]:
+        state = self.peaks[member]
+        result = _product(self.x, self.edges, state.primary, state.produced, peak=True)
+        result["envelope_per_cm2_s_mev"] = state.envelope.tolist()
+        result["mjd"] = None if state.location is None else float(state.location[0])
+        result["geo_km"] = None if state.location is None else state.location[1:].tolist()
         result["incident_at_peak_per_cm2_s_mev"] = (
-            None if self.incident is None else self.incident.tolist()
+            None if state.incident is None else state.incident.tolist()
         )
-        # A basis vector can excite regions outside the actual source support.
-        # Only attach primary coverage diagnostics for the winning spectrum.
-        source = incident_spectrum(
-            self.name,
-            self.incident if self.incident is not None else np.zeros(len(KNOTS[self.name])),
-            peak=True,
-            seconds=self.seconds,
+        source = state.incident if state.incident is not None else np.zeros(len(KNOTS[self.name]))
+        return self._with_diagnostics(result, source, peak=True)
+
+    def fluence(self, values: Array) -> dict[str, Any]:
+        # As in the direct operator, use the support of the accumulated
+        # fluence, not the potentially different supports of individual rows.
+        primary, produced = self._apply(values[None, :])
+        result = _product(
+            self.x, self.edges, primary[0], None if produced is None else produced[0], peak=False
         )
+        return self._with_diagnostics(result, values, peak=False)
+
+    def _with_diagnostics(
+        self, result: dict[str, Any], values: Array, *, peak: bool
+    ) -> dict[str, Any]:
+        source = incident_spectrum(self.name, values, peak=peak, seconds=self.seconds)
         reasons = list(_primary(self.tables, self.depth, source).incomplete_reasons)
         if self.secondary is not None:
             result["depth_budget_exceeded"] = self.secondary.partition.budget_exceeded
@@ -299,46 +330,56 @@ def _cumulative(
 class ScenarioShields:
     """One local calculation: retain transfer maps and maxima, not the mission history."""
 
-    def __init__(self, depths: tuple[float, ...], *, peak: bool, seconds: float):
+    def __init__(
+        self, depths: tuple[float, ...], *, peak: bool, seconds: float, ensemble: bool = False
+    ):
         self.depths = depths
+        self.peak = peak
         self.seconds = seconds
         self.tables = load_normative_shielding_tables(include_hze=False)
-        self.peaks = (
-            {(d, s): _PeakShield(s, d, self.tables, seconds) for d in depths for s in KNOTS}
-            if peak
+        self.operators = (
+            {
+                (d, s): _Transfer(s, d, self.tables, seconds, peak=peak)
+                for d in depths
+                for s in KNOTS
+            }
+            if peak or ensemble
             else {}
         )
 
-    def observe(self, name: str, rows: Array, positions: Array) -> None:
+    def observe(self, name: str, rows: Array, positions: Array, member: int = 1) -> None:
         for d in self.depths:
-            self.peaks[d, name].observe(rows, positions)
+            self.operators[d, name].observe(rows, positions, member)
 
-    def report(self, values: dict[str, Array]) -> dict[str, Any]:
+    def report(self, values: dict[str, Array], member: int = 1) -> dict[str, Any]:
         sources = (
             {}
-            if self.peaks
+            if self.operators
             else {
                 s: incident_spectrum(s, values[s], peak=False, seconds=self.seconds) for s in KNOTS
             }
         )
+
+        def result(d: float, s: str) -> dict[str, Any]:
+            if self.peak:
+                return self.operators[d, s].report(member)
+            if self.operators:
+                return self.operators[d, s].fluence(values[s])
+            return _cumulative(self.tables, d, sources[s])
+
         return {
             "geometry": "centered_spherical_aluminium_shell",
             "AP9_transport": "primary with nonelastic survival + secondaries within tabulated support; midpoint quadrature not certified",
             "AE9_transport": "primary only; no bremsstrahlung or secondary particles",
             "total_definition": (
                 "simultaneous spectrum at maximum transmitted full-band flux per species and thickness; envelope is separate"
-                if self.peaks
+                if self.peak
                 else "transmitted mission fluence"
             ),
             "layers": [
                 {
                     "al_g_cm2": d,
-                    **{
-                        s: self.peaks[d, s].report()
-                        if self.peaks
-                        else _cumulative(self.tables, d, sources[s])
-                        for s in KNOTS
-                    },
+                    **{s: result(d, s) for s in KNOTS},
                 }
                 for d in self.depths
             ],
