@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from radar.erb.irene_io import IreneSamples, read_irene_samples
+from radar.erb.irene_io import IreneSamples, IreneScenario, read_irene_samples
 
 IRENE_HOME_VARIABLE = "RADAR_IRENE_HOME"
 # Baseline of the x64 distribution used for the paired integral comparisons.
@@ -80,10 +80,23 @@ def _database_path(root: Path, work: Path) -> str:
 
 
 def _run_one(
-    root: Path, work: Path, positions: np.ndarray, name: str, energies: tuple[float, ...]
+    root: Path,
+    work: Path,
+    positions: np.ndarray,
+    name: str,
+    energies: tuple[float, ...],
+    *,
+    scenario: IreneScenario | None = None,
 ) -> IreneSamples:
     db = _database_path(root, work)
     cfg = work / f"{name}.txt"
+    flux_out = "Mean"
+    if scenario is not None:
+        flux_out = f"{scenario.mode}, {scenario.number}"
+        if scenario.epoch_mjd is not None:
+            if scenario.epoch_mjd > positions[0, 0]:
+                raise ValueError("MCEpoch cannot follow the first requested instant.")
+            flux_out += f"\nMCEpoch: {scenario.epoch_mjd:.12f}"
     cfg.write_text(
         f"""ModelType: {name}
 FluxType: 1PtDiff
@@ -93,7 +106,7 @@ ModelDB: {db}/{name}V15_runtime_tables.mat
 MagfieldDB: {db}/igrfDB.h5
 KPhiNNetDB: {db}/fastPhi_net.mat
 KHMinNNetDB: {db}/fast_hmin_net.mat
-FluxOut: Mean
+FluxOut: {flux_out}
 AdiabatOut: true
 TimeSpec: MJD
 CoordSys: GEO
@@ -132,7 +145,9 @@ OrbitFile: points.csv
     ):
         raise IreneError(f"{name}: IRENE did not finish cleanly ({job.returncode}): {log[-500:]}")
     try:
-        return read_irene_samples(work, name, positions, energies, differential=True)
+        return read_irene_samples(
+            work, name, positions, energies, differential=True, scenario=scenario
+        )
     except (OSError, ValueError) as exc:
         raise IreneError(f"{name}: invalid IRENE output: {exc}") from exc
 
@@ -143,6 +158,7 @@ def run_irene(
     electron: tuple[float, ...],
     *,
     home: Path | None = None,
+    scenario: IreneScenario | None = None,
 ) -> tuple[IreneSamples, IreneSamples]:
     """Run both species in an isolated directory; return both or neither."""
     root = verify_installation(home)
@@ -166,6 +182,6 @@ def run_irene(
     with TemporaryDirectory(prefix="radar_irene_") as folder:
         work = Path(folder)
         np.savetxt(work / "points.csv", positions, delimiter=",", fmt="%.12f")
-        p = _run_one(root, work, positions, "AP9", proton)
-        e = _run_one(root, work, positions, "AE9", electron)
+        p = _run_one(root, work, positions, "AP9", proton, scenario=scenario)
+        e = _run_one(root, work, positions, "AE9", electron, scenario=scenario)
         return p, e

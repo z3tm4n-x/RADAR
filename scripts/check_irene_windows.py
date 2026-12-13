@@ -35,6 +35,7 @@ from radar.erb.irene import (
 )
 from radar.erb.irene_cli import run_irene
 from radar.erb.irene_io import IRENE_VERSION
+from radar.erb.irene_mission import SEED as TURN_SEED, cell_widths, mission_blocks, turn_design
 from radar.erb.model import _erb_spectrum
 from radar.erb.shielding import (
     calculate_erb_electron_shielding_spectrum,
@@ -260,11 +261,80 @@ def evaluate(orbit: OrbitConfig, query: Callable[[Array], Rows] = fetch) -> Reco
     }
 
 
+def turn_ladder(
+    orbit: OrbitConfig,
+    count: int,
+    depths: list[float],
+    query: Callable[[Array], Rows] = fetch,
+) -> Record:
+    """Compare complete turns only, with the same time and energy grid at every size."""
+    if count < 16:
+        raise ValueError("A ladder needs at least 16 turns.")
+    n = int(MISSION_SECONDS // _period(orbit))
+    ids, group = turn_design(n, count)
+    widths = cell_widths(orbit)
+    # Fetch chronologically, use fixed duration weights, restore nested Sobol order.
+    chunks: dict[str, list[Array]] = {s: [] for s in KNOTS}
+    remaining = count * len(widths)
+    for block in mission_blocks(orbit, EPOCH_MJD, MISSION_SECONDS, sample_turns=count):
+        points = block.positions[:remaining]
+        rows = query(points)
+        for s, grid in KNOTS.items():
+            y = rows[s]
+            if y.shape != (len(points), len(grid)) or not np.isfinite(y).all() or (y < 0).any():
+                raise ValueError(f"{s}: invalid IRENE timeline")
+            chunks[s].append(y)
+        remaining -= len(points)
+        if not remaining:
+            break
+    if remaining:
+        raise ValueError("Missing complete turns in IRENE timeline.")
+    result: Record = {
+        "turns": ids.tolist(),
+        "group_b": group.tolist(),
+        "cells_per_turn": len(widths),
+        "thickness_g_cm2": [0.0, *depths],
+        "unit": "cm^-2 s^-1",
+    }
+    for s, knots in KNOTS.items():
+        data = np.vstack(chunks[s]).reshape(count, len(widths), len(knots))
+        turns = np.empty((count, len(knots)))
+        turns[ids.argsort()] = np.average(data, axis=1, weights=widths)
+
+        def integrals(y: Array) -> list[float]:
+            grid = np.interp(GRIDS[s], knots, y.mean(axis=0))
+            bare = float(np.dot(0.5 * (grid[1:] + grid[:-1]), np.diff(GRIDS[s])))
+            return [bare, *(transmitted(s, grid, False, d) / MISSION_SECONDS for d in depths)]
+
+        stages: list[Record] = []
+        for exponent in range(4, count.bit_length()):
+            size = 2**exponent
+            y, mask = turns[:size], group[:size]
+            total, a, b = integrals(y), integrals(y[~mask]), integrals(y[mask])
+            stages.append(
+                {
+                    "count": size,
+                    "integrals": total,
+                    "a": a,
+                    "b": b,
+                    "ab_pct": [change(i, j) for i, j in zip(a, b, strict=True)],
+                    "doubling_pct": (
+                        [change(i, j) for i, j in zip(stages[-1]["integrals"], total, strict=True)]
+                        if stages
+                        else None
+                    ),
+                }
+            )
+        result[s] = stages
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--orbit", choices=[x.name for x in STAGE4_REFERENCE_SCENARIOS])
     parser.add_argument("--fixed-geo", action="store_true", help="Hold GEO at longitude 0°")
+    parser.add_argument("--turn-ladder", type=int, help="Mean only, 16, 32, ... up to this count")
     parser.add_argument(
         "--al-g-cm2",
         type=float,
@@ -277,6 +347,27 @@ def main() -> None:
         parser.error("--fixed-geo requires --orbit GEO")
     if args.output.exists():
         parser.error("Choose a new report path.")
+    if args.turn_ladder is not None:
+        if args.fixed_geo:
+            parser.error("--turn-ladder uses the nominal trajectory")
+        write_new_json_report(
+            args.output,
+            {
+                "irene": IRENE_VERSION,
+                "flux": "Mean/1PtDiff",
+                "status": "INCOMPLETE",
+                "epoch_mjd": EPOCH_MJD,
+                "mission_s": MISSION_SECONDS,
+                "scope": "complete-turn sensitivity only; final fraction excluded",
+                "sobol_seed": TURN_SEED,
+                "orbits": {
+                    case.name: turn_ladder(case.orbit, args.turn_ladder, args.al_g_cm2 or [])
+                    for case in STAGE4_REFERENCE_SCENARIOS
+                    if not args.orbit or args.orbit == case.name
+                },
+            },
+        )
+        return
     report: Record = {
         "irene": IRENE_VERSION,
         "flux": "Mean/1PtDiff",

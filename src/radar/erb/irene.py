@@ -189,7 +189,11 @@ def _peak_positions(
     orbit: OrbitConfig, steps: int, epoch_mjd: float, ticks: np.ndarray
 ) -> np.ndarray:
     dt = _period(orbit) / steps / _PEAK_SUBDIVISIONS
-    times = ticks * dt
+    return _positions_at_seconds(orbit, epoch_mjd, ticks * dt)
+
+
+def _positions_at_seconds(orbit: OrbitConfig, epoch_mjd: float, times: np.ndarray) -> np.ndarray:
+    """Keep the perigee, secular motion and Earth rotation tied to a single epoch."""
     samples = sample_ost_orbit_times(orbit, tuple(times.tolist()))
     xyz = []
     for sample in samples:

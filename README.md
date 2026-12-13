@@ -91,6 +91,20 @@ python -m radar show leo-result.radar.json
 [проверка разных участков полёта](docs/validation/irene_engineering.md#mission-window)
 показала, что такая экстраполяция чувствительна к выбору витков.
 
+Для [сценария IRENE на весь срок](docs/validation/irene_engineering.md#mission-scenarios)
+используйте отдельную команду. Она читает проект `engineering` и пишет
+**только ЕРПЗ до защиты** в новый JSON. Обычный `run` не переключается на
+сценарные режимы. Полный расчёт длительной миссии может занять часы.
+
+```powershell
+python -m radar irene leo.radar.json --scenario 1 --output leo-scenario-1.json
+```
+
+Для проекта `cumulative` вычисляется флюенс Perturbed Mean. Для проекта
+`peak` используется Monte Carlo с общей эпохой всех участков. Один номер
+сценария не задаёт перцентиль. Выборка `--sample-turns` доступна только
+для `cumulative`; для НОО и ВЭО её точность не подтверждена.
+
 ### Контрольные расчёты
 
 Для ЕРПЗ [сравнение плотности орбитальной сетки](docs/validation/erb_orbit_sampling_convergence.md)

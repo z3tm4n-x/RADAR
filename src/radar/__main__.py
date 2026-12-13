@@ -225,6 +225,16 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="ожидаемый SHA256 пакета CATIMA; нужен --catima-hze-bundle",
     )
 
+    scenario = subparsers.add_parser(
+        "irene", help="отдельный сценарий ЕРПЗ до защиты, по проекту engineering",
+    )
+    scenario.add_argument("input", type=Path, help="файл проекта RADAR")
+    scenario.add_argument("--scenario", type=int, required=True, help="номер сценария IRENE: 1–999")
+    scenario.add_argument("--sample-turns", type=int, help=(
+        "только cumulative: выборка полных витков, степень двойки; без флага — вся миссия"
+    ))
+    scenario.add_argument("--output", "-o", type=Path, required=True, help="новый JSON-отчёт")
+
     show_parser = subparsers.add_parser(
         "show",
         help="показать краткое описание файла проекта RADAR",
@@ -373,6 +383,8 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
+    if project_file.calculation_config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
+        print("ЕРПЗ: Mean за первые 10 витков. Для сценария на весь САС: radar irene.")
     print(f"Версия схемы: {project_file.schema_version}")
     print(f"Дата создания: {project_file.created_at}")
     return 0
@@ -557,6 +569,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "show":
             return _run_show_command(args)
+
+        if args.command == "irene":
+            from radar.erb.irene_mission import scenario_report
+            from radar.validation.report_io import write_new_json_report
+
+            if args.output.exists():
+                raise ValueError("Укажите новый файл отчёта IRENE.")
+            config = read_project_file(args.input).calculation_config
+            if args.sample_turns is not None:
+                print("Выборка витков: сходимость по сроку и за защитой не гарантирована.")
+            report = scenario_report(config, args.scenario, sample_turns=args.sample_turns)
+            write_new_json_report(args.output, report)
+            print(f"IRENE {report['mode']}, сценарий {args.scenario}: {args.output}")
+            print("Только ЕРПЗ до защиты. Один сценарий, без доверительного уровня. INCOMPLETE.")
+            return 0
 
         parser.error(f"Неподдерживаемая команда: {args.command}")
         return 2

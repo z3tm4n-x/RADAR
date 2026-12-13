@@ -4,12 +4,44 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import math
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
 IRENE_VERSION = "1.58.001"
 _UNDEFINED = -1.0e31  # IRENE User's Guide, Appendix E, p. 83 (AdiabatOut).
+
+
+@dataclass(frozen=True)
+class IreneScenario:
+    """One reproducible realisation. None at the call site means the static Mean map."""
+
+    mode: Literal["Perturbed", "MonteCarlo"]
+    number: int
+    epoch_mjd: float | None = None
+
+    def __post_init__(self) -> None:
+        # User's Guide 1.58.001, pp. 15, 17, 22. Never restart MC on each chunk.
+        if self.mode not in ("Perturbed", "MonteCarlo"):
+            raise ValueError("Unsupported IRENE scenario mode.")
+        if type(self.number) is not int or not 1 <= self.number <= 999:
+            raise ValueError("IRENE scenario number must be an integer in 1..999.")
+        if self.mode == "MonteCarlo":
+            if (
+                self.epoch_mjd is None
+                or type(self.epoch_mjd) not in (int, float)
+                or not math.isfinite(self.epoch_mjd)
+            ):
+                raise ValueError("MonteCarlo requires a common finite MJD epoch.")
+        elif self.epoch_mjd is not None:
+            raise ValueError("MCEpoch applies only to MonteCarlo.")
+
+    @property
+    def flux_suffix(self) -> str:
+        prefix = "pert" if self.mode == "Perturbed" else "mc"
+        return f"{prefix}_flux_{self.number:03d}"
 
 
 @dataclass(frozen=True)
@@ -81,6 +113,7 @@ def read_irene_samples(
     energies: tuple[float, ...],
     *,
     differential: bool = False,
+    scenario: IreneScenario | None = None,
 ) -> IreneSamples:
     """Validate all flux rows independently of the diagnostic coordinates."""
     version = IRENE_VERSION
@@ -89,7 +122,8 @@ def read_irene_samples(
     kind = "1PtDiff" if differential else "Integral"
     units = "(#/cm^2/s/MeV)" if differential else "(#/cm^2/s)"
     system = "GEO (Geographic) Cartesian in km"
-    path = folder / f"{name}_out_mean_flux.txt"
+    suffix = "mean_flux" if scenario is None else scenario.flux_suffix
+    path = folder / f"{name}_out_{suffix}.txt"
     if (
         positions.ndim != 2
         or positions.shape[1] != 4
