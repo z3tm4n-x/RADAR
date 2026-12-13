@@ -409,9 +409,11 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     if config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
         print("ЕРПЗ: IRENE AE9/AP9 Mean, инженерная оценка без нормативного допуска.")
         if config.assessment_mode is AssessmentMode.PEAK:
-            print("Пик ЕРПЗ: максимум по точкам средней карты, не экстремум за САС.")
+            print("Пик ЕРПЗ: огибающая Mean за первые 10 витков, не экстремум за САС.")
+            print("Максимумы разных энергий могут приходиться на разные моменты.")
         else:
-            print("Флюенс ЕРПЗ: среднее за 10 витков, распространённое на САС.")
+            print("Флюенс ЕРПЗ: среднее за первые 10 витков умножено на САС.")
+            print("Представительность первых витков для всей миссии не подтверждена.")
     transport = project_file.hze_transport
     if transport is not None:
         print(f"Перенос ТЗЧ: {transport.name}, SHA256: {transport.dataset_sha256}")

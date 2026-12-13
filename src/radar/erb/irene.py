@@ -107,6 +107,14 @@ def _period(orbit: OrbitConfig) -> float:
     return 2 * pi * sqrt(a**3 / OST_GRAVITATIONAL_PARAMETER_KM3_S2)
 
 
+def _transport_parameter(particle: Particle) -> tuple[str, str]:
+    if particle is Particle.ELECTRON:
+        return "irene_electron_exit_grid", "include_lower_range_table_knots"
+    if particle is Particle.PROTON:
+        return "irene_secondary_source", "linear_adaptive_midpoints"
+    raise ValueError("IRENE AE9/AP9 requires electrons or protons.")
+
+
 def irene_steps(orbit: OrbitConfig) -> int:
     """Keep the original ten-second cells, halving each for entirely low orbits."""
     steps = recommended_erb_steps(orbit)
@@ -141,31 +149,40 @@ _PEAK_SUBDIVISIONS = 8
 _PEAK_CANDIDATES = 3
 
 
-def _peak_ticks(flux: np.ndarray) -> np.ndarray:
-    """Extra instants in units of 1/8 base step, measured from the window start.
+def _peak_ticks(flux: np.ndarray, *, block_starts: tuple[int, ...] = (0,)) -> np.ndarray:
+    """Extra instants in units of 1/8 base step from the common time origin.
 
     Bracket the strongest local maxima separately for each energy, including
     one-sided peaks at the ends. Flat tops need just one candidate. Never
-    count a base midpoint twice or wrap the end of one window to the start.
+    count a base midpoint twice. For disjoint equal-length windows, supply
+    each start in whole base steps; never compare or refine across a gap.
     """
+    if not block_starts or not len(flux) or len(flux) % len(block_starts):
+        raise ValueError("Expected complete, equally sized IRENE windows.")
+    width = len(flux) // len(block_starts)
+    if block_starts[0] < 0 or any(b - a < width for a, b in zip(block_starts, block_starts[1:])):
+        raise ValueError("IRENE windows must be ordered and disjoint.")
     centers: set[int] = set()
     for channel in flux.T:
-        peaks = channel > 0
-        peaks[1:] &= channel[1:] > channel[:-1]
-        peaks[:-1] &= channel[:-1] >= channel[1:]
+        blocks = channel.reshape(-1, width)
+        peaks = blocks > 0
+        peaks[:, 1:] &= blocks[:, 1:] > blocks[:, :-1]
+        peaks[:, :-1] &= blocks[:, :-1] >= blocks[:, 1:]
         indices = np.flatnonzero(peaks)
         if len(indices) > _PEAK_CANDIDATES:
             indices = indices[np.argsort(-channel[indices], kind="stable")[:_PEAK_CANDIDATES]]
         centers.update(indices.tolist())
 
     factor = _PEAK_SUBDIVISIONS
-    ticks = {
-        index * factor + factor // 2 + offset
-        for index in centers
-        for offset in range(1 - factor, factor)
-        if offset != 0
-    }
-    return np.array(sorted(t for t in ticks if 0 <= t <= len(flux) * factor), dtype=int)
+    ticks: set[int] = set()
+    for index in centers:
+        block, local = divmod(index, width)
+        center = local * factor + factor // 2
+        start = block_starts[block] * factor
+        for offset in range(1 - factor, factor):
+            if offset and 0 <= center + offset <= width * factor:
+                ticks.add(start + center + offset)
+    return np.array(sorted(ticks), dtype=int)
 
 
 def _peak_positions(
@@ -219,6 +236,7 @@ class IreneErbModel:
             if ticks.size:
                 refined = _peak_positions(config.orbit, steps, epoch, ticks)
                 extra_p, extra_e = run_irene(refined, AP9_MEV, AE9_MEV, home=self.home)
+        window_seconds = _period(config.orbit) * TRACK_ORBITS
         common = (
             ("irene_version", IRENE_VERSION),
             ("irene_flux", "Mean/1PtDiff"),
@@ -228,6 +246,9 @@ class IreneErbModel:
             ("irene_epoch_mjd", str(epoch)),
             ("irene_track", "equal_time_midpoints_node_0_deg"),
             ("irene_orbits", str(TRACK_ORBITS)),
+            ("irene_window", "initial_consecutive_orbits"),
+            ("irene_window_seconds", str(window_seconds)),
+            ("irene_mission_representativeness", "not_established"),
             ("irene_steps_per_orbit", str(steps)),
             ("irene_total_samples", str(len(positions))),
             ("irene_solar_cycle", "not_applied"),
@@ -245,11 +266,8 @@ class IreneErbModel:
                 *((f"irene_{key}", str(value)) for key, value in data.diagnostics().items()),
                 ("irene_flux_sha256", data.flux_sha256),
                 ("irene_adiabat_sha256", data.adiabat_sha256),
+                _transport_parameter(particle),
             )
-            if particle is Particle.ELECTRON:
-                support += (("irene_electron_exit_grid", "include_lower_range_table_knots"),)
-            else:
-                support += (("irene_secondary_source", "linear_adaptive_midpoints"),)
             metadata.extend((f"{name}_{key}", val) for key, val in support)
             products.extend(
                 self._products(particle, name, grid, data, seconds, common + support, extra)
@@ -281,7 +299,10 @@ class IreneErbModel:
         peak = data.flux.max(axis=0)
         if extra is not None:
             peak = np.maximum(peak, extra.flux.max(axis=0))
-        reasons = ["IRENE Mean: ten-orbit engineering preview; not an OST ERB product."]
+        reasons = [
+            "IRENE Mean: first ten orbits only; mission representativeness not established. "
+            "Not an OST ERB product."
+        ]
         if not data.positive_lm90.all():
             reasons.append(
                 f"{name}: positive diagnostic Lm at 90 deg for {data.positive_lm90.sum()}/{n} "
@@ -317,7 +338,11 @@ class IreneErbModel:
             issues = list(reasons)
             sampling = parameters
             if kind is RadiationProductKind.MAXIMUM_FLUX:
-                issues.append("Maximum of sampled Mean maps, not a Monte Carlo mission extreme.")
+                issues.append(
+                    "Per-energy maxima of Mean maps need not be simultaneous; "
+                    "not a Monte Carlo mission extreme."
+                )
+                sampling += (("irene_peak_scope", "per_energy_not_necessarily_simultaneous"),)
                 if extra is not None:
                     sampling += (
                         ("irene_peak_method", "strongest_local_maxima_brackets"),

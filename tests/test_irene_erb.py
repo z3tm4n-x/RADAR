@@ -162,6 +162,7 @@ def test_refinement_only_adds_peak_samples(monkeypatch):
     assert set(r.spectra[4].y) == {15.0}
     params = dict(r.spectra[1].transformation_chain[0].parameters)
     assert int(params["irene_peak_extra_samples"]) == len(seen[1])
+    assert params["irene_peak_scope"] == "per_energy_not_necessarily_simultaneous"
     ref = model.calculate(ErbModelInput(config()))
     assert len(seen) == 3
     for i in (0, 2, 3, 5):
@@ -232,6 +233,10 @@ def test_time_basis_and_full_window_denominator(monkeypatch, years):
     monkeypatch.setattr(irene, "run_irene", _simulate)
     result = IreneErbModel(steps_per_orbit=2).calculate(ErbModelInput(config(years)))
     assert len(result.products) == 6
+    meta = dict(result.method_metadata)
+    assert meta["irene_window"] == "initial_consecutive_orbits"
+    assert meta["irene_mission_representativeness"] == "not_established"
+    assert float(meta["irene_window_seconds"]) == pytest.approx(irene._period(config().orbit) * 10)
     for start, base in ((0, 2.0), (3, 5.0)):
         mean, peak, cumulative = result.spectra[start : start + 3]
         assert peak.y_unit is mean.y_unit is Unit.DIFFERENTIAL_FLUX
@@ -248,6 +253,8 @@ def test_time_basis_and_full_window_denominator(monkeypatch, years):
     tables = erb_product_output_tables(result.products)
     assert all("IRENE" in t.title and "19" in t.title for t in tables)
     assert "не экстремум" in tables[1].title
+    assert "первые 10 витков" in tables[1].title
+    assert "представительность не подтверждена" in tables[2].title
 
 
 @pytest.mark.parametrize("lm", [-1.0e31, -1.7, 0.0])

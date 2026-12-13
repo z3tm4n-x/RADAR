@@ -79,9 +79,11 @@ def _orbit_support(spectrum: Spectrum1D) -> dict[str, str]:
 def _trace_qualifier(metadata: Mapping[str, str]) -> str:
     if "irene_operator" in metadata:
         note = {
-            "sampled_mean_map_envelope": "максимум по точкам карт Mean, не экстремум за САС",
-            "stationary_window_mean_times_mission_seconds": "оценка за САС по среднему за 10 витков",
-        }.get(metadata["irene_operator"], "среднее за 10 витков")
+            "sampled_mean_map_envelope": "огибающая Mean за первые 10 витков, не экстремум за САС",
+            "stationary_window_mean_times_mission_seconds": (
+                "экстраполяция первых 10 витков на САС, представительность не подтверждена"
+            ),
+        }.get(metadata["irene_operator"], "среднее за первые 10 витков")
         total = metadata["irene_total_samples"]
         if "irene_flux_samples" in metadata:
             count = metadata["irene_flux_samples"]
