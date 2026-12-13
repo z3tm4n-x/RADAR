@@ -226,13 +226,14 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
 
     scenario = subparsers.add_parser(
-        "irene", help="отдельный сценарий ЕРПЗ до защиты, по проекту engineering",
+        "irene", help="сценарий ЕРПЗ до и за защитой, по проекту engineering",
     )
     scenario.add_argument("input", type=Path, help="файл проекта RADAR")
     scenario.add_argument("--scenario", type=int, required=True, help="номер сценария IRENE: 1–999")
     scenario.add_argument("--sample-turns", type=int, help=(
         "только cumulative: выборка полных витков, степень двойки; без флага — вся миссия"
     ))
+    scenario.add_argument("--incident-only", action="store_true", help="только спектры до защиты")
     scenario.add_argument("--output", "-o", type=Path, required=True, help="новый JSON-отчёт")
 
     show_parser = subparsers.add_parser(
@@ -579,10 +580,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             config = read_project_file(args.input).calculation_config
             if args.sample_turns is not None:
                 print("Выборка витков: сходимость по сроку и за защитой не гарантирована.")
-            report = scenario_report(config, args.scenario, sample_turns=args.sample_turns)
+            report = scenario_report(
+                config, args.scenario, sample_turns=args.sample_turns,
+                include_shielding=not args.incident_only,
+            )
             write_new_json_report(args.output, report)
             print(f"IRENE {report['mode']}, сценарий {args.scenario}: {args.output}")
-            print("Только ЕРПЗ до защиты. Один сценарий, без доверительного уровня. INCOMPLETE.")
+            scope = "до защиты" if args.incident_only else "до и за защитой Al"
+            print(f"ЕРПЗ {scope}. Один сценарий, без доверительного уровня. INCOMPLETE.")
             return 0
 
         parser.error(f"Неподдерживаемая команда: {args.command}")

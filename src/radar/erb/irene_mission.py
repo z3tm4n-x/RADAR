@@ -26,11 +26,11 @@ from radar.erb.irene import (
 )
 from radar.erb.irene_cli import run_irene
 from radar.erb.irene_io import IRENE_VERSION, IreneScenario
+from radar.erb.irene_shielding import KNOTS as KNOTS, ScenarioShields
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
 
 Array = NDArray[np.float64]
 SEED = 20261220
-KNOTS = {"AP9": AP9_KNOTS_MEV, "AE9": AE9_KNOTS_MEV}
 
 
 def turn_design(complete: int, count: int) -> tuple[NDArray[np.int64], NDArray[np.bool_]]:
@@ -143,6 +143,7 @@ def scenario_report(
     number: int,
     *,
     sample_turns: int | None = None,
+    include_shielding: bool = True,
 ) -> dict[str, Any]:
     """One traceable ERB realisation, not a confidence level or a release result."""
     if config.methodology.profile is not DEFAULT_ENGINEERING_PROFILE:
@@ -154,6 +155,11 @@ def scenario_report(
         raise ValueError("MonteCarlo requires complete mission coverage.")
     scenario = (
         IreneScenario("MonteCarlo", number, epoch) if peak else IreneScenario("Perturbed", number)
+    )
+    shields = (
+        ScenarioShields(config.shielding.thicknesses_g_cm2, peak=peak, seconds=duration)
+        if include_shielding
+        else None
     )
     values = {s: np.zeros(len(x)) for s, x in KNOTS.items()}
     simultaneous: dict[str, Any] = {}
@@ -176,6 +182,8 @@ def scenario_report(
             checksums[s].update(bytes.fromhex(result.flux_sha256))
             y = result.flux
             if peak:
+                if shields is not None:
+                    shields.observe(s, y, p)
                 values[s] = np.maximum(values[s], y.max(0))
                 # Integral of one simultaneous row, not integral of the envelope.
                 band = (0.5 * (y[:, 1:] + y[:, :-1])) @ np.diff(x)
@@ -227,4 +235,9 @@ def scenario_report(
         report["max_simultaneous_full_band"] = simultaneous
     else:
         report["fluence_per_cm2_mev"] = spectra
+    if shields is not None:
+        report["scope"] = (
+            "ERB only, incident and behind aluminium; one scenario, not a confidence level"
+        )
+        report["shielding"] = shields.report(values)
     return report
