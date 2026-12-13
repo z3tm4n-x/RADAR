@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from concurrent.futures import BrokenExecutor
 from io import TextIOWrapper
 from pathlib import Path
+from typing import Any
 from zipfile import BadZipFile
 
 from radar.core.constants import DEFAULT_KP, DEFAULT_SEP_EXCEEDANCE_PROBABILITY
@@ -235,6 +236,12 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     runs.add_argument("--scenarios", type=int, help="ансамбль 1…N: 10–999 сценариев, рекомендуется 40")
     scenario.add_argument("--percentiles", nargs="+", type=int, help=(
         "для --scenarios: целые процентили ЕРПЗ, по умолчанию 50 90 95"
+    ))
+    scenario.add_argument("--check-convergence", action="store_true", help=(
+        "сравнить процентили на N/4, N/2, N и двух половинах; N ≥ 40 и кратно 4"
+    ))
+    scenario.add_argument("--control-turns", type=int, help=(
+        "только для --check-convergence: первые полные витки без пересчёта на САС"
     ))
     scenario.add_argument("--sample-turns", type=int, help=(
         "только cumulative: выборка полных витков, степень двойки; без флага — вся миссия"
@@ -564,6 +571,27 @@ def _run_show_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _show_ensemble_stability(report: dict[str, Any]) -> None:
+    rows = [report["incident"], *report.get("shielding", {}).get("layers", [])]
+    print("Разброс по числу сценариев, максимум по частицам и толщинам. Это не погрешность модели.")
+    print("Сначала интеграл, затем спектр L1. Нулевые знаменатели исключены.")
+    for label in report["ranks"]:
+        results = [
+            row[name]["stability"]["percentiles"][label]
+            for row in rows
+            for name in report["incident"]
+        ]
+        comparisons = []
+        for key in ("half_vs_full", "disjoint_halves"):
+            metrics = []
+            for metric in ("integral", "spectrum_l1"):
+                values = [r[key][metric]["percent"] for r in results]
+                valid = [v for v in values if v is not None]
+                metrics.append(f"{max(valid):.3g}% ({len(valid)}/{len(values)})" if valid else "н/д")
+            comparisons.append(" / ".join(metrics))
+        print(f"{label}: N/2 и N: {comparisons[0]}; две половины: {comparisons[1]}.")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run RADAR command line interface."""
 
@@ -590,6 +618,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.sample_turns is not None:
                 print("Выборка витков: сходимость по сроку и за защитой не гарантирована.")
             if args.scenarios is None:
+                if args.check_convergence or args.control_turns is not None:
+                    raise ValueError("Для проверки сходимости требуется ансамбль --scenarios N.")
                 if args.percentiles is not None:
                     raise ValueError("Для --percentiles требуется ансамбль --scenarios N.")
                 report = scenario_report(
@@ -603,8 +633,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report = ensemble_report(
                     config, args.scenarios, percentiles=tuple(args.percentiles or DEFAULT_PERCENTILES),
                     sample_turns=args.sample_turns, include_shielding=not args.incident_only, workers=args.workers,
+                    check_convergence=args.check_convergence, control_turns=args.control_turns,
                 )
                 description = f"{args.scenarios} сценариев: {', '.join(report['ranks'])}"
+                if args.control_turns is not None:
+                    print(f"Контрольное окно: первые {args.control_turns} витков, не весь САС.")
+                if args.check_convergence:
+                    _show_ensemble_stability(report)
                 for label, rank in report["ranks"].items():
                     if rank["endpoint"]:
                         end = "минимум" if rank["endpoint"] == "minimum" else "максимум"

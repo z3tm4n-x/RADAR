@@ -189,6 +189,7 @@ def _mission_reports(
     sample_turns: int | None,
     include_shielding: bool,
     workers: int | None,
+    control_turns: int | None = None,
 ) -> Iterator[dict[str, Any]]:
     """One trajectory and epoch shared by the standalone and ensemble paths."""
     if config.methodology.profile is not DEFAULT_ENGINEERING_PROFILE:
@@ -197,6 +198,17 @@ def _mission_reports(
     epoch = float((date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days)
     duration = config.mission.lifetime_years * ERB_SECONDS_PER_YEAR
     peak = config.assessment_mode is AssessmentMode.PEAK
+    if control_turns is not None:
+        # A diagnostic window is contiguous and unweighted. It is never a
+        # subsample used to estimate a mission maximum or a lifetime fluence.
+        period = _period(config.orbit)
+        if (
+            type(control_turns) is not int
+            or not 1 <= control_turns <= floor(duration / period)
+            or sample_turns is not None
+        ):
+            raise ValueError("Choose complete control turns within the mission, without sampling.")
+        duration = control_turns * period
     if peak and sample_turns is not None:
         raise ValueError("MonteCarlo requires complete mission coverage.")
     scenario = (
@@ -270,6 +282,10 @@ def _mission_reports(
             common["sampled_turns_zero_based"] = turn_design(
                 floor(duration / _period(orbit)), sample_turns
             )[0].tolist()
+        if control_turns is not None:
+            common["time_sampling"] = "initial_control_window"
+            common["complete_turns"] = control_turns
+            common["project_lifetime_years"] = config.mission.lifetime_years
         for state in states:
             report: dict[str, Any] = {
                 **common,

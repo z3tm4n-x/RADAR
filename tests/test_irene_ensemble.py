@@ -193,6 +193,85 @@ def test_no_ost_or_sparse_peaks():
         ensemble_report(_config(True), 40, sample_turns=16)
 
 
+@pytest.mark.parametrize("peak", [False, True])
+def test_stability_keeps_band_separate_and_preserves_report(two_blocks, monkeypatch, peak):
+    seen = []
+
+    def batch(p, x, y, *, start, last, workers):
+        seen.append((start.number, last))
+        for n in range(1, last + 1):
+            member = n % 10 + 1 if n <= 20 else 9
+            yield n, *_data(p, x, y, member)
+
+    monkeypatch.setattr(mission, "run_irene_batch", batch)
+    cfg = _config(peak)
+    result = ensemble_report(cfg, 40, check_convergence=True)
+    assert seen == [(1, 40), (1, 40)]  # once per time block
+    details = result.pop("ensemble_stability")
+    assert details["scenario_ranges_inclusive"]["second_half"] == (21, 40)
+    assert details["ranks"]["quarter"]["P95"]["endpoint"] == "maximum"
+    assert details["ranks"]["full"] == result["ranks"]
+    assert result["convergence"] == "not_certified"
+
+    for row in [result["incident"], *result["shielding"]["layers"]]:
+        for name in mission.KNOTS:
+            data = row[name]
+            stability = data.pop("stability")
+            key = "flux_per_cm2_s" if peak else "fluence_per_cm2"
+            samples = data["scenario_" + key]
+            q = stability["percentiles"]["P50"]
+            values = q["integral_by_group"]
+            assert list(values.values()) == pytest.approx(
+                [np.median(part) for part in (samples[:10], samples[:20], samples[20:], samples)]
+            )
+            assert values["full"] == data["percentiles"]["P50"][key]
+            if values["full"]:
+                assert q["disjoint_halves"]["integral"]["percent"] == pytest.approx(
+                    100
+                    * abs(np.median(samples[:20]) - np.median(samples[20:]))
+                    / np.median(samples)
+                )
+            else:
+                assert q["half_vs_full"]["integral"] == {"percent": None, "reason": "both_zero"}
+    assert result == ensemble_report(cfg, 40)
+
+
+@pytest.mark.parametrize("peak", [False, True])
+def test_spectral_stability_on_nodes_and_bins(peak, two_blocks, monkeypatch):
+    def batch(p, x, y, *, start, last, workers):
+        for n in range(1, last + 1):
+            # At the two extremes the soft and hard electron channels swap.
+            yield n, *_data(p, x, y, 1 if n <= 20 else 10)
+
+    monkeypatch.setattr(mission, "run_irene_batch", batch)
+    cfg = _config(peak)
+    result = ensemble_report(cfg, 40, check_convergence=True)
+    left, right = (mission.scenario_report(cfg, n) for n in (1, 10))
+    for i, row in enumerate([result["incident"], *result["shielding"]["layers"]]):
+        data = row["AE9"]
+        stability = data["stability"]
+        key = stability["spectrum_key"]
+
+        def spectrum(report):
+            if i == 0:
+                return np.array(report[key]["AE9"])
+            return np.array(report["shielding"]["layers"][i - 1]["AE9"][key])
+
+        def area(y):
+            if i == 0:
+                return trapezoid(y, x=data["energy_mev"])
+            return y @ np.diff(data["bin_edges_mev"])
+
+        a, b = spectrum(left), spectrum(right)
+        expected = 100 * area(abs(a - b)) / area((a + b) / 2)
+        q = stability["percentiles"]["P50"]
+        assert q["disjoint_halves"]["spectrum_l1"]["percent"] == pytest.approx(expected)
+        assert q["half_vs_full"]["spectrum_l1"]["percent"] == pytest.approx(expected / 2)
+        if i == 0 and peak:
+            assert q["disjoint_halves"]["integral"]["percent"] == pytest.approx(0)
+            assert expected > 100
+
+
 def test_native_batches_bound_disk_and_do_not_restart_epoch(monkeypatch, tmp_path):
     p = np.array([[61042.0, 1.0, 2.0, 3.0]])
     calls = []
@@ -236,6 +315,57 @@ def test_native_batches_bound_disk_and_do_not_restart_epoch(monkeypatch, tmp_pat
         )
 
 
+@pytest.mark.parametrize("peak", [False, True])
+def test_control_turns_are_not_a_mission_estimate(peak, monkeypatch):
+    seen = []
+
+    def batch(p, x, y, *, start, last, workers):
+        seen.append((start, len(p)))
+        # Hold the fixture at its early, constant 50 / (cm² s) value even
+        # beyond MJD 61043 so only the time weights are under test here.
+        fixed = p.copy()
+        fixed[:, 0] = 61041.0
+        for n in range(1, last + 1):
+            yield n, *_data(fixed, x, y, 1)
+
+    monkeypatch.setattr(mission, "run_irene_batch", batch)
+    cfg = _config(peak)
+    for turns in (0, True, 400):
+        with pytest.raises(ValueError, match="control turns"):
+            ensemble_report(cfg, 40, check_convergence=True, control_turns=turns)
+    with pytest.raises(ValueError, match="without sampling"):
+        ensemble_report(cfg, 40, check_convergence=True, control_turns=4, sample_turns=2)
+    assert not seen
+    r = ensemble_report(cfg, 40, check_convergence=True, control_turns=4, include_shielding=False)
+    assert len(seen) == 1 and seen[0][1] == 4 * len(mission.cell_widths(cfg.orbit))
+    assert r["time_sampling"] == "initial_control_window"
+    assert r["complete_turns"] == 4 and r["project_lifetime_years"] == 1
+    assert "not a mission estimate" in r["scope"] and "mission" not in r["statistic"]
+    duration = 4 * mission._period(cfg.orbit)
+    assert r["duration_s"] == pytest.approx(duration)
+    assert r["quadrature_weight_sum_s"] == pytest.approx(duration)
+    key = "flux_per_cm2_s" if peak else "fluence_per_cm2"
+    assert r["incident"]["AE9"]["percentiles"]["P50"][key] == pytest.approx(
+        50 if peak else 50 * duration
+    )
+
+
+def test_nonzero_half_with_zero_pooled_percentile(two_blocks, monkeypatch):
+    def batch(p, x, y, *, start, last, workers):
+        for n in range(1, last + 1):
+            proton, electron = _data(p, x, y, 1)
+            if n > 11:
+                proton.flux.fill(0)
+            yield n, proton, electron
+
+    monkeypatch.setattr(mission, "run_irene_batch", batch)
+    r = ensemble_report(_config(True), 40, check_convergence=True, include_shielding=False)
+    q = r["incident"]["AP9"]["stability"]["percentiles"]["P50"]
+    assert q["integral_by_group"]["first_half"] > 0
+    for metric in ("integral", "spectrum_l1"):
+        assert q["half_vs_full"][metric] == {"percent": None, "reason": "zero_reference"}
+
+
 def test_ensemble_command_and_summary_are_exclusive(two_blocks, tmp_path, monkeypatch, capsys):
     project = tmp_path / "year.json"
     assert (
@@ -267,6 +397,10 @@ def test_ensemble_command_and_summary_are_exclusive(two_blocks, tmp_path, monkey
     with pytest.raises(SystemExit):
         main([*args, "--scenario", "3", "--scenarios", "40"])
     assert main([*args, "--scenario", "3", "--percentiles", "50"]) == 1
+    assert main([*args, "--scenario", "3", "--check-convergence"]) == 1
+    assert main([*args, "--scenarios", "40", "--control-turns", "4"]) == 1
+    for bad in ("20", "42"):
+        assert main([*args, "--scenarios", bad, "--check-convergence"]) == 1
     assert not path.exists()
     assert main([*args, "--scenarios", "40", "--percentiles", "50", "95", "99"]) == 0
     assert "P99" in capsys.readouterr().out
@@ -278,6 +412,11 @@ def test_ensemble_command_and_summary_are_exclusive(two_blocks, tmp_path, monkey
     assert "shielding" not in r and r["time_sampling"] == "all_cells"
     assert main([*args, "--scenarios", "40"]) == 1 and path.read_bytes() == data
     assert project.read_bytes() == before
+    checked = tmp_path / "checked.json"
+    assert main([*args[:-1], str(checked), "--scenarios", "40", "--check-convergence"]) == 0
+    assert "stability" in json.loads(checked.read_bytes())["incident"]["AP9"]
+    output = capsys.readouterr().out
+    assert "P95: N/2 и N:" in output and "две половины" in output and "спектр L1" in output
 
     def missing(*a, **kw):
         yield next(_batch(*a, **kw))

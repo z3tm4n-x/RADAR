@@ -41,6 +41,27 @@ class _Rank:
         return np.asarray(a + (b - a) * self.weight, dtype=np.float64)
 
 
+def _groups(n: int) -> dict[str, tuple[int, int]]:
+    """Inclusive, one-based scenario numbers; no resampling or new IRENE calls."""
+    if n < 40 or n % 4:
+        raise ValueError("IRENE convergence check requires a multiple of 4, at least 40 scenarios.")
+    return {
+        "quarter": (1, n // 4),
+        "first_half": (1, n // 2),
+        "second_half": (n // 2 + 1, n),
+        "full": (1, n),
+    }
+
+
+def _relative(difference: float, reference: float) -> dict[str, Any]:
+    if reference == 0:
+        return {
+            "percent": None,
+            "reason": "both_zero" if difference == 0 else "zero_reference",
+        }
+    return {"percent": 100.0 * (difference / reference)}
+
+
 class _Distribution:
     """Collect just enough data for one particle and one depth, in scenario order."""
 
@@ -94,6 +115,49 @@ class _Distribution:
             )
             self.add(product["fluence_per_cm2"], {k: product[k] for k in keys})
 
+    def _stability(
+        self, groups: dict[str, tuple[int, int]], ranks: dict[str, dict[str, _Rank]]
+    ) -> dict[str, Any]:
+        # Compare the total spectrum, not a sum of marginal component percentiles.
+        if self.peak:
+            key = "envelope_per_cm2_s_mev"
+        else:
+            key = "total" if "bin_edges_mev" in self.grid else "fluence_per_cm2_mev"
+        if "bin_edges_mev" in self.grid:
+            weights = np.diff(self.grid["bin_edges_mev"])
+        else:
+            widths = np.diff(self.grid["energy_mev"])
+            weights = 0.5 * (np.r_[0.0, widths] + np.r_[widths, 0.0])
+
+        # The first column holds actual simultaneous maxima (or fluences).
+        # Sort it independently of the channels, just as in the main report.
+        values = np.column_stack((self.integrals, self.spectra[key]))
+        estimates: dict[str, dict[str, Array]] = {}
+        for group, (start, stop) in groups.items():
+            ordered = np.sort(values[start - 1 : stop], axis=0)
+            for label, rank in ranks[group].items():
+                estimates.setdefault(label, {})[group] = rank.evaluate(ordered)
+
+        def compare(a: Array, b: Array, reference: Array) -> dict[str, Any]:
+            delta = np.abs(a - b)
+            return {
+                "integral": _relative(float(delta[0]), float(reference[0])),
+                "spectrum_l1": _relative(
+                    float(delta[1:] @ weights), float(reference[1:] @ weights)
+                ),
+            }
+
+        result = {}
+        for label, v in estimates.items():
+            first, second, full = v["first_half"], v["second_half"], v["full"]
+            result[label] = {
+                "integral_by_group": {k: float(x[0]) for k, x in v.items()},
+                "quarter_vs_half": compare(v["quarter"], first, first),
+                "half_vs_full": compare(first, full, full),
+                "disjoint_halves": compare(first, second, full),
+            }
+        return {"spectrum_key": key, "percentiles": result}
+
     def report(self, ranks: dict[str, _Rank]) -> dict[str, Any]:
         band_key = "flux_per_cm2_s" if self.peak else "fluence_per_cm2"
         order = np.argsort(self.integrals, kind="stable")
@@ -133,8 +197,10 @@ def ensemble_report(
     sample_turns: int | None = None,
     include_shielding: bool = True,
     workers: int | None = 1,
+    check_convergence: bool = False,
+    control_turns: int | None = None,
 ) -> dict[str, Any]:
-    """Aggregate scenarios 1..count. Pass workers=None for CLI-style parallelism."""
+    """Aggregate 1..count. Optional checks quantify sample sensitivity, not accuracy."""
     if type(count) is not int or not 10 <= count <= 999:
         raise ValueError("IRENE ensemble requires 10..999 scenarios (40 recommended).")
     if (
@@ -144,6 +210,20 @@ def ensemble_report(
     ):
         raise ValueError("Specify distinct integer IRENE percentiles in 0..100.")
     ranks = {f"P{p}": _Rank.for_percent(p, count) for p in percentiles}
+    if control_turns is not None and not check_convergence:
+        raise ValueError("A control window is only available for the IRENE convergence check.")
+    groups = _groups(count) if check_convergence else {}
+    group_ranks = {
+        group: {f"P{p}": _Rank.for_percent(p, stop - start + 1) for p in percentiles}
+        for group, (start, stop) in groups.items()
+    }
+
+    def summarize(data: _Distribution) -> dict[str, Any]:
+        summary = data.report(ranks)
+        if groups:
+            summary["stability"] = data._stability(groups, group_ranks)
+        return summary
+
     peak = config.assessment_mode is AssessmentMode.PEAK
     depths = config.shielding.thicknesses_g_cm2 if include_shielding else ()
     incident = {s: _Distribution(peak=peak, grid={"energy_mev": x}) for s, x in KNOTS.items()}
@@ -156,6 +236,7 @@ def ensemble_report(
         sample_turns=sample_turns,
         include_shielding=include_shielding,
         workers=workers,
+        control_turns=control_turns,
     )
     for n, report in zip(range(1, count + 1), reports, strict=True):
         if report["scenario"] != n:
@@ -197,11 +278,13 @@ def ensemble_report(
         "time_sampling",
         "cells_per_turn",
         "complete_turns",
+        "project_lifetime_years",
         "quadrature_weight_sum_s",
         "convergence",
         "sobol_seed",
         "sampled_turns_zero_based",
     )
+    interval = "control window" if control_turns is not None else "mission"
     result: dict[str, Any] = {
         **{k: report[k] for k in shared if k in report},
         "scope": "ERB ensemble; engineering only",
@@ -211,17 +294,32 @@ def ensemble_report(
         "method": "IRENE 1.58.001 User's Guide p.28: clip((N+1)*p,1,N); linear interpolation",
         "ranks": {label: vars(rank) for label, rank in ranks.items()},
         "aggregation": "marginal by particle, depth and quantity; never integrate channel percentiles to obtain a band percentile",
-        "statistic": "mission maximum of simultaneous full-band flux and separate channel maxima"
+        "statistic": f"{interval} maximum of simultaneous full-band flux and separate channel maxima"
         if peak
-        else "mission fluence; spectral component percentiles are not additive",
-        "incident": {s: data.report(ranks) for s, data in incident.items()},
+        else f"{interval} fluence; spectral component percentiles are not additive",
+        "incident": {s: summarize(data) for s, data in incident.items()},
     }
+    if groups:
+        result["ensemble_stability"] = {
+            "scenario_ranges_inclusive": groups,
+            "ranks": {
+                g: {k: vars(rank) for k, rank in levels.items()}
+                for g, levels in group_ranks.items()
+            },
+            "definition": (
+                "Absolute differences as percent of larger sample estimate; "
+                "disjoint halves relative to pooled estimate. Discrete spectral L1 "
+                "with trapezoidal node weights or bin widths. Not an accuracy bound."
+            ),
+        }
+    if control_turns is not None:
+        result["scope"] = "ERB ensemble; engineering control window only, not a mission estimate"
     if include_shielding:
         shield = report["shielding"]
         result["shielding"] = {
             **{k: shield[k] for k in ("geometry", "AP9_transport", "AE9_transport")},
             "layers": [
-                {"al_g_cm2": d, **{s: shielded[d, s].report(ranks) for s in KNOTS}} for d in depths
+                {"al_g_cm2": d, **{s: summarize(shielded[d, s]) for s in KNOTS}} for d in depths
             ],
         }
     return result
