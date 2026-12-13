@@ -50,6 +50,7 @@ from radar.data.audit import (
     DataAuditReport,
     DataAuditScope,
     audit_normative_resources,
+    normative_resource_paths_for_profile,
 )
 from radar.erb.shielding import (
     calculate_erb_electron_shielding_spectrum,
@@ -412,20 +413,18 @@ def execute_stage4_reference_case(
         msg = "Stage-4 reference execution requires the OST 134-1044-2007 profile."
         raise ValueError(msg)
 
-    resolve_hze_transport(hze_transport=hze_transport)
+    hze_transport = resolve_hze_transport(
+        profile=config.methodology.profile, hze_transport=hze_transport,
+    )
+    assert hze_transport is not None
     models = build_pipeline_source_models(config)
-    if hze_transport is None:
-        sep_result = calculate_sep_pipeline(config=config, sep_model=models.sep_model)
-        gcr_result = calculate_gcr_pipeline(config=config, gcr_model=models.gcr_model)
-        tables = load_normative_shielding_tables()
-    else:
-        sep_result = calculate_sep_pipeline(
-            config=config, sep_model=models.sep_model, hze_transport=hze_transport,
-        )
-        gcr_result = calculate_gcr_pipeline(
-            config=config, gcr_model=models.gcr_model, hze_transport=hze_transport,
-        )
-        tables = load_normative_shielding_tables(include_hze=False)
+    sep_result = calculate_sep_pipeline(
+        config=config, sep_model=models.sep_model, hze_transport=hze_transport,
+    )
+    gcr_result = calculate_gcr_pipeline(
+        config=config, gcr_model=models.gcr_model, hze_transport=hze_transport,
+    )
+    tables = load_normative_shielding_tables(include_hze=False)
     erb_result = calculate_erb_pipeline(config=config, erb_model=models.erb_model)
 
     sep_on_orbit = _selected_products(sep_result.on_orbit_products, config.assessment_mode)
@@ -1414,10 +1413,11 @@ def _config_summary(
     }
 
 
-def _default_audit_provider() -> DataAuditReport:
+def _default_audit_provider(hze_transport: HzeTransportOptions | None) -> DataAuditReport:
     return audit_normative_resources(
         strict=True,
         scope=DataAuditScope.for_profile(MethodologyProfile.OST_134_1044_2007),
+        hze_transport=hze_transport,
     )
 
 
@@ -1425,8 +1425,9 @@ def _runtime_input_hashes() -> dict[str, str]:
     """Pin current calculation code and packaged normative data, not machine paths."""
     root = Path(__file__).resolve().parents[1]
     paths = set(root.rglob("*.py"))
-    paths.update(path for path in (root / "data" / "normative").rglob("*")
-                 if path.is_file() and "__pycache__" not in path.parts)
+    bundled = root / "data" / "normative"
+    selected = normative_resource_paths_for_profile(MethodologyProfile.OST_134_1044_2007)
+    paths.update(bundled / name for name in (*selected, "integrity_manifest.json"))
     return {f"radar/{path.relative_to(root).as_posix()}": hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted(paths)}
 
@@ -1436,7 +1437,7 @@ def run_stage4_reference_validation(
     scenarios: Sequence[Stage4ReferenceScenario] = STAGE4_REFERENCE_SCENARIOS,
     modes: Sequence[AssessmentMode] = STAGE4_REFERENCE_MODES,
     case_executor: Stage4CaseExecutor | None = None,
-    audit_provider: Stage4AuditProvider = _default_audit_provider,
+    audit_provider: Stage4AuditProvider | None = None,
     hze_transport: HzeTransportOptions | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
@@ -1444,12 +1445,15 @@ def run_stage4_reference_validation(
 
     if not scenarios or not modes:
         raise ValueError("Stage-4 reference validation requires at least one scenario and mode.")
-    resolve_hze_transport(hze_transport=hze_transport)
+    hze_transport = resolve_hze_transport(
+        profile=MethodologyProfile.OST_134_1044_2007 if case_executor is None else None,
+        hze_transport=hze_transport,
+    )
     if hze_transport is not None and case_executor is not None:
         raise ValueError("A selected native HZE provider requires the real Stage-4 executor.")
     runtime_hashes = _runtime_input_hashes() if hze_transport is not None else None
 
-    audit = audit_provider()
+    audit = _default_audit_provider(hze_transport) if audit_provider is None else audit_provider()
     cases: list[dict[str, object]] = []
     blockers: list[dict[str, object]] = [
         {

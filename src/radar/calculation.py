@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from radar.aggregate_outputs import aggregate_spectral_output_tables
 from radar.spectral_coverage import (
     COVERAGE_TABLE_ID,
@@ -37,6 +39,7 @@ from radar.pipelines.execution import (
 )
 from radar.pipelines.gcr import GCR_PIPELINE_COMPONENT, GcrPipelineResult
 from radar.pipelines.sep import SEP_PIPELINE_COMPONENT, SepPipelineResult
+from radar.project_transport import ProjectHzeSelection
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
 )
@@ -705,6 +708,7 @@ def _set_normative_release_state(
     sep_pipeline_result: SepPipelineResult | None,
     gcr_pipeline_result: GcrPipelineResult | None,
     erb_pipeline_result: ErbPipelineResult | None,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> CalculationResult:
     """Validate whether the complete calculation may be issued normatively."""
 
@@ -737,6 +741,7 @@ def _set_normative_release_state(
             audit_report = audit_normative_resources(
                 strict=True,
                 scope=DataAuditScope.for_profile(profile),
+                hze_transport=hze_transport,
             )
         except (FileNotFoundError, ValueError) as exc:
             reasons.append(f"normative-resource audit could not be completed: {exc}")
@@ -820,12 +825,10 @@ def execute_calculation(
 
     SEP, GCR and ERB source pipelines are calculated through configured
     pipeline execution. Dose output tables are calculated from the source
-    pipeline products. SEE remains explicitly deferred. An explicit HZE option
-    selects diagnostic bounded SRIM or CATIMA transport for this run only, not a normative
-    release or a change to the persisted source-model configuration.
+    pipeline products. SEE remains explicitly deferred. The OST and engineering
+    profiles share one authenticated CATIMA dataset per run. Selecting a
+    transport model never grants normative release.
     """
-
-    resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
 
     if config.methodology.profile is MethodologyProfile.OST_WITH_IRENE_ERB:
         # Fail before the expensive SEP/GCR calculations. The CLI adapter also
@@ -833,6 +836,15 @@ def execute_calculation(
         from radar.erb.irene_cli import verify_installation
 
         verify_installation()
+
+    selected = resolve_hze_transport(
+        srim_hze=srim_hze, hze_transport=hze_transport, profile=config.methodology.profile,
+    )
+    if srim_hze is None:
+        hze_transport = selected
+    selection = {} if selected is None else {
+        "hze_selection": json.dumps(ProjectHzeSelection.from_options(selected).snapshot())
+    }
 
     result = CalculationResult(config=config)
     result = result.add_log_entry(
@@ -842,6 +854,7 @@ def execute_calculation(
         {
             "profile": config.methodology.profile.value,
             "kp": str(config.kp),
+            **selection,
         },
     )
 
@@ -927,6 +940,7 @@ def execute_calculation(
     return _set_normative_release_state(
         result=result,
         profile=config.methodology.profile,
+        hze_transport=selected,
         sep_pipeline_result=sep_pipeline_result,
         gcr_pipeline_result=gcr_pipeline_result,
         erb_pipeline_result=erb_pipeline_result,

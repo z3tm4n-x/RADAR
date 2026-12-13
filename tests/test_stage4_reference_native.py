@@ -279,8 +279,13 @@ def test_cli_native_provider_and_progress_preserve_json(
     loader.assert_called_once_with(Path("input.json"), expected_sha256="a"*64)
 
 
-def test_real_executor_passes_provider_without_legacy_hze_load(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("explicit", [True, False])
+def test_real_executor_passes_provider_without_legacy_hze_load(
+    monkeypatch: pytest.MonkeyPatch, explicit: bool,
+) -> None:
     selected = catima_options()
+    load = Mock(return_value=selected)
+    monkeypatch.setattr("radar.shielding.hze_policy.load_default_catima", load)
     config = runner.build_stage4_reference_config(
         runner.STAGE4_REFERENCE_SCENARIOS[1], AssessmentMode.CUMULATIVE,
     )
@@ -306,7 +311,8 @@ def test_real_executor_passes_provider_without_legacy_hze_load(monkeypatch: pyte
     monkeypatch.setattr(runner, "_zero_sep_shield", sep_zero)
     monkeypatch.setattr(runner, "_zero_gcr_shield", gcr_zero)
     monkeypatch.setattr(runner, "_zero_erb_shield", lambda *args: zero)
-    runner.execute_stage4_reference_case(config, hze_transport=selected)
+    runner.execute_stage4_reference_case(config, hze_transport=selected if explicit else None)
+    assert load.call_count == int(not explicit)
     assert observed[0]["hze_transport"] is observed[1]["hze_transport"] is selected
     assert "hze_transport" not in observed[2]
     loader.assert_called_once_with(include_hze=False)

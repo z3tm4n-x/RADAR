@@ -12,7 +12,9 @@ from typing import Any
 from zipfile import BadZipFile
 
 from radar.core.constants import DEFAULT_KP, DEFAULT_SEP_EXCEEDANCE_PROBABILITY
-from radar.core.profiles import DEFAULT_ENGINEERING_PROFILE, DEFAULT_METHODOLOGY_PROFILE
+from radar.core.profiles import (
+    DEFAULT_CATIMA_PROFILES, DEFAULT_ENGINEERING_PROFILE, DEFAULT_METHODOLOGY_PROFILE,
+)
 from radar.core.project import (
     CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig, ShieldingConfig,
 )
@@ -211,7 +213,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "--srim-hze-bundle",
         type=Path,
         default=None,
-        help="явно выбранный архив SRIM для диагностического переноса ТЗЧ; нужен SHA256",
+        help="только для повтора проекта SRIM: исходный архив ТЗЧ; нужен SHA256",
     )
     run_parser.add_argument(
         "--srim-hze-sha256",
@@ -220,7 +222,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument(
         "--catima-hze-bundle", type=Path, default=None,
-        help="явно выбранный пакет CATIMA для отдельного диагностического расчёта ТЗЧ",
+        help="явный комплект вместо штатной CATIMA для переноса ТЗЧ; нужен SHA256",
     )
     run_parser.add_argument(
         "--catima-hze-sha256", default=None,
@@ -400,6 +402,8 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
+    if project_file.hze_transport is not None:
+        print(f"ТЗЧ: {project_file.hze_transport.name} (Al и Si), без нормативного допуска.")
     if project_file.calculation_config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
         print("ЕРПЗ: Mean за первые 10 витков. Для сценария на весь САС: radar irene.")
     print(f"Версия схемы: {project_file.schema_version}")
@@ -449,7 +453,9 @@ def _print_project_summary(project_file: ProjectFile) -> None:
         if transport.let_edges is None:
             print("Сетки ТЗЧ не сохранены в схеме 1.0; пересчёт только в отдельный файл.")
     elif result is not None:
-        print("Перенос ТЗЧ: штатные таблицы (без внешнего комплекта)")
+        print("Перенос ТЗЧ: прежние встроенные таблицы (без внешнего комплекта)")
+    elif config.methodology.profile in DEFAULT_CATIMA_PROFILES:
+        print("Перенос ТЗЧ по умолчанию: CATIMA (Al и Si), без нормативного допуска.")
     print(f"Режим расчёта: {config.assessment_mode.value}")
     print(f"Дозовая величина: {config.dose_quantity.value}")
     print(f"Единица дозы: {config.dose_unit.value}")

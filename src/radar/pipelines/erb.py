@@ -144,7 +144,7 @@ def _calculate_erb_shielding_by_thickness(
     if not shielding_products:
         return ()
 
-    tables = load_normative_shielding_tables()
+    tables = load_normative_shielding_tables(include_hze=False)
     shielding_results: list[ErbShieldingPipelineProduct] = []
 
     for thickness_g_cm2 in thicknesses_g_cm2:

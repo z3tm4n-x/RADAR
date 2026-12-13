@@ -69,7 +69,12 @@ def calculate_sep_pipeline_for_config(
 ) -> SepPipelineResult:
     """Calculate the configured SEP pipeline."""
 
-    resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected = resolve_hze_transport(
+        srim_hze=srim_hze, hze_transport=hze_transport,
+        profile=config.methodology.profile if sep_hze_energy_grid_mev_per_nucleon is not None else None,
+    )
+    if srim_hze is None:
+        hze_transport = selected
 
     models = build_pipeline_source_models(
         config,
@@ -101,7 +106,11 @@ def calculate_gcr_pipeline_for_config(
 ) -> GcrPipelineResult:
     """Calculate the configured GCR pipeline."""
 
-    resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected = resolve_hze_transport(
+        srim_hze=srim_hze, hze_transport=hze_transport, profile=config.methodology.profile,
+    )
+    if srim_hze is None:
+        hze_transport = selected
 
     models = build_pipeline_source_models(config)
     if hze_transport is not None:

@@ -1,4 +1,4 @@
-"""Explicit runtime selection of independent bounded HZE stopping providers.
+"""Offline CATIMA defaults and explicit historical HZE stopping providers.
 
 This changes the HZE transport provider, not the OST source models. No native
 program is launched and no high-energy continuation is inferred. Machine-local
@@ -8,13 +8,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from math import isfinite
+import os
 from pathlib import Path
 import re
+import sys
 from types import MappingProxyType
 from typing import TypeAlias
 
 from radar.core.products import SpectrumProduct
-from radar.core.profiles import MethodologyProfile
+from radar.core.profiles import DEFAULT_CATIMA_PROFILES, MethodologyProfile
 from radar.core.types import AssessmentMode
 from radar.pipelines.srim_hze import SrimHzePipelineResult, calculate_srim_hze_products
 from radar.pipelines.catima_hze import CatimaHzePipelineResult, calculate_catima_hze_products
@@ -25,7 +27,9 @@ from radar.shielding.srim_hze import SrimIonStoppingTable
 
 # A display grid, not a physical support limit. Contributions beyond it remain
 # in the LET ledger. Same grid as the previously exercised SRIM product runner.
-DEFAULT_SRIM_LET_EDGES = (0., *(10 ** (-4 + 7 * i / 140) for i in range(141)))
+DEFAULT_HZE_LET_EDGES = (0., *(10 ** (-4 + 7 * i / 140) for i in range(141)))
+DEFAULT_SRIM_LET_EDGES = DEFAULT_HZE_LET_EDGES  # historical Python API
+DEFAULT_CATIMA_SHA256 = "a4878a0e9f34b289c0673e75dd0b6e1e09e344393f0ffb7a91b039f1e361f283"
 
 
 def validate_hze_grids(let_edges: tuple[float, ...], energy_edges: tuple[float, ...] | None) -> None:
@@ -104,7 +108,7 @@ class CatimaHzeTransportOptions:
     """
 
     dataset: CatimaHzeDataset
-    let_edges: tuple[float, ...] = DEFAULT_SRIM_LET_EDGES
+    let_edges: tuple[float, ...] = DEFAULT_HZE_LET_EDGES
     output_energy_edges: tuple[float, ...] | None = None
     normative_export_allowed: bool = field(default=False, init=False)
 
@@ -151,6 +155,31 @@ HzeTransportOptions: TypeAlias = SrimHzeTransportOptions | CatimaHzeTransportOpt
 HzeProductPipelineResult: TypeAlias = SrimHzePipelineResult | CatimaHzePipelineResult
 
 
+def default_catima_path() -> Path:
+    """Resolve the offline installation, not a path relative to the project or cwd."""
+    override = os.environ.get("RADAR_CATIMA_BUNDLE")
+    if override is not None:
+        path = Path(override)
+        if not path.is_absolute():
+            raise ValueError("RADAR_CATIMA_BUNDLE: укажите абсолютный путь к комплекту CATIMA.")
+        return path
+    src = Path(__file__).resolve().parents[2]
+    root = src.parent / "local_data" if src.name == "src" else Path(sys.prefix) / "share" / "radar"
+    return root / "catima_hze.json"
+
+
+def load_default_catima() -> CatimaHzeTransportOptions:
+    """Authenticate once per calculation; no fallback to another path or physics."""
+    path = default_catima_path()
+    try:
+        return CatimaHzeTransportOptions.from_bundle(path, expected_sha256=DEFAULT_CATIMA_SHA256)
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"Не удалось загрузить штатный комплект CATIMA: {path}. "
+            f"Проверьте RADAR_CATIMA_BUNDLE и SHA256 {DEFAULT_CATIMA_SHA256}. {exc}"
+        ) from exc
+
+
 def validate_hze_profile(profile: MethodologyProfile, selected: HzeTransportOptions | None) -> None:
     """ERB-only alternatives retain CATIMA for OST SEP and GCR."""
     if selected is None or profile is MethodologyProfile.OST_134_1044_2007:
@@ -168,8 +197,9 @@ def validate_hze_profile(profile: MethodologyProfile, selected: HzeTransportOpti
 def resolve_hze_transport(
     *, srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    profile: MethodologyProfile | None = None,
 ) -> HzeTransportOptions | None:
-    """Keep the old explicit SRIM API, but reject ambiguous model selection."""
+    """Pass a profile at a calculation boundary, not when reading historical data."""
     if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
         raise ValueError("srim_hze must be SrimHzeTransportOptions or None.")
     if hze_transport is not None and not isinstance(
@@ -178,4 +208,9 @@ def resolve_hze_transport(
         raise ValueError("hze_transport must be explicit SRIM or CATIMA transport options.")
     if srim_hze is not None and hze_transport is not None:
         raise ValueError("Select one HZE provider; srim_hze and hze_transport are mutually exclusive.")
-    return srim_hze if srim_hze is not None else hze_transport
+    selected = srim_hze if srim_hze is not None else hze_transport
+    if profile is not None:
+        validate_hze_profile(profile, selected)
+        if selected is None and profile in DEFAULT_CATIMA_PROFILES:
+            return load_default_catima()
+    return selected

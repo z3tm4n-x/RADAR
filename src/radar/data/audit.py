@@ -10,9 +10,10 @@ from importlib import resources
 from importlib.resources.abc import Traversable
 from io import StringIO
 import json
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
 from radar.core.profiles import (
+    DEFAULT_CATIMA_PROFILES,
     MethodologyProfile,
     SourceModelFamily,
     source_model_contract_for_profile,
@@ -23,9 +24,13 @@ from radar.data.integrity import (
     validate_normative_resource_integrity,
 )
 
+if TYPE_CHECKING:
+    from radar.shielding.hze_policy import HzeTransportOptions
+
 _NORMATIVE_PACKAGE = "radar.data.normative"
 _MANIFEST_PATH = "integrity_manifest.json"
 _HZE_SI_LET_PATH = "stopping/hze_si_let.csv"
+_LEGACY_HZE_RESOURCES = frozenset({"stopping/hze_al_range.csv", _HZE_SI_LET_PATH})
 
 _COMMON_OST_RUNTIME_RESOURCES = frozenset(
     {
@@ -39,8 +44,7 @@ _SHIELDING_RUNTIME_RESOURCES = frozenset(
         "stopping/electron_al_range.csv",
         "stopping/proton_al_range.csv",
         "stopping/proton_si_let.csv",
-        "stopping/hze_al_range.csv",
-        _HZE_SI_LET_PATH,
+        *_LEGACY_HZE_RESOURCES,
         "tendl/p_al27_mf3_xs.csv",
         "tendl/p_al27_mf6_proton_yield.csv",
         "tendl/p_al27_mf6_proton_pdf.csv",
@@ -146,6 +150,8 @@ class DataAuditReport:
     scope: DataAuditScope
     audited_paths: tuple[str, ...]
     findings: tuple[DataAuditFinding, ...]
+    hze_backend: str | None = None
+    hze_sha256: str | None = None
 
     @property
     def error_count(self) -> int:
@@ -171,6 +177,11 @@ class DataAuditReport:
                 ),
                 "audited_resource_count": len(self.audited_paths),
                 "audited_paths": self.audited_paths,
+                **({"external_hze": {
+                    "backend": self.hze_backend,
+                    "dataset_sha256": self.hze_sha256,
+                    "normative_export_allowed": False,
+                }} if self.hze_backend else {}),
                 "release_ready": self.release_ready,
                 "error_count": self.error_count,
                 "warning_count": self.warning_count,
@@ -193,6 +204,8 @@ def normative_resource_paths_for_profile(
 
     contract = source_model_contract_for_profile(profile)
     selected = set(_COMMON_OST_RUNTIME_RESOURCES | _SHIELDING_RUNTIME_RESOURCES)
+    if profile in DEFAULT_CATIMA_PROFILES:
+        selected.difference_update(_LEGACY_HZE_RESOURCES)
 
     if contract.sep_model_family is SourceModelFamily.GOST_SEP:
         selected.update(_GOST_SEP_RUNTIME_RESOURCES)
@@ -283,6 +296,7 @@ def audit_normative_resources(
     *,
     strict: bool = False,
     scope: DataAuditScope = GLOBAL_DATA_AUDIT_SCOPE,
+    hze_transport: HzeTransportOptions | None = None,
 ) -> DataAuditReport:
     """Audit coverage, hashes, statuses and physical invariants in one scope."""
 
@@ -291,6 +305,35 @@ def audit_normative_resources(
     discovered_paths = set(_walk_resource_files(resources.files(_NORMATIVE_PACKAGE)))
     registered_paths = {item.path for item in manifest.resources}
     selected_paths = normative_resource_paths_for_scope(scope)
+    backend = digest = None
+    if selected_paths is None:
+        if hze_transport is not None:
+            raise ValueError("The global audit always covers all bundled resources.")
+    elif scope.profile in DEFAULT_CATIMA_PROFILES or hze_transport is not None:
+        from radar.shielding.hze_policy import resolve_hze_transport
+
+        assert scope.profile is not None
+        selected_paths = selected_paths - _LEGACY_HZE_RESOURCES
+        try:
+            # Reuse the exact in-memory selection of a live calculation.
+            # A standalone profile audit must load and validate its own bundle.
+            selected = resolve_hze_transport(profile=scope.profile, hze_transport=hze_transport)
+        except ValueError:
+            if hze_transport is not None:
+                raise
+            backend = "catima_bounded"
+            findings.append(DataAuditFinding(
+                AuditSeverity.ERROR, "missing_or_invalid_catima", "external/catima_bounded",
+                "Default CATIMA bundle missing or invalid. Check RADAR_CATIMA_BUNDLE and SHA256.",
+            ))
+        else:
+            assert selected is not None
+            backend, digest = selected.backend_id, selected.dataset.sha256
+            if not selected.normative_export_allowed:
+                findings.append(DataAuditFinding(
+                    AuditSeverity.ERROR, "unqualified_hze_transport", f"external/{backend}",
+                    f"{selected.display_name} HZE transport is diagnostic, not approved for release.",
+                ))
 
     if selected_paths is None:
         audited_paths = frozenset(discovered_paths | registered_paths)
@@ -365,6 +408,8 @@ def audit_normative_resources(
         scope=scope,
         audited_paths=tuple(sorted(audited_paths)),
         findings=tuple(findings),
+        hze_backend=backend,
+        hze_sha256=digest,
     )
 
 

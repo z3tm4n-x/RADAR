@@ -42,14 +42,15 @@ class ProjectFile:
         identity = recorded_hze(self.calculation_result)
         saved = self.hze_transport
         if self.schema_version == "1.0":
-            if identity != saved:
+            if identity != saved or (saved is not None and saved.let_edges is not None):
                 raise ValueError("Несовместимые данные переноса ТЗЧ в старом проекте.")
         elif identity is not None and (
             saved is None or saved.backend_id != identity.backend_id
             or saved.dataset_sha256 != identity.dataset_sha256
+            or (identity.let_edges is not None and saved != identity)
         ):
             raise ValueError(
-                "Укажите hze_transport с той же моделью ТЗЧ и SHA256, что и в результате расчёта."
+                "Модель ТЗЧ, SHA256 и сетки в hze_transport должны совпадать с результатом расчёта."
             )
         elif saved is not None and saved.let_edges is None:
             raise ValueError("Для сохранения проекта укажите сетки переноса ТЗЧ.")
@@ -70,6 +71,10 @@ class ProjectFile:
             raise ValueError(msg)
 
         timestamp = created_at or datetime.now(UTC)
+        if hze_transport is None:
+            recorded = recorded_hze(calculation_result)
+            if recorded is not None and recorded.let_edges is not None:
+                hze_transport = recorded
 
         return cls(
             schema_version=PROJECT_SCHEMA_VERSION,

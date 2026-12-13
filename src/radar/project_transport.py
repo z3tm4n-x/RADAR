@@ -6,7 +6,10 @@ import re
 from dataclasses import dataclass
 
 from radar.core.result import CalculationResult
-from radar.shielding.hze_policy import HzeTransportOptions, validate_hze_grids
+from radar.core.project_snapshot import load_project_json
+from radar.shielding.hze_policy import (
+    DEFAULT_CATIMA_SHA256, DEFAULT_HZE_LET_EDGES, HzeTransportOptions, validate_hze_grids,
+)
 
 _PROVIDERS = {"catima_bounded": "CATIMA", "srim_observed_bounded": "SRIM"}
 
@@ -33,6 +36,10 @@ class ProjectHzeSelection:
     @property
     def name(self) -> str:
         return _PROVIDERS[self.backend_id]
+
+    @classmethod
+    def default_catima(cls) -> ProjectHzeSelection:
+        return cls("catima_bounded", DEFAULT_CATIMA_SHA256, DEFAULT_HZE_LET_EDGES)
 
     @classmethod
     def from_options(cls, options: HzeTransportOptions) -> ProjectHzeSelection:
@@ -77,8 +84,13 @@ def recorded_hze(result: CalculationResult | None) -> ProjectHzeSelection | None
     if result is None:
         return None
     selection = None
+    settings = None
     for entry in result.log.entries:
         details = dict(entry.details)
+        if "hze_selection" in details:
+            if settings is not None or len(details) != len(entry.details):
+                raise ValueError("Повторная запись настроек ТЗЧ в журнале расчёта.")
+            settings = ProjectHzeSelection.restore(load_project_json(details["hze_selection"]))
         if "hze_backend" not in details and "dataset_sha256" not in details:
             continue
         if len(details) != len(entry.details):
@@ -88,6 +100,13 @@ def recorded_hze(result: CalculationResult | None) -> ProjectHzeSelection | None
         if selection is not None and selection != current:
             raise ValueError("Журнал содержит противоречивые данные переноса ТЗЧ.")
         selection = current
+    if settings is not None:
+        if selection is not None and (
+            settings.backend_id != selection.backend_id
+            or settings.dataset_sha256 != selection.dataset_sha256
+        ):
+            raise ValueError("Настройки ТЗЧ противоречат записям СКЛ или ГКЛ.")
+        selection = settings
     for model in result.model_info:
         if model.name in {"sep_catima_hze", "gcr_catima_hze", "sep_srim_hze", "gcr_srim_hze"}:
             if (selection is None or model.name.split("_")[1] != selection.name.lower()

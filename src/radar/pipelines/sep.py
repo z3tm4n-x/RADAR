@@ -640,7 +640,7 @@ def calculate_sep_pipeline(
 
         tables = (
             load_normative_shielding_tables()
-            if selected_hze is None
+            if selected_hze is None and hze_products
             else load_normative_shielding_tables(include_hze=False)
         )
         if selected_hze is not None and config.methodology.include_mixed_let_diagnostic:

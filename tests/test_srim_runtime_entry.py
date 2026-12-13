@@ -65,7 +65,7 @@ def _result(config: CalculationConfig, *, name: str = "synthetic_srim") -> Calcu
 
 @pytest.mark.parametrize("opt_in", [False, True])
 def test_execute_propagates_one_option_to_both_pipelines_without_changing_erb(
-    monkeypatch: pytest.MonkeyPatch, opt_in: bool,
+    monkeypatch: pytest.MonkeyPatch, opt_in: bool, synthetic_default_catima: None,
 ) -> None:
     config = _config()
     options = _options() if opt_in else None
@@ -108,6 +108,9 @@ def test_execute_propagates_one_option_to_both_pipelines_without_changing_erb(
             assert observed[source]["srim_hze"] is options
         else:
             assert "srim_hze" not in observed[source]
+            assert observed[source]["hze_transport"].backend_id == "catima_bounded"
+    if not opt_in:
+        assert observed["sep"]["hze_transport"] is observed["gcr"]["hze_transport"]
     assert {info.name for info in result.input_data_info} >= {"sep_srim", "gcr_srim"}
     assert result.component_status(NORMATIVE_RELEASE_COMPONENT) is ComponentStatus.INCOMPLETE
     assert result.component_status(calculation.SINGLE_EVENT_EFFECTS_COMPONENT) is ComponentStatus.INCOMPLETE
@@ -152,7 +155,7 @@ def test_project_round_trip_keeps_configuration_and_sha_but_no_runtime_path(
     options = _options() if opt_in else None
     input_path = tmp_path / "input.radar.json"
     output_path = input_path if overwrite else tmp_path / "result.radar.json"
-    source = project_io.save_project_file(input_path, config)
+    source = project_io.save_project_file(input_path, config, hze_transport=options)
     source_bytes = input_path.read_bytes()
     calls: list[dict[str, Any]] = []
 
@@ -186,8 +189,8 @@ def test_cli_authenticates_once_then_dispatches_without_persisting_bundle_path(
     input_path = tmp_path / "input.radar.json"
     output_path = tmp_path / "result.radar.json"
     bundle_path = tmp_path / "machine-local-observed.zip"
-    source = project_io.save_project_file(input_path, _config())
     options = _options()
+    source = project_io.save_project_file(input_path, _config(), hze_transport=options)
     load = Mock(return_value=options)
     execute = Mock(side_effect=lambda config, **kwargs: _result(config))
     monkeypatch.setattr(SrimHzeTransportOptions, "from_bundle", load)
@@ -224,8 +227,9 @@ def test_cli_valid_synthetic_bundle_uses_real_authentication_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     input_path = tmp_path / "input.radar.json"
-    project_io.save_project_file(input_path, _config())
     bundle_path, digest = bundle(tmp_path)
+    historical = SrimHzeTransportOptions.from_bundle(bundle_path, expected_sha256=digest)
+    project_io.save_project_file(input_path, _config(), hze_transport=historical)
     load = Mock(wraps=SrimHzeTransportOptions.from_bundle)
     received: list[SrimHzeTransportOptions] = []
 

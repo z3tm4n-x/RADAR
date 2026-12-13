@@ -10,12 +10,48 @@ restore the pinned local evidence and run the full suite, reporting skips.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+from math import inf, nextafter
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def synthetic_default_catima() -> Iterator[None]:
+    """Exercise all source ions without requiring the offline data installation."""
+    from radar.shielding import hze_policy, resources
+    from radar.shielding.catima_dataset import CatimaHzeDataset, current_projectiles
+    from radar.shielding.catima_hze import CatimaIonStoppingTable, CatimaStoppingRow
+
+    tables = {}
+    for ion in current_projectiles():
+        z, mass = ion["z"], ion["mass_parameter_u"]
+        rows = tuple(
+            CatimaStoppingRow(z, mass, material, e, 100., 1., 0.)
+            for material in (13, 14) for e in (.01, 1., 100., 50000., 100000.)
+        )
+        guard = CatimaStoppingRow(z, mass, 13, nextafter(50000., inf), 100., 1., 0.)
+        tables[z] = CatimaIonStoppingTable.from_rows(
+            rows, right_limit_al=guard, dataset_ref="synthetic-wiring-only",
+        )
+    options = hze_policy.CatimaHzeTransportOptions(
+        CatimaHzeDataset("a" * 64, tables, {"status": "INCOMPLETE"}),
+    )
+
+    def forbidden() -> None:
+        raise AssertionError("CATIMA calculation read a retired HZE table")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hze_policy, "load_default_catima", lambda: options)
+        patch.setattr(resources, "load_normative_hze_al_range_tables", forbidden)
+        patch.setattr(resources, "load_normative_hze_si_let_tables", forbidden)
+        yield
+
+
 STAR = "research/nist_star_20261031/"
 CATIMA = "research/ion_stopping_20261031/"
 ARCHIVE = STAR + "STAR.tar.gz"

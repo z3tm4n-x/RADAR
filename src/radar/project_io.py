@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from radar.calculation import execute_calculation
+from radar.core.profiles import DEFAULT_CATIMA_PROFILES
 from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
@@ -101,14 +102,25 @@ def calculate_project_file(
 
     source_project_file = read_project_file(input_path)
     saved = source_project_file.hze_transport
+    uses_catima = source_project_file.calculation_config.methodology.profile in DEFAULT_CATIMA_PROFILES
+    overwrite = output_path is None or Path(input_path).resolve() == Path(output_path).resolve()
     if saved is not None:
-        saved.check_replay(selected)
-        if saved.let_edges is None and (
-            output_path is None or Path(input_path).resolve() == Path(output_path).resolve()
-        ):
+        if not (uses_catima and selected is None and saved == ProjectHzeSelection.default_catima()):
+            saved.check_replay(selected)
+        if saved.let_edges is None and overwrite:
             raise ValueError(
                 "Схема 1.0 не сохраняла сетки ТЗЧ. Для пересчёта укажите отдельный --output."
             )
+    elif isinstance(selected, SrimHzeTransportOptions):
+        raise ValueError(
+            "SRIM доступен только для повтора проекта с сохранённым комплектом SRIM. "
+            "Для нового расчёта ТЗЧ используйте CATIMA."
+        )
+    elif uses_catima and source_project_file.calculation_result is not None and overwrite:
+        raise ValueError(
+            "Результат получен со старыми таблицами ТЗЧ. Для перехода на CATIMA "
+            "укажите отдельный файл --output."
+        )
     timestamp = created_at
 
     if timestamp is None:

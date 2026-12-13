@@ -86,17 +86,17 @@ def _peak_config() -> CalculationConfig:
 
 
 @pytest.fixture(scope="module")
-def calculation_result() -> CalculationResult:
+def calculation_result(synthetic_default_catima: None) -> CalculationResult:
     return execute_calculation(_config())
 
 
 @pytest.fixture(scope="module")
-def maximum_activity_result() -> CalculationResult:
+def maximum_activity_result(synthetic_default_catima: None) -> CalculationResult:
     return execute_calculation(_maximum_activity_config())
 
 
 @pytest.fixture(scope="module")
-def peak_calculation_result() -> CalculationResult:
+def peak_calculation_result(synthetic_default_catima: None) -> CalculationResult:
     return execute_calculation(_peak_config())
 
 
@@ -204,10 +204,10 @@ def test_execute_calculation_records_model_information(
     model_statuses = {model.name: model.status for model in calculation_result.model_info}
     assert model_statuses["ost_sep_model"] == "calculated"
     assert model_statuses["ost_gcr_model"] == "calculated"
-    assert model_statuses["sep_al_shielding"] == "calculated"
-    assert model_statuses["sep_si_let"] == "calculated"
-    assert model_statuses["gcr_al_shielding"] == "calculated"
-    assert model_statuses["gcr_si_let"] == "calculated"
+    for source in ("sep", "gcr"):
+        assert model_statuses[f"{source}_al_shielding"] == "diagnostic"
+        assert model_statuses[f"{source}_si_let"] == "diagnostic"
+        assert model_statuses[f"{source}_catima_hze"] == "diagnostic"
     assert model_statuses["ost_erb_model"] == "calculated"
     assert model_statuses["erb_al_shielding"] == "calculated"
     assert "radar_dose_pipeline" not in model_statuses
@@ -318,9 +318,15 @@ def test_required_behind_shield_outputs_integrate_to_source_tables(
     result: CalculationResult = request.getfixturevalue(fixture_name)
     peak = result.config.assessment_mode is AssessmentMode.PEAK
     thickness = result.config.shielding.thicknesses_g_cm2[0]
+    coverage, = [t for t in result.output_tables if t.table_id == "required_spectral_coverage"]
+    fields = [c.key for c in coverage.columns]
+    ids = {
+        row.cells[fields.index("product")]: row.cells[fields.index("table_id")]
+        for row in coverage.rows
+    }
     for key, suffix, sources in (
-        ("all_proton_energy", "proton_total_energy_behind_al", ("sep", "gcr", "erb")),
-        ("all_hze_let", "hze_aggregate_let_behind_al", ("sep", "gcr")),
+        ("all_proton_energy", "proton_energy", ("sep", "gcr", "erb")),
+        ("all_hze_let", "hze_let", ("sep", "gcr")),
     ):
         total, = [t for t in result.output_tables if dict(t.metadata).get("required_product") == key]
         meta = dict(total.metadata)
@@ -330,7 +336,7 @@ def test_required_behind_shield_outputs_integrate_to_source_tables(
         )
         edges = json.loads(meta["bin_edges"])
         inputs = [
-            next(t for t in result.output_tables if t.table_id.endswith(f"_{s}_{suffix}"))
+            next(t for t in result.output_tables if t.table_id == ids[f"{s}_{suffix}"])
             for s in sources
         ]
         emitted = tuple(float(row.cells[1]) for row in total.rows)  # type: ignore[arg-type]
@@ -348,9 +354,7 @@ def test_required_behind_shield_outputs_integrate_to_source_tables(
         assert float(meta["shielding_areal_density_g_cm2"]) == thickness
     erb_let, = [t for t in result.output_tables if t.table_id.endswith("_erb_proton_let_behind_al")]
     assert dict(erb_let.metadata)["let_role"] == "proton_diagnostic"
-    coverage, = [t for t in result.output_tables if t.table_id == "required_spectral_coverage"]
     assert len(coverage.rows) == 11
-    fields = [c.key for c in coverage.columns]
     emitted_ids = {t.table_id for t in result.output_tables if t.rows}
     for row in coverage.rows:
         assert row.cells[fields.index("table_id")] in emitted_ids
@@ -369,6 +373,9 @@ def test_execute_calculation_result_can_be_saved_in_project_file(
     restored = project_file_from_json(project_file.to_json())
 
     assert restored.calculation_result == calculation_result
+    assert restored.hze_transport is not None
+    assert restored.hze_transport.backend_id == "catima_bounded"
+    assert restored.hze_transport.dataset_sha256 == "a" * 64
 
 
 def test_execute_calculation_records_ost_solar_activity_input_data(

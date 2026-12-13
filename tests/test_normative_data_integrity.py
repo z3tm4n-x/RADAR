@@ -194,20 +194,20 @@ def test_electron_passport_cannot_keep_release_permission_without_verified_statu
         replace(entry, status=status)
 
 
-def test_electron_provenance_upgrade_preserves_remaining_strict_ost_blockers() -> None:
+def test_default_ost_uses_catima_and_preserves_proton_blockers(synthetic_default_catima: None) -> None:
     scope = DataAuditScope.for_profile(MethodologyProfile.OST_134_1044_2007)
     report = audit_normative_resources(strict=True, scope=scope)
 
-    assert len(report.audited_paths) == 15
-    assert report.error_count == 5
+    assert len(report.audited_paths) == 13
+    assert report.hze_backend == "catima_bounded"
+    assert report.hze_sha256 == "a" * 64
+    assert report.error_count == 3
     assert report.warning_count == 0
     assert report.release_ready is False
     assert {(finding.code, finding.path) for finding in report.findings} == {
         ("non_release_resource", "stopping/proton_al_range.csv"),
         ("non_release_resource", "stopping/proton_si_let.csv"),
-        ("non_release_resource", "stopping/hze_al_range.csv"),
-        ("quarantined_resource", "stopping/hze_si_let.csv"),
-        ("hze_let_multidecade_discontinuity", "stopping/hze_si_let.csv"),
+        ("unqualified_hze_transport", "external/catima_bounded"),
     }
 
 
@@ -221,6 +221,12 @@ def test_machine_audit_reports_known_physical_blocker_without_hash_errors() -> N
     assert "quarantined_resource" in codes
     assert "hze_let_multidecade_discontinuity" in codes
     assert report.scope.kind is DataAuditScopeKind.GLOBAL
+    assert report.hze_backend is None
+    assert {
+        ("non_release_resource", "stopping/hze_al_range.csv"),
+        ("quarantined_resource", "stopping/hze_si_let.csv"),
+        ("hze_let_multidecade_discontinuity", "stopping/hze_si_let.csv"),
+    } <= {(finding.code, finding.path) for finding in report.findings}
     # The original 14 findings lose three verified TENDL derivatives and one
     # electron table independently reproduced from the official STAR archive.
     assert len(report.findings) == 10
@@ -238,7 +244,8 @@ def test_plain_ost_profile_audits_only_runtime_dependencies() -> None:
     )
     assert "sep_protons/ost_134_1044_2007_coefficients.csv" in report.audited_paths
     assert "erb/ost_appendix_a_tables.json" in report.audited_paths
-    assert "stopping/hze_si_let.csv" in report.audited_paths
+    assert "stopping/hze_si_let.csv" not in report.audited_paths
+    assert "stopping/hze_al_range.csv" not in report.audited_paths
     assert "sep_protons/gost_r_25645_165_2025_coefficients.csv" not in report.audited_paths
     assert not any(path.startswith("erb/ae8") for path in report.audited_paths)
     assert not any(path.startswith("erb/ap8") for path in report.audited_paths)

@@ -56,7 +56,7 @@ def test_build_pipeline_source_models_respects_gost_sep_profile() -> None:
     assert isinstance(models.erb_model, OstErbModel)
 
 
-def test_calculate_sep_pipeline_for_config_runs_full_sep_chain() -> None:
+def test_calculate_sep_pipeline_for_config_runs_full_sep_chain(synthetic_default_catima: None) -> None:
     pipeline_result = calculate_sep_pipeline_for_config(_config())
 
     result = pipeline_result.calculation_result
