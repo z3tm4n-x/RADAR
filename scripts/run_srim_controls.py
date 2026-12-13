@@ -41,6 +41,8 @@ PRODUCTION = (
     "src/radar/data/normative/integrity_manifest.json",
     "src/radar/data/normative/stopping/proton_al_range.csv",
     "src/radar/data/normative/stopping/proton_si_let.csv",
+    "src/radar/validation/reference/workbook/proton_al_range.csv",
+    "src/radar/validation/reference/workbook/proton_si_let.csv",
     "src/radar/data/normative/stopping/hze_al_range.csv",
     "src/radar/data/normative/stopping/hze_si_let.csv",
     "src/radar/shielding/stopping_tables.py",
@@ -220,10 +222,10 @@ def run_controls(*, source: Path, private_runtime: Path, output: Path) -> dict[s
                 raise ValueError(f"SRIM input/output metadata or coverage mismatch: {case.name}.")
             if tuple(row.energy_total_mev for row in parsed.rows) != expected_control_grid(case):
                 raise ValueError(f"SRIM full control energy grid mismatch: {case.name}.")
-            comparison = compare_legacy_table(
-                parsed, protected["src/radar/data/normative/" + case.resource_path],
-                case.resource_path,
-            )
+            path = ("src/radar/validation/reference/workbook/" + Path(case.resource_path).name
+                    if case.resource_path.startswith("stopping/proton_")
+                    else "src/radar/data/normative/" + case.resource_path)
+            comparison = compare_legacy_table(parsed, protected[path], case.resource_path)
             for name, raw in {**originals, "MSVBVM50.dll": runtime_bytes,
                               "SR.IN": expected_input}.items():
                 if (work / name).read_bytes() != raw:

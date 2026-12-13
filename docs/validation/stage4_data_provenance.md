@@ -4,6 +4,11 @@ This note records what is reproducible today and what remains ineligible for a
 normative OST 134-1044-2007 release.  A successful numerical calculation is not
 by itself evidence that an input table is release eligible.
 
+**13.12.2026, protons:** [CATIMA Al and Si derivation](catima_protons.md)
+supersedes the historical workbook entries in this log. The current
+proton inputs are not PSTAR or relabelled workbook data. Historic hashes
+and comparisons below apply to their original versions only.
+
 <a id="hze-al-si-decision"></a>
 
 ## Рабочее решение по Al и Si для ТЗЧ СКЛ и ГКЛ — 02.12.2026

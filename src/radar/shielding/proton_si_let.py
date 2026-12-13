@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from bisect import bisect_left
 from dataclasses import dataclass
 from math import exp, isfinite, log
 from pathlib import Path
@@ -68,8 +69,17 @@ class ProtonSiLetTable:
         _validate_nonnegative(self.let_electronic_mev_cm2_mg, "electronic LET")
         _validate_nonnegative(self.let_nuclear_mev_cm2_mg, "nuclear LET")
 
+    def electronic_let_at_energy(self, energy_mev: float) -> float:
+        """Mass electronic stopping in Si, MeV cm²/mg (ionization only)."""
+        return _interpolate_strict(
+            x=energy_mev,
+            xp=self.energy_mev,
+            fp=self.let_electronic_mev_cm2_mg,
+            quantity="proton Si electronic LET",
+        )
+
     def total_let_at_energy(self, energy_mev: float) -> float:
-        """Return total LET in MeV cm²/mg at proton kinetic energy."""
+        """Electronic + nuclear mass stopping for checks, not ionization LET."""
 
         return _interpolate_strict(
             x=energy_mev,
@@ -130,16 +140,9 @@ def _interpolate_strict(
     if x == xp[-1]:
         return fp[-1]
 
-    for index in range(len(xp) - 1):
-        left_x = xp[index]
-        right_x = xp[index + 1]
-
-        if left_x <= x <= right_x:
-            fraction = (x - left_x) / (right_x - left_x)
-            return fp[index] + fraction * (fp[index + 1] - fp[index])
-
-    msg = f"Could not interpolate {quantity}."
-    raise ValueError(msg)
+    index = bisect_left(xp, x) - 1
+    fraction = (x - xp[index]) / (xp[index + 1] - xp[index])
+    return fp[index] + fraction * (fp[index + 1] - fp[index])
 
 
 def _log_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
@@ -240,7 +243,9 @@ def proton_energy_spectrum_to_let_spectrum(
         else _log_edges_from_centers(spectrum.x)
     )
     assert energy_edges is not None
-    let_values = tuple(table.total_let_at_energy(energy) for energy in spectrum.x)
+    let_values = tuple(table.electronic_let_at_energy(energy) for energy in spectrum.x)
+    if any(v <= 0 for v in let_values):
+        raise ValueError("Proton ionization LET requires positive electronic stopping.")
 
     output_centers = let_centers
     if output_centers is None:
@@ -279,15 +284,15 @@ def proton_energy_spectrum_to_let_spectrum(
         bin_edges=output_edges,
         transformation=TransformationStep(
             name=PROTON_SI_LET_MODEL,
-            version="1",
-            parameters=(("target", "silicon"),),
+            version="2",
+            parameters=(("target", "silicon"), ("stopping", "electronic_only")),
         ),
         additional_dataset_refs=("stopping/proton_si_let.csv",),
     )
     if output.axis_kind is not None:
         output = mark_spectrum_incomplete(
             output,
-            "proton silicon LET dataset release eligibility has not been established",
+            "proton Si electronic LET histogram is diagnostic, not a direct-ionization SEE input",
         )
     return output
 

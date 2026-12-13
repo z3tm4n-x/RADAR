@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from check_gcr_v4_proton_density import WINDOW, sources
-from check_gcr_v4_secondary_pilot import CASE
+from check_gcr_v4_secondary_pilot import CASE, historical_tables
 from check_gcr_v4_secondary_source_grid import DIGESTS, LIMIT, window_counts
 from radar.core.types import (
     AngularBasis,
@@ -34,7 +34,6 @@ from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding import proton_incident_panels as panels
 from radar.shielding.proton_al import log_bin_edges_from_centers
-from radar.shielding.resources import load_normative_shielding_tables
 from radar.validation.report_io import write_new_json_report
 
 
@@ -103,7 +102,7 @@ def run(*, preflight: bool = False) -> dict[str, Any]:
         or _digest((s.x, s.y)) != SOURCE_SHA256
     ):
         raise ValueError("Not the original 321-point LEO cumulative v4 proton source.")
-    tables = load_normative_shielding_tables()
+    tables = historical_tables()
     stop, kernel = tables.proton_al_range, tables.secondary_proton_kernel
     if not kernel.products or kernel.nonelastic_cross_section is None:
         raise ValueError("Missing attenuation or production data.")

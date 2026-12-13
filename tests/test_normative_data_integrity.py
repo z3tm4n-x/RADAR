@@ -114,8 +114,6 @@ def test_remaining_stopping_tables_retain_workbook_fingerprint_without_release_c
     )
 
     for path in (
-        "stopping/proton_al_range.csv",
-        "stopping/proton_si_let.csv",
         "stopping/hze_al_range.csv",
         "stopping/hze_si_let.csv",
     ):
@@ -151,23 +149,23 @@ def test_electron_table_has_official_derived_passport_without_numeric_changes() 
     )
 
 
-def test_proton_let_interpolation_metadata_does_not_promote_or_replace_data() -> None:
-    entry = validate_normative_resource_integrity("stopping/proton_si_let.csv")
-
+@pytest.mark.parametrize("filename", ["proton_al_range.csv", "proton_si_let.csv"])
+def test_proton_catima_derivation_does_not_authorize_normative_export(filename: str) -> None:
+    entry = validate_normative_resource_integrity("stopping/" + filename)
     assert entry.interpolation_law == "linear_linear_piecewise"
-    assert entry.status is NormativeResourceStatus.PROVISIONAL
-    assert entry.calculation_input is True
-    assert entry.release_eligible is False
-    assert entry.sha256 == "e8b536e3a1eac9eefad062fd12d763f24d1a7f7cc84f311d510a323e2d0832d8"
-    assert entry.byte_count == 4098
-    assert entry.record_count == 105
+    assert entry.status is NormativeResourceStatus.VERIFIED_DERIVED
+    assert entry.calculation_input and not entry.release_eligible
+    assert entry.record_count == 609
     assert entry.energy_basis == "per_particle"
     assert entry.source_artifact_sha256 == (
-        "d4ed7928331a0b7abcdfe1b585504b136809a3f6823f220edfed8967c28ec684"
+        "24dab5c194e383bdd68df1d6ffbe8e768703169e0178c946232cee239bf1af9c"
     )
-    assert entry.source_artifact_byte_count == 522688
+    assert entry.source_artifact_byte_count == 1_962_597
+    assert "build_catima_proton_tables.py" in (entry.derivation_command or "")
     with pytest.raises(ValueError, match="not eligible"):
         require_release_eligible_normative_resource(entry.path)
+    with pytest.raises(ValueError, match="deterministic"):
+        replace(entry, derivation_command=None)
 
 
 @pytest.mark.parametrize("missing", ("source_fingerprint", "derivation_command"))
@@ -205,8 +203,8 @@ def test_default_ost_uses_catima_and_preserves_proton_blockers(synthetic_default
     assert report.warning_count == 0
     assert report.release_ready is False
     assert {(finding.code, finding.path) for finding in report.findings} == {
-        ("non_release_resource", "stopping/proton_al_range.csv"),
-        ("non_release_resource", "stopping/proton_si_let.csv"),
+        ("unqualified_derived_resource", "stopping/proton_al_range.csv"),
+        ("unqualified_derived_resource", "stopping/proton_si_let.csv"),
         ("unqualified_hze_transport", "external/catima_bounded"),
     }
 

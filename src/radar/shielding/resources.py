@@ -42,6 +42,13 @@ P_AL27_MF6_PROTON_YIELD_RESOURCE = "tendl/p_al27_mf6_proton_yield.csv"
 P_AL27_MF6_PROTON_PDF_RESOURCE = "tendl/p_al27_mf6_proton_pdf.csv"
 
 
+def proton_table_identity() -> str:
+    """Portable identity of both tables; never infer it from the HZE settings."""
+    al = validate_normative_resource_integrity(PROTON_AL_RANGE_RESOURCE)
+    si = validate_normative_resource_integrity(PROTON_SI_LET_RESOURCE)
+    return f"catima:proton:v1:al:{al.sha256}:si:{si.sha256}"
+
+
 @dataclass(frozen=True)
 class ShieldingNormativeTables:
     """Normative shielding/LET tables loaded from package resources."""
@@ -64,7 +71,7 @@ def _load_resource(relative_path: str, loader: Callable[[Path], _T]) -> _T:
 
 
 def load_normative_proton_al_range_table() -> ProtonAlRangeEnergyTable:
-    """Load packaged normalized proton range-energy table in aluminium."""
+    """Load CATIMA proton CSDA path range in Al, tabulated per particle."""
 
     return _load_resource(
         PROTON_AL_RANGE_RESOURCE,
@@ -82,7 +89,7 @@ def load_normative_electron_al_range_table() -> ElectronAlRangeEnergyTable:
 
 
 def load_normative_proton_si_let_table() -> ProtonSiLetTable:
-    """Load packaged normalized proton LET table in silicon."""
+    """Load CATIMA proton electronic and nuclear mass stopping in Si."""
 
     return _load_resource(
         PROTON_SI_LET_RESOURCE,
@@ -178,4 +185,5 @@ __all__ = [
     "load_normative_proton_si_let_table",
     "load_normative_secondary_proton_kernel",
     "load_normative_shielding_tables",
+    "proton_table_identity",
 ]

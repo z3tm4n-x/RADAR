@@ -88,6 +88,23 @@ def test_srim_cannot_be_selected_for_a_new_project(tmp_path):
     assert src.read_bytes() == before
 
 
+@pytest.mark.parametrize("old_pin", [None, "catima:unmatched"])
+def test_legacy_proton_result_is_readable_but_not_overwritten(tmp_path, monkeypatch, old_pin):
+    cfg = _config()
+    details = {"hze_selection": json.dumps(ProjectHzeSelection.default_catima().snapshot())}
+    if old_pin:
+        details["proton_stopping"] = old_pin
+    result = CalculationResult(cfg).add_log_entry(LogLevel.INFO, "start", "settings", details)
+    src = tmp_path / "old.json"
+    project_io.save_project_file(src, cfg, calculation_result=result)
+    before = src.read_bytes()
+    monkeypatch.setattr(project_io, "execute_calculation", Mock(side_effect=AssertionError))
+    assert project_io.read_project_file(src).calculation_result == result
+    with pytest.raises(ValueError, match="протонов CATIMA"):
+        project_io.calculate_project_file(src)
+    assert src.read_bytes() == before
+
+
 def test_auto_replay_rejects_changed_grids_and_agrees_with_log(tmp_path, monkeypatch):
     cfg = _config()
     selection = ProjectHzeSelection.default_catima()

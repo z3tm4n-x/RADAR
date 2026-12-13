@@ -91,7 +91,7 @@ def _refused(result: CalculationResult, text: str) -> None:
 
 def test_complete_total_accepts_represented_zero_proton_even_without_optional_pstar(monkeypatch):
     def missing():
-        raise FileNotFoundError("no diagnostic file")
+        raise AssertionError("A routine calculation must not open the PSTAR reference")
     monkeypatch.setattr(support, "load_pstar_silicon", missing)
     protons, e = _inputs()
     _, first = protons[0]
@@ -102,8 +102,9 @@ def test_complete_total_accepts_represented_zero_proton_even_without_optional_ps
     assert tables["dose_by_thickness"].rows[0].cells[1] > 0
     assert len(tables["dose_components"].rows) == 4  # 3 p + incident electron/brems
     assert {row.cells[3] for row in tables[support.SUPPORT_TABLE_ID].rows} == {
-        "covered", "zero_represented_fluence", "unavailable",
+        "covered", "zero_represented_fluence",
     }
+    assert {row.cells[2] for row in tables[support.SUPPORT_TABLE_ID].rows} == {"catima"}
 
 
 @pytest.mark.parametrize(("case", "reason"), [
@@ -172,4 +173,4 @@ def test_missing_one_source_only_at_second_shield_refuses_the_total() -> None:
     r = _run(protons + extra, electrons, thicknesses=(_T, 2.))
     _refused(r, "source=gcr, shielding=2 g/cm2: missing shielded proton")
     report, = r.output_tables
-    assert len(report.rows) == 12
+    assert len(report.rows) == 6

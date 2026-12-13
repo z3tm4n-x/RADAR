@@ -83,6 +83,16 @@ def test_declared_proton_let_law_matches_loaded_table_segment() -> None:
     )
 
 
+def test_ionization_histogram_uses_electronic_not_total_stopping() -> None:
+    # Electronic: 4, 1.5, 0.7; electronic + nuclear: 5, 2, 1.
+    table = _table()
+    assert table.electronic_let_at_energy(55.0) == 2.75
+    result = proton_energy_spectrum_to_let_spectrum(spectrum=_spectrum(), table=table)
+    assert result.x[0] == pytest.approx(0.7)
+    assert result.x[-1] == pytest.approx(4.0)
+    assert ("stopping", "electronic_only") in result.transformation_chain[-1].parameters
+
+
 def test_proton_energy_spectrum_to_let_fluence_spectrum() -> None:
     let_spectrum = proton_energy_spectrum_to_let_spectrum(
         spectrum=_spectrum(),

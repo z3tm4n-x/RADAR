@@ -39,6 +39,7 @@ def proton_let_diagnostic_output_table(
         "diagnostic_only": "true",
         "normative_export_allowed": "false",
         "let_dataset_ref": "stopping/proton_si_let.csv",
+        "stopping_component_used": "electronic_only",
         "energy_integral_unit": "cm^-2" if cumulative else "cm^-2 s^-1",
     }
     for key, value in (

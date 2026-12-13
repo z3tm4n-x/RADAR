@@ -253,7 +253,10 @@ class _Transfer:
         state = self.peaks[member]
         primary, produced = self._apply(rows)
         total = primary if produced is None else primary + produced
-        band = total @ np.diff(self.edges)
+        # A BLAS matrix-vector product can round differently for a final
+        # batch of one. Reduce each spectrum in the same order so equal
+        # maxima retain their first observation regardless of chunk size.
+        band = np.sum(total * np.diff(self.edges), axis=1)
         if not np.isfinite(band).all() or np.any(total < 0):
             raise ValueError("Invalid transmitted IRENE flux.")
         state.envelope = np.maximum(state.envelope, total.max(axis=0))

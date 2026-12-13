@@ -13,6 +13,7 @@ from radar.dose.proton import (
     integrate_proton_energy_deposition_MeV_per_mg,
 )
 from radar.shielding.proton_si_let import ProtonSiLetTable
+from radar.shielding.resources import load_normative_proton_si_let_table
 
 
 def _table() -> ProtonSiLetTable:
@@ -59,6 +60,15 @@ def _proton_product(
             model=model if model is not None else f"source_model+{marker}",
         ),
     )
+
+
+def test_catima_deposition_uses_only_electronic_stopping_at_one_mev() -> None:
+    # Only the 1 MeV node is populated: width 2-0.5 = 1.5 MeV.
+    deposition = integrate_proton_energy_deposition_MeV_per_mg(
+        product=_proton_product(), table=load_normative_proton_si_let_table(),
+    )
+    assert deposition == pytest.approx(15 * 0.17852514124099209, rel=1e-13)
+    assert deposition != pytest.approx(15 * 0.17865597416366072)
 
 
 def test_calculates_proton_dose_from_shielded_fluence() -> None:

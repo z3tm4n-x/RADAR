@@ -73,4 +73,6 @@ def test_actual_domain_and_sparse_witness_matches_unscreened_81_bins(tool: Modul
     change = tool.response(t, d, e, edges, wins, cutoff, optical, knots, extra)
     witness = tool.check_vector(t, d, e, change, edges, optical, knots, extra)
     assert [i for i, v in enumerate(witness["delta_from_full_calls"]) if v != 0.0] == [36, 37]
-    assert change[36] == pytest.approx(-1.3881734e-6, rel=1e-6, abs=0.0) and change[37] < 0.0
+    # CATIMA CSDA (100 steps/decade); independently checked above against
+    # the unscreened difference of both full 81-bin response evaluations.
+    assert change[36] == pytest.approx(-1.418596884e-6, rel=1e-6, abs=0.0) and change[37] < 0.0

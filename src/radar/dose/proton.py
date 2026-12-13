@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import exp, isfinite, log
+from math import exp, log
 
 from radar.core.products import SpectrumProduct
 from radar.core.types import Particle, RadiationProductKind, SpectrumOrdinateBasis, SpectrumQuantity
@@ -80,39 +80,6 @@ def _log_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
     return tuple(edges)
 
 
-def _interpolate_linear_strict(
-    *,
-    x: float,
-    xp: tuple[float, ...],
-    fp: tuple[float, ...],
-    quantity: str,
-) -> float:
-    if not isfinite(x):
-        msg = f"{quantity} interpolation coordinate must be finite."
-        raise ValueError(msg)
-
-    if x < xp[0] or x > xp[-1]:
-        msg = f"{quantity} interpolation coordinate is outside the tabulated range."
-        raise ValueError(msg)
-
-    if x == xp[0]:
-        return fp[0]
-
-    if x == xp[-1]:
-        return fp[-1]
-
-    for index in range(len(xp) - 1):
-        left_x = xp[index]
-        right_x = xp[index + 1]
-
-        if left_x <= x <= right_x:
-            fraction = (x - left_x) / (right_x - left_x)
-            return fp[index] + fraction * (fp[index + 1] - fp[index])
-
-    msg = f"Could not interpolate {quantity}."
-    raise ValueError(msg)
-
-
 def _electronic_let_at_energy(
     *,
     table: ProtonSiLetTable,
@@ -124,12 +91,7 @@ def _electronic_let_at_energy(
             minimum_mev=table.energy_mev[0],
             maximum_mev=table.energy_mev[-1],
         )
-    return _interpolate_linear_strict(
-        x=energy_mev,
-        xp=table.energy_mev,
-        fp=table.let_electronic_mev_cm2_mg,
-        quantity="proton Si electronic LET",
-    )
+    return table.electronic_let_at_energy(energy_mev)
 
 
 def _validate_proton_dose_product(product: SpectrumProduct) -> None:

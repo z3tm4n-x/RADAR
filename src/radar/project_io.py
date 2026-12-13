@@ -14,6 +14,7 @@ from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
 from radar.project_transport import ProjectHzeSelection
+from radar.shielding.resources import proton_table_identity
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
 )
@@ -121,6 +122,14 @@ def calculate_project_file(
             "Результат получен со старыми таблицами ТЗЧ. Для перехода на CATIMA "
             "укажите отдельный файл --output."
         )
+    result = source_project_file.calculation_result
+    if overwrite and result is not None:
+        pins = [v for e in result.log.entries for k, v in e.details if k == "proton_stopping"]
+        if pins != [proton_table_identity()]:
+            raise ValueError(
+                "Сохранённый расчёт не подтверждает текущие таблицы протонов CATIMA. "
+                "Для пересчёта укажите отдельный файл --output."
+            )
     timestamp = created_at
 
     if timestamp is None:

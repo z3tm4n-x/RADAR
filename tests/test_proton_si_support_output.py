@@ -40,17 +40,17 @@ def _rows(*products):
 
 def test_comparison_partitions_fluence_without_summing_the_two_doses():
     rows = _rows(_product())
-    old, new = (rows["gcr", 0.1, t] for t in ("legacy", "pstar_1_2"))
-    assert old["status"] == new["status"] == "partial"
-    assert old["upstream_completeness"] == new["upstream_completeness"] == "incomplete"
-    assert (old["positive_min_mev"], old["positive_max_mev"]) == (800., 12000.)
-    assert old["fluence_total_cm2"] == new["fluence_total_cm2"] == 6400.
-    assert old["fluence_above_cm2"] == 6000. and new["fluence_above_cm2"] == 1000.
-    assert new["uncovered_fluence_percent"] == pytest.approx(100 * 1000 / 6400)
-    assert old["covered_dose_rad"] == old["common_window_dose_rad"] > 0
-    assert new["covered_dose_rad"] > new["common_window_dose_rad"] > 0
-    assert (old["common_min_mev"], new["common_max_mev"]) == (0.1, 1000.)
-    for key in (("sep", 0.1, "legacy"), ("gcr", 0.0, "pstar_1_2")):
+    cat, ref = (rows["gcr", 0.1, t] for t in ("catima", "pstar_1_2"))
+    assert cat["status"] == "covered" and ref["status"] == "partial"
+    assert cat["upstream_completeness"] == ref["upstream_completeness"] == "incomplete"
+    assert (cat["positive_min_mev"], cat["positive_max_mev"]) == (800., 12000.)
+    assert cat["fluence_total_cm2"] == ref["fluence_total_cm2"] == 6400.
+    assert cat["fluence_above_cm2"] == 0. and ref["fluence_above_cm2"] == 1000.
+    assert ref["uncovered_fluence_percent"] == pytest.approx(100 * 1000 / 6400)
+    assert cat["covered_dose_rad"] > cat["common_window_dose_rad"] > 0
+    assert ref["covered_dose_rad"] == ref["common_window_dose_rad"] > 0
+    assert (cat["common_min_mev"], ref["common_max_mev"]) == (0.09, 10000.)
+    for key in (("sep", 0.1, "catima"), ("gcr", 0.0, "pstar_1_2")):
         assert rows[key]["status"] == "unavailable" and rows[key]["fluence_total_cm2"] is None
 
 
@@ -58,20 +58,20 @@ def test_absent_or_ambiguous_proton_product_is_not_physical_zero():
     p = _product()
     for inputs in ((p, p), (replace(p, spectrum=replace(p.spectrum, shielding=ShieldingDescriptor("Si", 0.1))),),
                    (replace(p, spectrum=replace(p.spectrum, shielding=ShieldingDescriptor("Al", 0.2))),)):
-        row = _rows(*inputs)["gcr", 0.1, "legacy"]
+        row = _rows(*inputs)["gcr", 0.1, "catima"]
         assert row["status"] == "unavailable" and row["reason"] and row["covered_dose_rad"] is None
-    row = _rows(replace(p, spectrum=replace(p.spectrum, y=(0., 0., 0.))))["gcr", 0.1, "legacy"]
+    row = _rows(replace(p, spectrum=replace(p.spectrum, y=(0., 0., 0.))))["gcr", 0.1, "catima"]
     assert row["status"] == "zero_represented_fluence" and row["covered_dose_rad"] == 0.
     assert row["uncovered_fluence_percent"] is None
 
 
-def test_missing_reference_does_not_remove_legacy_diagnostic_or_fake_a_common_window(monkeypatch):
+def test_missing_reference_does_not_remove_catima_diagnostic_or_fake_a_common_window(monkeypatch):
     def missing():
         raise FileNotFoundError("missing reference")
 
     monkeypatch.setattr(output, "load_pstar_silicon", missing)
     rows = _rows(_product())
-    old, new = (rows["gcr", 0.1, t] for t in ("legacy", "pstar_1_2"))
-    assert old["status"] == "partial" and old["common_window_dose_rad"] is None
-    assert new["status"] == "unavailable" and new["reason"] == "missing reference"
-    assert new["covered_dose_rad"] is None
+    cat, ref = (rows["gcr", 0.1, t] for t in ("catima", "pstar_1_2"))
+    assert cat["status"] == "covered" and cat["common_window_dose_rad"] is None
+    assert ref["status"] == "unavailable" and ref["reason"] == "missing reference"
+    assert ref["covered_dose_rad"] is None

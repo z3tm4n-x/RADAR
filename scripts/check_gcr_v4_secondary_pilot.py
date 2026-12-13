@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -21,8 +22,8 @@ from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEO
 from radar.core.types import AssessmentMode, SpectrumCompleteness
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding import proton_incident_panels as panels
-from radar.shielding.proton_al import log_bin_edges_from_centers
-from radar.shielding.resources import load_normative_shielding_tables
+from radar.shielding.proton_al import load_proton_al_range_energy_table, log_bin_edges_from_centers
+from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
 from radar.validation.report_io import write_new_json_report
 from radar.validation.source_grid_matrix import refine_grid
 
@@ -31,8 +32,20 @@ ORIGINAL_PANEL_1_INTEGRAL = 1403.9414287769416
 CASE = "LEO 400/400 km, 51.6 deg, Kp 3, 2026/5 OST v4, cumulative GCR H"
 
 
+def historical_tables() -> ShieldingNormativeTables:
+    """Replay the pinned pre-CATIMA LEO panel counts, not a current RADAR run."""
+    al = (Path(__file__).resolve().parents[1] / "src/radar/validation/reference/workbook"
+          / "proton_al_range.csv")
+    if sha256(al.read_bytes()).hexdigest() != (
+        "1fd8ccf7517e65dcc98535d361906d7910e56260b4f9016f157c70548e67fca6"
+    ):
+        raise ValueError("Unexpected historical LEO proton range table.")
+    return replace(load_normative_shielding_tables(include_hze=False),
+                   proton_al_range=load_proton_al_range_energy_table(al))
+
+
 def run(*, cost_only: bool, subdivisions: int = 1, panel_only: bool = False) -> dict[str, object]:
-    t = load_normative_shielding_tables()
+    t = historical_tables()
     s = sources(2)["LEO", AssessmentMode.CUMULATIVE]
     stop, kernel = t.proton_al_range, t.secondary_proton_kernel
     xs = kernel.nonelastic_cross_section

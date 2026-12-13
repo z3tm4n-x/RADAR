@@ -40,6 +40,7 @@ from radar.pipelines.execution import (
 from radar.pipelines.gcr import GCR_PIPELINE_COMPONENT, GcrPipelineResult
 from radar.pipelines.sep import SEP_PIPELINE_COMPONENT, SepPipelineResult
 from radar.project_transport import ProjectHzeSelection
+from radar.shielding.resources import proton_table_identity
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
 )
@@ -854,6 +855,7 @@ def execute_calculation(
         {
             "profile": config.methodology.profile.value,
             "kp": str(config.kp),
+            "proton_stopping": proton_table_identity(),
             **selection,
         },
     )

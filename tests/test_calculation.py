@@ -233,9 +233,13 @@ def test_execute_calculation_omits_partial_dose_but_keeps_spectral_output_tables
     assert "single_event_effects" in output_table_ids
     support = next(t for t in calculation_result.output_tables if t.table_id == "proton_si_dose_support")
     assert support.kind.value == "summary" and ("included_in_total", "false") in support.metadata
-    assert len(support.rows) == 6 * len(calculation_result.config.shielding.thicknesses_g_cm2)
+    assert len(support.rows) == 3 * len(calculation_result.config.shielding.thicknesses_g_cm2)
     keys = [c.key for c in support.columns]
-    assert all(r.cells[keys.index("status")] != "unavailable" for r in support.rows)
+    assert {r.cells[keys.index("table")] for r in support.rows} == {"catima"}
+    assert {r.cells[keys.index("status")] for r in support.rows} <= {
+        "covered", "zero_represented_fluence",
+    }
+    assert any(r.cells[keys.index("upstream_completeness")] == "incomplete" for r in support.rows)
     assert {
         "dose_by_thickness",
         "source_contributions",
@@ -261,9 +265,9 @@ def test_execute_calculation_omits_partial_dose_but_keeps_spectral_output_tables
         if entry.stage == "dose_pipeline"
     )
     assert dict(dose_log.details)["status"] == "incomplete"
-    assert "proton Si electronic LET dose domain is incomplete" in dict(
-        dose_log.details
-    )["reasons"]
+    reasons = dict(dose_log.details)["reasons"]
+    assert "source=gcr" in reasons
+    assert "proton Si electronic LET dose domain is incomplete" not in reasons
 
     see_table = next(
         table

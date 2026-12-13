@@ -138,15 +138,14 @@ class NormativeResourceIntegrity:
             raise ValueError(msg)
 
         if (
-            self.release_eligible
-            and self.status is NormativeResourceStatus.VERIFIED_DERIVED
+            self.status is NormativeResourceStatus.VERIFIED_DERIVED
             and (
                 self.source_artifact_sha256 is None
                 or self.derivation_command is None
             )
         ):
             msg = (
-                "Release-eligible derived resources require a source-artifact "
+                "Verified derived resources require a source-artifact "
                 "digest and a deterministic derivation command."
             )
             raise ValueError(msg)

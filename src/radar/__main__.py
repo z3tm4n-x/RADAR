@@ -402,6 +402,7 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
+    print("Протоны: CATIMA (Al и Si), без нормативного допуска.")
     if project_file.hze_transport is not None:
         print(f"ТЗЧ: {project_file.hze_transport.name} (Al и Si), без нормативного допуска.")
     if project_file.calculation_config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:

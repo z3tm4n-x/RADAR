@@ -140,10 +140,10 @@ def prepare_proton_dose_assessment(
     products_by_thickness: Mapping[float, tuple[SpectrumProduct, ...]],
     mission_duration_s: float,
 ) -> ProtonDoseAssessmentInputs:
-    """Audit the working inputs; the independent PSTAR diagnostic cannot veto the total."""
+    """Assess CATIMA only. No reference table is loaded during a calculation."""
     return _proton_si_support(
         thicknesses_g_cm2=thicknesses_g_cm2, products_by_thickness=products_by_thickness,
-        mission_duration_s=mission_duration_s,
+        mission_duration_s=mission_duration_s, compare_pstar=False,
     )
 
 
@@ -151,12 +151,14 @@ def _proton_si_support(
     *, thicknesses_g_cm2: tuple[float, ...],
     products_by_thickness: Mapping[float, tuple[SpectrumProduct, ...]],
     mission_duration_s: float | None,
+    compare_pstar: bool,
 ) -> ProtonDoseAssessmentInputs:
     tables: dict[str, ProtonSiLetTable | None] = {}
     errors: dict[str, str] = {}
-    for name, load in (
-        ("legacy", load_normative_proton_si_let_table), ("pstar_1_2", load_pstar_silicon),
-    ):
+    loaders = {"catima": load_normative_proton_si_let_table}
+    if compare_pstar:
+        loaders["pstar_1_2"] = load_pstar_silicon
+    for name, load in loaders.items():
         try:
             tables[name] = load()
         except (OSError, ValueError) as exc:
@@ -164,7 +166,7 @@ def _proton_si_support(
             errors[name] = str(exc) or type(exc).__name__
     domains = [(table.energy_mev[0], table.energy_mev[-1]) for table in tables.values() if table]
     common = None
-    if len(domains) == len(tables):
+    if len(domains) == 2:
         bounds = max(lo for lo, _ in domains), min(hi for _, hi in domains)
         if bounds[0] < bounds[1]:
             common = bounds
@@ -196,7 +198,7 @@ def _proton_si_support(
                     source, thickness, name, table, errors.get(name), matches, common,
                 )
                 rows.append(row)
-                if name == "legacy" and refusal is not None:
+                if name == "catima" and refusal is not None:
                     reasons.append(f"{label}: {refusal}")
     report = output_table_from_rows(
         table_id=SUPPORT_TABLE_ID, title="Покрытие протонного флюенса таблицами торможения в Si",
@@ -205,18 +207,19 @@ def _proton_si_support(
             "status": "diagnostic", "included_in_total": "false", "normative_export_allowed": "false",
             "assessment_mode": AssessmentMode.CUMULATIVE.value, "stopping": "electronic_only",
             "domain": "represented_bin_edges_only", "extrapolation": "none",
-            "pstar_reference_sha256": PSTAR_SILICON_SHA256,
+            "proton_stopping": "catima",
+            **({"pstar_reference_sha256": PSTAR_SILICON_SHA256} if compare_pstar else {}),
         },
     )
-    return ProtonDoseAssessmentInputs(report, tables["legacy"], tuple(reasons))
+    return ProtonDoseAssessmentInputs(report, tables["catima"], tuple(reasons))
 
 
 def proton_si_dose_support_table(
     *, thicknesses_g_cm2: tuple[float, ...],
     products_by_thickness: Mapping[float, tuple[SpectrumProduct, ...]],
 ) -> OutputTable:
-    """Always emit one diagnostic row per requested shield, proton source and dataset."""
+    """Explicit CATIMA vs PSTAR diagnostic only, never a production dose input."""
     return _proton_si_support(
         thicknesses_g_cm2=thicknesses_g_cm2, products_by_thickness=products_by_thickness,
-        mission_duration_s=None,
+        mission_duration_s=None, compare_pstar=True,
     ).report

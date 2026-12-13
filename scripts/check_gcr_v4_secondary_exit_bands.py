@@ -20,13 +20,12 @@ from time import perf_counter
 from typing import Any
 
 from check_gcr_v4_proton_density import WINDOW, sources
-from check_gcr_v4_secondary_pilot import CASE
+from check_gcr_v4_secondary_pilot import CASE, historical_tables
 from check_gcr_v4_secondary_source_grid import DIGESTS, LIMIT
 from radar.core.types import AssessmentMode
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding import proton_incident_panels as panels
 from radar.shielding.proton_al import log_bin_edges_from_centers
-from radar.shielding.resources import load_normative_shielding_tables
 from radar.validation.report_io import write_new_json_report
 
 E_SHA = "e4ae6d4e92480bc95e22b1683447ef017c8e5241ba60ac0dc445138fba533cd7"
@@ -102,7 +101,7 @@ def attenuation_partition_spot() -> dict[str, Any]:
     coverage flag *for this diagnostic only*. This estimates neither missing
     attenuation nor the size of the effect in the full orbital integral.
     """
-    t = load_normative_shielding_tables()
+    t = historical_tables()
     stop, kernel = t.proton_al_range, t.secondary_proton_kernel
     xs = kernel.nonelastic_cross_section
     if xs is None:
@@ -173,7 +172,7 @@ def attenuation_partition_spot() -> dict[str, Any]:
 
 
 def run(*, preflight: bool = False, cost_only: bool = False) -> dict[str, Any]:
-    t = load_normative_shielding_tables()
+    t = historical_tables()
     kernel, stop = t.secondary_proton_kernel, t.proton_al_range
     cross = kernel.nonelastic_cross_section
     if (

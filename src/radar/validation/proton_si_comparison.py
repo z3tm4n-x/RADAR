@@ -6,15 +6,13 @@ Run `python -m radar.validation.proton_si_comparison` for the full JSON ledger.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass
 from decimal import Decimal
+from importlib.resources import as_file, files
 
-from radar.data.integrity import load_normative_integrity_manifest
-from radar.shielding.resources import (
-    PROTON_SI_LET_RESOURCE,
-    load_normative_proton_si_let_table,
-)
+from radar.shielding.proton_si_let import load_proton_si_let_table
 from radar.validation.pstar_silicon import PSTAR_SILICON_SHA256, load_pstar_silicon
 
 # These legacy column semantics apply to this particular workbook export only.
@@ -53,10 +51,12 @@ def _summary(points: list[_Comparison]) -> dict[str, object]:
 
 def compare_packaged_tables() -> dict[str, object]:
     """Return exact-grid, component-labelled comparisons of the two pinned sources."""
-    legacy_sha = load_normative_integrity_manifest().by_path(PROTON_SI_LET_RESOURCE).sha256
+    resource = files("radar.validation").joinpath("reference", "workbook", "proton_si_let.csv")
+    legacy_sha = hashlib.sha256(resource.read_bytes()).hexdigest()
     if legacy_sha != _LEGACY_SHA256:
         raise ValueError("Unrecognized legacy proton/Si export; recheck column provenance.")
-    legacy = load_normative_proton_si_let_table()  # Includes byte/sha verification.
+    with as_file(resource) as path:
+        legacy = load_proton_si_let_table(path)
     pstar = load_pstar_silicon()
     li = {e: i for i, e in enumerate(legacy.energy_mev)}
     pi = {e: i for i, e in enumerate(pstar.energy_mev)}

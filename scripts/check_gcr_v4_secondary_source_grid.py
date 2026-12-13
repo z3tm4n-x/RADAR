@@ -17,13 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from check_gcr_v4_proton_density import WINDOW, sources
-from check_gcr_v4_secondary_pilot import CASE, SOURCE_SHA256
+from check_gcr_v4_secondary_pilot import CASE, historical_tables, SOURCE_SHA256
 from radar.core.spectra import Spectrum1D
 from radar.core.types import AssessmentMode, SpectrumCompleteness, SpectrumOrdinateBasis
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding import proton_incident_panels as panels
 from radar.shielding.proton_al import log_bin_edges_from_centers
-from radar.shielding.resources import load_normative_shielding_tables
 from radar.validation.report_io import write_new_json_report
 
 NAMES = ("coarse_161", "fine_321", "coarse_linear_on_321")
@@ -164,7 +163,7 @@ def run(*, preflight: bool = False) -> dict[str, Any]:
             "mission_duration_s": s.mission_duration_s,
             "representation": "linear_coarse_control" if name == NAMES[-1] else "orbital_model",
         }
-    tables = load_normative_shielding_tables()
+    tables = historical_tables()
     stop, kernel = tables.proton_al_range, tables.secondary_proton_kernel
     if kernel.nonelastic_cross_section is None or not kernel.products:
         raise ValueError("Missing attenuation/production tables.")

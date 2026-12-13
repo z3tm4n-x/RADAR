@@ -41,8 +41,10 @@ def _data_statement(source: str, key: str) -> list[str]:
     return [v.strip() for v in match.split(",")]
 
 
-def reference_bytes_from_archive(path: Path) -> bytes:
-    """Rebuild the redistributable reference from the one authenticated archive."""
+def pstar_knots(path: Path, material: str) -> tuple[list[str], ...]:
+    """Unrounded E, electronic, nuclear, CSDA and detour columns for Al or Si."""
+    if material not in ("13", "14"):
+        raise ValueError("Only STAR 1.2 proton controls 13 (Al) and 14 (Si) are supported.")
     with path.open("rb") as stream:
         payload = stream.read(444_184)
     if hashlib.sha256(payload).hexdigest() != PSTAR_ARCHIVE_SHA256:
@@ -62,6 +64,7 @@ def reference_bytes_from_archive(path: Path) -> bytes:
             len(mats) != 74
             or len(set(record_ids)) != 74
             or set(record_ids) != set(display_ids)
+            or mats[display_ids.index("13")].strip() != "ALUMINUM"
             or mats[display_ids.index("14")].strip() != "SILICON"
         ):
             raise ValueError("PSTAR material registry mismatch.")
@@ -78,8 +81,14 @@ def reference_bytes_from_archive(path: Path) -> bytes:
         values = member("FPROT").split()
         if len(values) != 74 * 4 * n:
             raise ValueError("Unexpected FPROT record count.")
-        offset = record_ids.index("14") * 4 * n
-        electronic, nuclear = values[offset : offset + n], values[offset + n : offset + 2 * n]
+        offset = record_ids.index(material) * 4 * n
+        columns = tuple(values[i:i+n] for i in range(offset, offset + 4*n, n))
+    return (energy, *columns)
+
+
+def reference_bytes_from_archive(path: Path) -> bytes:
+    """Rebuild the redistributable reference from the one authenticated archive."""
+    energy, electronic, nuclear, _, _ = pstar_knots(path, "14")
     return (
         _HEADER
         + "".join(f"{e} {s} {v}\n" for e, s, v in zip(energy, electronic, nuclear, strict=True))

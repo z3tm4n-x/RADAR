@@ -388,14 +388,15 @@ def audit_normative_resources(
                     message=entry.verification_note,
                 )
             )
-        elif entry.status in (
-            NormativeResourceStatus.PROVISIONAL,
-            NormativeResourceStatus.VERIFIED_AGAINST_DRAFT,
-        ):
+        elif entry.calculation_input and not entry.release_eligible:
+            # A reproducible derivative does not qualify its physical model.
+            # In particular, both proton tables are now reproducible but
+            # CATIMA transport has not been approved for normative use.
+            verified = entry.status is NormativeResourceStatus.VERIFIED_DERIVED
             findings.append(
                 DataAuditFinding(
                     severity=(AuditSeverity.ERROR if strict else AuditSeverity.WARNING),
-                    code="non_release_resource",
+                    code="unqualified_derived_resource" if verified else "non_release_resource",
                     path=entry.path,
                     message=entry.verification_note,
                 )
