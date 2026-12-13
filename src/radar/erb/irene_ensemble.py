@@ -132,8 +132,9 @@ def ensemble_report(
     percentiles: tuple[int, ...] = DEFAULT_PERCENTILES,
     sample_turns: int | None = None,
     include_shielding: bool = True,
+    workers: int | None = 1,
 ) -> dict[str, Any]:
-    """Compute each mission quantity first, then aggregate scenarios 1..count."""
+    """Aggregate scenarios 1..count. Pass workers=None for CLI-style parallelism."""
     if type(count) is not int or not 10 <= count <= 999:
         raise ValueError("IRENE ensemble requires 10..999 scenarios (40 recommended).")
     if (
@@ -149,7 +150,12 @@ def ensemble_report(
     shielded: dict[tuple[float, str], _Distribution] = {}
     members = []
     reports = _mission_reports(
-        config, 1, count, sample_turns=sample_turns, include_shielding=include_shielding
+        config,
+        1,
+        count,
+        sample_turns=sample_turns,
+        include_shielding=include_shielding,
+        workers=workers,
     )
     for n, report in zip(range(1, count + 1), reports, strict=True):
         if report["scenario"] != n:

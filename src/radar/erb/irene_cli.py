@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -208,6 +211,79 @@ def _validate_request(
     return root
 
 
+def worker_count(workers: int | None = None) -> int:
+    """Bound native process count; a single worker retains serial execution."""
+    if workers is None:
+        cpu_count = getattr(os, "process_cpu_count", os.cpu_count)()
+        return min(4, cpu_count or 1)
+    if type(workers) is not int or not 1 <= workers <= 4:
+        raise ValueError("IRENE workers must be an integer in 1..4.")
+    return workers
+
+
+def _ranges(first: int, last: int, parts: int) -> Iterator[tuple[int, int]]:
+    """Contiguous scenario IDs, never a split along the trajectory."""
+    count = last - first + 1
+    parts = min(parts, count)
+    for i in range(parts):
+        yield first + count * i // parts, first + count * (i + 1) // parts - 1
+
+
+def _produce_group(
+    root: Path,
+    work: Path,
+    positions: np.ndarray,
+    proton: tuple[float, ...],
+    electron: tuple[float, ...],
+    start: IreneScenario | None,
+    last: int,
+    workers: int,
+) -> dict[tuple[str, int], Path]:
+    """Run isolated native jobs. Reading starts only after all jobs succeeded."""
+    first = start.number if start else 0
+    # In Monte Carlo the electronic maps dominate. In Perturbed the costs
+    # are closer. A job always gets the original MCEpoch and every time row.
+    p_jobs = 1 if start is None or start.mode == "MonteCarlo" else max(1, workers // 2)
+    e_jobs = max(1, workers - p_jobs)
+    tasks = []
+    paths = {}
+    trajectory = work / "points.csv"
+    np.savetxt(trajectory, positions, delimiter=",", fmt="%.12f")
+    for name, grid, parts in (("AP9", proton, p_jobs), ("AE9", electron, e_jobs)):
+        for lo, hi in _ranges(first, last, parts):
+            folder = work
+            if workers > 1:
+                folder = work / f"{name}_{lo:03d}"
+                folder.mkdir()
+                shutil.copyfile(trajectory, folder / trajectory.name)
+            scenario = replace(start, number=lo) if start else None
+            tasks.append(
+                partial(
+                    _produce,
+                    root,
+                    folder,
+                    positions,
+                    name,
+                    grid,
+                    scenario=scenario,
+                    last=hi if scenario else None,
+                )
+            )
+            for n in range(lo, hi + 1):
+                paths[name, n] = folder
+    if workers == 1:
+        for task in tasks:
+            task()
+    else:
+        # The context waits on sibling processes even on failure. Temporary
+        # files must not be removed while a native writer is still running.
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            jobs = [pool.submit(task) for task in tasks]
+            for job in jobs:
+                job.result()
+    return paths
+
+
 def run_irene(
     positions: np.ndarray,
     proton: tuple[float, ...],
@@ -215,14 +291,18 @@ def run_irene(
     *,
     home: Path | None = None,
     scenario: IreneScenario | None = None,
+    workers: int | None = None,
 ) -> tuple[IreneSamples, IreneSamples]:
     """Run both species in an isolated directory; return both or neither."""
     root = _validate_request(positions, proton, electron, home=home)
     with TemporaryDirectory(prefix="radar_irene_") as folder:
         work = Path(folder)
-        np.savetxt(work / "points.csv", positions, delimiter=",", fmt="%.12f")
-        p = _run_one(root, work, positions, "AP9", proton, scenario=scenario)
-        e = _run_one(root, work, positions, "AE9", electron, scenario=scenario)
+        n = scenario.number if scenario else 0
+        paths = _produce_group(
+            root, work, positions, proton, electron, scenario, n, worker_count(workers)
+        )
+        p = _read_one(paths["AP9", n], positions, "AP9", proton, scenario)
+        e = _read_one(paths["AE9", n], positions, "AE9", electron, scenario)
         return p, e
 
 
@@ -234,6 +314,7 @@ def run_irene_batch(
     start: IreneScenario,
     last: int,
     home: Path | None = None,
+    workers: int | None = None,
 ) -> Iterator[tuple[int, IreneSamples, IreneSamples]]:
     """Request native scenario ranges, never a static Percentile map.
 
@@ -242,19 +323,18 @@ def run_irene_batch(
     """
     if type(last) is not int or not start.number <= last <= 999:
         raise ValueError("Invalid IRENE scenario range.")
+    limit = worker_count(workers)
     root = _validate_request(positions, proton, electron, home=home)
     for lo in range(start.number, last + 1, 40):
         hi = min(last, lo + 39)
         first = replace(start, number=lo)
         with TemporaryDirectory(prefix="radar_irene_") as folder:
             work = Path(folder)
-            np.savetxt(work / "points.csv", positions, delimiter=",", fmt="%.12f")
-            for name, grid in (("AP9", proton), ("AE9", electron)):
-                _produce(root, work, positions, name, grid, scenario=first, last=hi)
+            paths = _produce_group(root, work, positions, proton, electron, first, hi, limit)
             for number in range(lo, hi + 1):
                 scenario = replace(first, number=number)
                 yield (
                     number,
-                    _read_one(work, positions, "AP9", proton, scenario),
-                    _read_one(work, positions, "AE9", electron, scenario),
+                    _read_one(paths["AP9", number], positions, "AP9", proton, scenario),
+                    _read_one(paths["AE9", number], positions, "AE9", electron, scenario),
                 )

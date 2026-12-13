@@ -97,7 +97,7 @@ def test_scenario_names_and_epoch_limits(tmp_path):
         read_irene_samples(tmp_path, "AP9", np.ones((1, 4)), (1.0, 2.0), scenario=mc)
 
 
-def fake_run(positions, p, e, *, scenario):
+def fake_run(positions, p, e, *, scenario, workers=None):
     def one(x):
         y = np.full((len(positions), len(x)), 2.0)
         if scenario.mode == "MonteCarlo":
@@ -245,7 +245,7 @@ def _two_times(monkeypatch, peak):
     weights = np.array([seconds / 4, 3 * seconds / 4])
     blocks = [mission.MissionBlock(positions[i : i + 1], weights[i : i + 1]) for i in range(2)]
 
-    def stub(p, x, y, *, scenario):
+    def stub(p, x, y, *, scenario, workers):
         a, b = fake_run(p, x, y, scenario=scenario)
         i = int(p[0, 0] - 61042)
         return replace(a, flux=np.zeros_like(a.flux)), replace(b, flux=electrons[[i]])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from concurrent.futures import BrokenExecutor
 from io import TextIOWrapper
 from pathlib import Path
 from zipfile import BadZipFile
@@ -239,6 +240,9 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "только cumulative: выборка полных витков, степень двойки; без флага — вся миссия"
     ))
     scenario.add_argument("--incident-only", action="store_true", help="только спектры до защиты")
+    scenario.add_argument("--workers", type=int, choices=range(1, 5), help=(
+        "параллельные задачи IRENE и переноса: 1 — последовательно, по умолчанию до 4"
+    ))
     scenario.add_argument("--output", "-o", type=Path, required=True, help="новый JSON-отчёт")
 
     show_parser = subparsers.add_parser(
@@ -590,7 +594,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise ValueError("Для --percentiles требуется ансамбль --scenarios N.")
                 report = scenario_report(
                     config, args.scenario, sample_turns=args.sample_turns,
-                    include_shielding=not args.incident_only,
+                    include_shielding=not args.incident_only, workers=args.workers,
                 )
                 description = f"сценарий {args.scenario}, без доверительного уровня"
             else:
@@ -598,7 +602,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                 report = ensemble_report(
                     config, args.scenarios, percentiles=tuple(args.percentiles or DEFAULT_PERCENTILES),
-                    sample_turns=args.sample_turns, include_shielding=not args.incident_only,
+                    sample_turns=args.sample_turns, include_shielding=not args.incident_only, workers=args.workers,
                 )
                 description = f"{args.scenarios} сценариев: {', '.join(report['ranks'])}"
                 for label, rank in report["ranks"].items():
@@ -616,6 +620,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileNotFoundError as exc:
         filename = exc.filename or "неизвестный файл"
         print(f"Ошибка RADAR: файл не найден: {filename}", file=sys.stderr)
+        return 1
+    except BrokenExecutor as exc:
+        print(f"Ошибка RADAR: прерван параллельный расчёт: {exc}. Повторите с --workers 1.", file=sys.stderr)
         return 1
     except (ValueError, BadZipFile, OSError, IreneError) as exc:
         print(f"Ошибка RADAR: {exc}", file=sys.stderr)

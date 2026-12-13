@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date
 import hashlib
@@ -24,7 +26,7 @@ from radar.erb.irene import (
     _positions_at_seconds,
     irene_steps,
 )
-from radar.erb.irene_cli import run_irene, run_irene_batch
+from radar.erb.irene_cli import run_irene, run_irene_batch, worker_count
 from radar.erb.irene_io import IRENE_VERSION, IreneSamples, IreneScenario
 from radar.erb.irene_shielding import KNOTS as KNOTS, ScenarioShields
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
@@ -186,10 +188,12 @@ def _mission_reports(
     *,
     sample_turns: int | None,
     include_shielding: bool,
+    workers: int | None,
 ) -> Iterator[dict[str, Any]]:
     """One trajectory and epoch shared by the standalone and ensemble paths."""
     if config.methodology.profile is not DEFAULT_ENGINEERING_PROFILE:
         raise ValueError("IRENE requires the engineering profile.")
+    limit = worker_count(workers)
     epoch = float((date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days)
     duration = config.mission.lifetime_years * ERB_SECONDS_PER_YEAR
     peak = config.assessment_mode is AssessmentMode.PEAK
@@ -198,84 +202,95 @@ def _mission_reports(
     scenario = (
         IreneScenario("MonteCarlo", first, epoch) if peak else IreneScenario("Perturbed", first)
     )
-    shields = (
-        ScenarioShields(
-            config.shielding.thicknesses_g_cm2,
-            peak=peak,
-            seconds=duration,
-            ensemble=first != last_id,
-        )
-        if include_shielding
-        else None
-    )
-    states = [_Member(n) for n in range(first, last_id + 1)]
-    count = 0
-    elapsed = 0.0
-    last = -np.inf
-    for block in mission_blocks(config.orbit, epoch, duration, sample_turns=sample_turns):
-        p = block.positions
-        if p[0, 0] <= last or (block.seconds <= 0).any():
-            raise ValueError("Invalid mission time ordering or weight.")
-        last = float(p[-1, 0])
-        count += len(p)
-        elapsed += float(block.seconds.sum())
-        if first == last_id:
-            pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, scenario=scenario)
-            states[0].observe(block, pair, peak, shields)
-        else:
-            samples = run_irene_batch(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, start=scenario, last=last_id)
-            for state, (number, proton, electron) in zip(states, samples, strict=True):
-                if state.number != number:
-                    raise ValueError("Missing or out-of-order IRENE scenario.")
-                state.observe(block, (proton, electron), peak, shields)
-    if not np.isclose(elapsed, duration, atol=1e-6, rtol=1e-12):
-        raise ValueError("IRENE mission weights do not cover the requested lifetime.")
-    orbit = config.orbit
-    common: dict[str, Any] = {
-        "status": "INCOMPLETE",
-        "scope": "ERB only, before shielding; one scenario, not a confidence level",
-        "version": IRENE_VERSION,
-        "mode": scenario.mode,
-        "epoch_mjd": epoch,
-        "duration_s": duration,
-        "samples": count,
-        "orbit": {
-            "apogee_km": orbit.apogee_altitude_km,
-            "perigee_km": orbit.perigee_altitude_km,
-            "inclination_deg": orbit.inclination_deg,
-            "argument_of_perigee_deg": orbit.argument_of_perigee_deg,
-        },
-        "time_sampling": "all_cells" if sample_turns is None else "stratified_turn_estimate",
-        "cells_per_turn": len(cell_widths(orbit)),
-        "complete_turns": floor(duration / _period(orbit)),
-        "quadrature_weight_sum_s": elapsed,
-        "convergence": "not_certified",
-        "energies_mev": KNOTS,
-    }
-    if sample_turns is not None:
-        common["sobol_seed"] = SEED
-        common["sampled_turns_zero_based"] = turn_design(
-            floor(duration / _period(orbit)), sample_turns
-        )[0].tolist()
-    for state in states:
-        report: dict[str, Any] = {
-            **common,
-            "scenario": state.number,
-            "diagnostics": state.diagnostics,
-            "sha256_of_flux_file_digests": {s: h.hexdigest() for s, h in state.checksums.items()},
-        }
-        spectra = {s: y.tolist() for s, y in state.values.items()}
-        if peak:
-            report["envelope_per_cm2_s_mev"] = spectra
-            report["max_simultaneous_full_band"] = state.simultaneous
-        else:
-            report["fluence_per_cm2_mev"] = spectra
-        if shields is not None:
-            report["scope"] = (
-                "ERB only, incident and behind aluminium; one scenario, not a confidence level"
+    # Spawn only when shielding submits independent work. All flux updates
+    # and reductions run on the caller in the original chronological order.
+    with ExitStack() as stack:
+        pool = None
+        if limit > 1 and include_shielding:
+            pool = stack.enter_context(ProcessPoolExecutor(max_workers=limit))
+        shields = (
+            ScenarioShields(
+                config.shielding.thicknesses_g_cm2,
+                peak=peak,
+                seconds=duration,
+                ensemble=first != last_id,
+                pool=pool,
             )
-            report["shielding"] = shields.report(state.values, state.number)
-        yield report
+            if include_shielding
+            else None
+        )
+        states = [_Member(n) for n in range(first, last_id + 1)]
+        count = 0
+        elapsed = 0.0
+        last = -np.inf
+        for block in mission_blocks(config.orbit, epoch, duration, sample_turns=sample_turns):
+            p = block.positions
+            if p[0, 0] <= last or (block.seconds <= 0).any():
+                raise ValueError("Invalid mission time ordering or weight.")
+            last = float(p[-1, 0])
+            count += len(p)
+            elapsed += float(block.seconds.sum())
+            if first == last_id:
+                pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, scenario=scenario, workers=limit)
+                states[0].observe(block, pair, peak, shields)
+            else:
+                samples = run_irene_batch(
+                    p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, start=scenario, last=last_id, workers=limit
+                )
+                for state, (number, proton, electron) in zip(states, samples, strict=True):
+                    if state.number != number:
+                        raise ValueError("Missing or out-of-order IRENE scenario.")
+                    state.observe(block, (proton, electron), peak, shields)
+        if not np.isclose(elapsed, duration, atol=1e-6, rtol=1e-12):
+            raise ValueError("IRENE mission weights do not cover the requested lifetime.")
+        orbit = config.orbit
+        common: dict[str, Any] = {
+            "status": "INCOMPLETE",
+            "scope": "ERB only, before shielding; one scenario, not a confidence level",
+            "version": IRENE_VERSION,
+            "mode": scenario.mode,
+            "epoch_mjd": epoch,
+            "duration_s": duration,
+            "samples": count,
+            "orbit": {
+                "apogee_km": orbit.apogee_altitude_km,
+                "perigee_km": orbit.perigee_altitude_km,
+                "inclination_deg": orbit.inclination_deg,
+                "argument_of_perigee_deg": orbit.argument_of_perigee_deg,
+            },
+            "time_sampling": "all_cells" if sample_turns is None else "stratified_turn_estimate",
+            "cells_per_turn": len(cell_widths(orbit)),
+            "complete_turns": floor(duration / _period(orbit)),
+            "quadrature_weight_sum_s": elapsed,
+            "convergence": "not_certified",
+            "energies_mev": KNOTS,
+        }
+        if sample_turns is not None:
+            common["sobol_seed"] = SEED
+            common["sampled_turns_zero_based"] = turn_design(
+                floor(duration / _period(orbit)), sample_turns
+            )[0].tolist()
+        for state in states:
+            report: dict[str, Any] = {
+                **common,
+                "scenario": state.number,
+                "diagnostics": state.diagnostics,
+                "sha256_of_flux_file_digests": {
+                    s: h.hexdigest() for s, h in state.checksums.items()
+                },
+            }
+            spectra = {s: y.tolist() for s, y in state.values.items()}
+            if peak:
+                report["envelope_per_cm2_s_mev"] = spectra
+                report["max_simultaneous_full_band"] = state.simultaneous
+            else:
+                report["fluence_per_cm2_mev"] = spectra
+            if shields is not None:
+                report["scope"] = (
+                    "ERB only, incident and behind aluminium; one scenario, not a confidence level"
+                )
+                report["shielding"] = shields.report(state.values, state.number)
+            yield report
 
 
 def scenario_report(
@@ -284,9 +299,15 @@ def scenario_report(
     *,
     sample_turns: int | None = None,
     include_shielding: bool = True,
+    workers: int | None = 1,
 ) -> dict[str, Any]:
-    """One traceable ERB realisation, not a confidence level or a release result."""
+    """One traceable realisation. Library callers opt into process spawning."""
     (report,) = _mission_reports(
-        config, number, number, sample_turns=sample_turns, include_shielding=include_shielding
+        config,
+        number,
+        number,
+        sample_turns=sample_turns,
+        include_shielding=include_shielding,
+        workers=workers,
     )
     return report

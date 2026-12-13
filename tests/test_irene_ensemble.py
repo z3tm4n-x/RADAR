@@ -94,7 +94,7 @@ def _data(p, x, y, member):
     return samples(protons), samples(electrons)
 
 
-def _batch(p, x, y, *, start, last):
+def _batch(p, x, y, *, start, last, workers):
     for n in range(start.number, last + 1):
         yield (n, *_data(p, x, y, n))
 
@@ -107,7 +107,7 @@ def two_blocks(monkeypatch):
     monkeypatch.setattr(mission, "mission_blocks", lambda *a, **kw: blocks)
     monkeypatch.setattr(mission, "run_irene_batch", _batch)
     monkeypatch.setattr(
-        mission, "run_irene", lambda p, x, y, *, scenario: _data(p, x, y, scenario.number)
+        mission, "run_irene", lambda p, x, y, *, scenario, workers: _data(p, x, y, scenario.number)
     )
     return grid, weights
 
@@ -212,7 +212,11 @@ def test_native_batches_bound_disk_and_do_not_restart_epoch(monkeypatch, tmp_pat
     monkeypatch.setattr(cli.subprocess, "run", execute)
     monkeypatch.setattr(cli, "read_irene_samples", lambda *a, **kw: kw["scenario"].number)
     it = cli.run_irene_batch(
-        p, *mission.KNOTS.values(), start=IreneScenario("MonteCarlo", 5, 61041.0), last=45
+        p,
+        *mission.KNOTS.values(),
+        start=IreneScenario("MonteCarlo", 5, 61041.0),
+        last=45,
+        workers=1,
     )
     assert list(it) == [(i, i, i) for i in range(5, 46)]
     assert calls == ["FluxOut: MonteCarlo, 5-44"] * 2 + ["FluxOut: MonteCarlo, 45"] * 2

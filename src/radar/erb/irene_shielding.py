@@ -6,6 +6,7 @@ Only responses independent of the current intensity are shared between rows.
 
 from __future__ import annotations
 
+from concurrent.futures import Executor
 from typing import Any
 
 import numpy as np
@@ -69,8 +70,8 @@ def incident_spectrum(name: str, values: Array, *, peak: bool, seconds: float) -
     )
 
 
-class _SecondaryMatrix:
-    """Build a conditional linear map from AP9 knots to secondary exit bin densities."""
+class _IncidentResponse:
+    """Picklable, read-only operator for one incident energy, without the parent caches."""
 
     def __init__(self, tables: ShieldingNormativeTables, thickness: float, edges: Array):
         self.depth = thickness
@@ -97,27 +98,41 @@ class _SecondaryMatrix:
                 stopping_table=self.stop, cross_section_table=cross
             )
         )
+
+    def __call__(self, energy: float) -> Array:
+        r = secondary._single_incident_secondary_response(
+            entrance_energy_mev=energy,
+            output_centers_mev=AP9_MEV,
+            output_edges_mev=tuple(self.edges.tolist()),
+            thickness_g_cm2=self.depth,
+            depth_steps=24,
+            survival_integration_steps=64,
+            stopping_table=self.stop,
+            kernel=self.kernel,
+            optical_depth_table=self.optical,
+            incident_energy_knots=self.knots,
+            exit_depth_knots_g_cm2=self.partition.knots_g_cm2,
+            reuse_birth_survival_partition=True,
+        )
+        return np.asarray(r.counts)
+
+
+class _SecondaryMatrix:
+    """Build a conditional linear map from AP9 knots to secondary exit bin densities."""
+
+    def __init__(
+        self,
+        tables: ShieldingNormativeTables,
+        thickness: float,
+        edges: Array,
+        pool: Executor | None,
+    ):
+        self.response = _IncidentResponse(tables, thickness, edges)
+        self.pool = pool
+        self.edges = edges
+        self.partition = self.response.partition
         self.responses: dict[float, Array] = {}
         self.maps: dict[int, Array] = {}
-
-    def _counts(self, energy: float) -> Array:
-        if energy not in self.responses:
-            r = secondary._single_incident_secondary_response(
-                entrance_energy_mev=energy,
-                output_centers_mev=AP9_MEV,
-                output_edges_mev=tuple(self.edges.tolist()),
-                thickness_g_cm2=self.depth,
-                depth_steps=24,
-                survival_integration_steps=64,
-                stopping_table=self.stop,
-                kernel=self.kernel,
-                optical_depth_table=self.optical,
-                incident_energy_knots=self.knots,
-                exit_depth_knots_g_cm2=self.partition.knots_g_cm2,
-                reuse_birth_survival_partition=True,
-            )
-            self.responses[energy] = np.asarray(r.counts)
-        return self.responses[energy]
 
     def _matrix(self, last: int) -> Array:
         # The standard AP9 midpoint rule depends on the last active knot.
@@ -128,22 +143,34 @@ class _SecondaryMatrix:
         mask = (np.arange(n) <= last).astype(float)
         panels = _linear_incident_bins(incident_spectrum("AP9", mask, peak=True, seconds=1.0))
         bounds = panels.bin_edges
-        support = self.kernel.incident_energy_support
+        support = self.response.kernel.incident_energy_support
+        stop = self.response.stop
         if bounds is None or support is None:
             raise ValueError("Missing AP9 panel edges or reaction energy domain.")
         # All native knots are also on the refined grid. Linear interpolation
         # at a panel midpoint is therefore its exact bin mean.
         basis = np.array([np.interp(panels.x, AP9_KNOTS_MEV, unit) for unit in np.eye(n)])
         response = np.zeros((len(panels.x), len(self.edges) - 1))
+        active = []
         for i, energy in enumerate(panels.x):
             lo, hi = bounds[i], bounds[i + 1]
-            if not panels.y[i] or lo < self.stop.energy_mev[0] or hi > self.stop.energy_mev[-1]:
+            if not panels.y[i] or lo < stop.energy_mev[0] or hi > stop.energy_mev[-1]:
                 continue
             if _outside_reaction_support_at_every_depth(
-                energy, self.depth, self.stop, support.maximum_mev
+                energy, self.response.depth, stop, support.maximum_mev
             ):
                 continue
-            response[i] = (hi - lo) * self._counts(energy)
+            active.append((i, energy, hi - lo))
+        # Parallelism ends at the response of one proton. Keep all energy
+        # indices, interval widths, and the final reduction in their original order.
+        missing = [e for _, e, _ in active if e not in self.responses]
+        if self.pool is not None and len(missing) >= 4:
+            results = self.pool.map(self.response, missing, chunksize=max(1, len(missing) // 24))
+        else:
+            results = map(self.response, missing)
+        self.responses.update(zip(missing, results, strict=True))
+        for i, energy, width in active:
+            response[i] = width * self.responses[energy]
         self.maps[last] = (basis @ response) / np.diff(self.edges)
         return self.maps[last]
 
@@ -192,6 +219,7 @@ class _Transfer:
         seconds: float,
         *,
         peak: bool = True,
+        pool: Executor | None = None,
     ):
         self.name = name
         self.depth = depth
@@ -209,7 +237,9 @@ class _Transfer:
         self.x = grid.x
         self.edges = np.asarray(grid.bin_edges)
         self.matrix = np.asarray([o.y for o in outputs])
-        self.secondary = _SecondaryMatrix(tables, depth, self.edges) if name == "AP9" else None
+        self.secondary = (
+            _SecondaryMatrix(tables, depth, self.edges, pool) if name == "AP9" else None
+        )
         self.peaks: dict[int, _Peak] = {}
 
     def _apply(self, rows: Array) -> tuple[Array, Array | None]:
@@ -331,15 +361,22 @@ class ScenarioShields:
     """One local calculation: retain transfer maps and maxima, not the mission history."""
 
     def __init__(
-        self, depths: tuple[float, ...], *, peak: bool, seconds: float, ensemble: bool = False
+        self,
+        depths: tuple[float, ...],
+        *,
+        peak: bool,
+        seconds: float,
+        ensemble: bool = False,
+        pool: Executor | None = None,
     ):
         self.depths = depths
+        self.pool = pool
         self.peak = peak
         self.seconds = seconds
         self.tables = load_normative_shielding_tables(include_hze=False)
         self.operators = (
             {
-                (d, s): _Transfer(s, d, self.tables, seconds, peak=peak)
+                (d, s): _Transfer(s, d, self.tables, seconds, peak=peak, pool=pool)
                 for d in depths
                 for s in KNOTS
             }
@@ -359,12 +396,22 @@ class ScenarioShields:
                 s: incident_spectrum(s, values[s], peak=False, seconds=self.seconds) for s in KNOTS
             }
         )
+        # A standalone fluence uses the direct operator rather than the
+        # ensemble matrix. Each proton layer is a complete independent job.
+        direct = {}
+        if sources and self.pool is not None and len(self.depths) > 1:
+            direct = {
+                d: self.pool.submit(_cumulative, self.tables, d, sources["AP9"])
+                for d in self.depths
+            }
 
         def result(d: float, s: str) -> dict[str, Any]:
             if self.peak:
                 return self.operators[d, s].report(member)
             if self.operators:
                 return self.operators[d, s].fluence(values[s])
+            if direct and s == "AP9":
+                return direct[d].result()
             return _cumulative(self.tables, d, sources[s])
 
         return {
