@@ -4,11 +4,55 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from radar.core.types import AssessmentMode, Particle, RadiationProductKind
 from radar.erb.model import ErbModelInput, OstErbModel
 from scripts import check_erb_sampling as check
+
+
+@pytest.mark.parametrize("name", ["AE8/AP8", "AE9/AP9"])
+def test_engineering_grid_keeps_mode_units_and_refines_the_correct_axis(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from radar.erb import irene, mcilwain
+    from radar.erb.irbem import GSFC70, JC60, map_track
+    from radar.erb.irene_io import IreneSamples
+
+    counts = []
+
+    def trace(samples):
+        counts.append(len(samples))
+        shell = np.full(len(samples), 2.)
+        shell[0] = np.nan  # Stable numbers are not proof of full support.
+        return tuple(map_track(f, shell, np.full(len(samples), 4000.)) for f in (JC60, GSFC70))
+
+    def evaluate(positions, proton, electron, *, home):
+        n = len(positions)
+        counts.append(n)
+
+        def result(grid):
+            return IreneSamples(np.zeros((n, len(grid))), np.full(n, 2.), np.zeros(n, bool),
+                                "a" * 64, "b" * 64)
+
+        return result(proton), result(electron)
+
+    monkeypatch.setattr(mcilwain, "historical_tracks", trace)
+    monkeypatch.setattr(irene, "run_irene", evaluate)
+    monkeypatch.setattr(irene, "irene_steps", lambda orbit: 100)
+    monkeypatch.setattr(check, "irene_steps", irene.irene_steps)
+    path = tmp_path / "engineering.json"
+    check.main(["--output", str(path), "--orbit", "GEO", "--erb-model", name])
+    assert counts == ([48*36, 96*72] if name == "AE8/AP8" else [1000, 2000])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert not payload["normative_export_allowed"]
+    case = payload["cases"]["GEO"]
+    assert len(case["comparisons"]) == 4
+    assert all(c["below_one_percent"] is None for c in case["comparisons"].values())
+    assert case["runs"]["base"]["spectra"]["electron maximum_flux"]["unit"] != (
+        case["runs"]["base"]["spectra"]["electron mission_fluence"]["unit"]
+    )
 
 
 def test_peak_support_reports_partial_shell_even_just_outside_the_table() -> None:

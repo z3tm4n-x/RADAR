@@ -13,9 +13,10 @@ from unittest.mock import Mock
 import pytest
 
 from radar.core.products import SpectrumProduct
+from radar.core.profiles import ERB_PROJECT_PROFILES, MethodologyProfile
 from radar.core.spectra import ParticleSpecies, ShieldingDescriptor
 from radar.core.types import AssessmentMode, RadiationSource, SpectrumOrdinateBasis
-from radar.data.audit import DataAuditReport
+from radar.data.audit import DataAuditReport, DataAuditScope
 from radar.shielding.hze_policy import (
     CatimaHzeTransportOptions, HzeTransportOptions, SrimHzeTransportOptions,
 )
@@ -187,7 +188,7 @@ def test_native_runner_keeps_canonical_kp_three_and_freezes_inputs(monkeypatch: 
         ))
 
     monkeypatch.setattr(runner, "execute_stage4_reference_case", execute)
-    monkeypatch.setattr(runner, "_runtime_input_hashes", lambda: {"synthetic.py": "a"*64})
+    monkeypatch.setattr(runner, "_runtime_input_hashes", lambda profile: {"synthetic.py": "a"*64})
     report: Any = runner.run_stage4_reference_validation(
         scenarios=runner.STAGE4_REFERENCE_SCENARIOS[:2], modes=(AssessmentMode.CUMULATIVE,),
         audit_provider=_clean_ost_audit, hze_transport=selected, progress=messages.append,
@@ -199,6 +200,52 @@ def test_native_runner_keeps_canonical_kp_three_and_freezes_inputs(monkeypatch: 
     assert report["hze_transport"]["dataset_sha256"] == selected.dataset.sha256
     assert all(case["native_zero_numeric_identities_pass"] for case in report["cases"])
     assert not report["release_gate"]["report_eligible_for_normative_export"]
+
+
+@pytest.mark.parametrize("name,profile", ERB_PROJECT_PROFILES.items())
+def test_current_erb_matrix_uses_selected_config_audit_and_inputs(
+    name: str, profile: MethodologyProfile, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selected = catima_options()
+    audit = replace(_clean_ost_audit(), scope=DataAuditScope.for_profile(profile))
+    audit_fn = Mock(return_value=audit)
+    monkeypatch.setattr(runner, "audit_normative_resources", audit_fn)
+    execute = Mock(return_value=_fake_execution())
+    monkeypatch.setattr(runner, "execute_stage4_reference_case", execute)
+    report: Any = runner.run_stage4_reference_validation(
+        scenarios=runner.STAGE4_REFERENCE_SCENARIOS[:1], modes=(AssessmentMode.CUMULATIVE,),
+        profile=profile, hze_transport=selected,
+    )
+    audit_fn.assert_called_once_with(strict=True, scope=audit.scope, hze_transport=selected)
+    assert execute.call_args.args[0].methodology.profile is profile
+    assert report["normative_data_audit"]["profile"] == profile.value
+    assert report["cases"][0]["inputs"]["methodology_profile"] == profile.value
+    paths = report["implementation_and_input_sha256"]
+    assert len([p for p in paths if p.endswith(".asc")]) == (4 if name == "AE8/AP8" else 0)
+    assert not any(p.endswith(("hze_si_let.csv", "ost_appendix_a_tables.json")) for p in paths)
+    assert not report["release_gate"]["report_eligible_for_normative_export"]
+
+
+def test_legacy_source_grid_hashes_still_pin_ost_resources() -> None:
+    assert runner._runtime_input_hashes() == runner._runtime_input_hashes(
+        MethodologyProfile.OST_134_1044_2007,
+    )
+
+
+def test_mismatched_audit_and_non_target_profiles_cannot_be_reported() -> None:
+    forbidden = Mock(side_effect=AssertionError("No calculation"))
+    with pytest.raises(ValueError, match="audit does not match"):
+        runner.run_stage4_reference_validation(
+            profile=MethodologyProfile.OST_WITH_IRENE_ERB,
+            case_executor=forbidden, audit_provider=_clean_ost_audit,
+        )
+    with pytest.raises(ValueError, match="Stage-4 requires"):
+        runner.run_stage4_reference_validation(
+            profile=MethodologyProfile.OST_WITH_AE8_AP8_ERB, case_executor=forbidden,
+        )
+    with pytest.raises(SystemExit):
+        runner.main(["--erb-model", "AE8/AP8", "--erb-model", "AE9/AP9"])
+    forbidden.assert_not_called()
 
 
 def test_native_selection_refuses_custom_executor_or_changing_code(monkeypatch: pytest.MonkeyPatch) -> None:

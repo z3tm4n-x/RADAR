@@ -1,4 +1,4 @@
-"""Reproduce the OST ERB orbit-grid ladder and independent adaptive comparison.
+"""Check ERB sampling: current engineering models or the historical OST ladder.
 
 The dense grid is a numerical comparator, not a physical reference. One ERB
 source calculation yields both requested statistics, without applying shielding.
@@ -15,8 +15,13 @@ from math import isfinite
 from pathlib import Path
 from typing import Any
 
+from radar.core.profiles import ERB_PROJECT_PROFILES
 from radar.core.spectrum_ops import integrate_differential_spectrum_finite_upper_bound
 from radar.core.types import AssessmentMode, Particle, RadiationProductKind
+from radar.core.units import Unit
+from radar.erb.constants import ERB_SECONDS_PER_YEAR
+from radar.erb.irene import IreneErbModel, irene_steps
+from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
 from radar.erb.model import ErbModelInput, OstErbModel
 from radar.erb.refinement import ErbRefinement
 from radar.erb.trajectory import ErbTimeTrack, recommended_erb_steps
@@ -253,8 +258,79 @@ def check_orbit(scenario: Stage4ReferenceScenario, policy: ErbRefinement) -> Rec
             "runs": runs, "comparisons": comparisons}
 
 
+def check_engineering_orbit(
+    scenario: Stage4ReferenceScenario, name: str, *, map_scale: int = 1,
+) -> Record:
+    """Keep energy nodes fixed; refine both map angles or the same IRENE time window."""
+    profile = ERB_PROJECT_PROFILES[name]
+    # PEAK enables IRENE's extra peak probes. Neither model includes them in its mean.
+    config = build_stage4_reference_config(scenario, AssessmentMode.PEAK, profile=profile)
+    model = build_pipeline_source_models(config).erb_model
+    inputs = ErbModelInput(config, build_calculation_solar_activity(config))
+    seconds = config.mission.lifetime_years * ERB_SECONDS_PER_YEAR
+    refined: McIlwainAe8Ap8ErbModel | IreneErbModel
+    if isinstance(model, McIlwainAe8Ap8ErbModel):
+        model = replace(model, anomaly_samples=map_scale * model.anomaly_samples,
+                        node_samples=map_scale * model.node_samples)
+        refined = replace(model, anomaly_samples=2 * model.anomaly_samples,
+                          node_samples=2 * model.node_samples)
+    elif isinstance(model, IreneErbModel) and map_scale == 1:
+        refined = replace(model, steps_per_orbit=2 * irene_steps(config.orbit))
+    else:
+        raise ValueError("Expected the selected engineering ERB model.")
+    runs: Record = {}
+    for level, current in (("base", model), ("double", refined)):
+        result = current.calculate(inputs)
+        products = {(p.spectrum.particle, p.kind): p.spectrum for p in result.products}
+        particles = (Particle.PROTON, Particle.ELECTRON)
+        expected = {(p, k) for p in particles for k in (*KINDS, RadiationProductKind.MEAN_FLUX)}
+        if products.keys() != expected or len(products) != len(result.products):
+            raise ValueError("Incomplete or duplicated ERB product roster.")
+        spectra: Record = {}
+        for particle in particles:
+            mean = products[particle, RadiationProductKind.MEAN_FLUX]
+            for kind in KINDS:
+                s = products[particle, kind]
+                peak = kind is RadiationProductKind.MAXIMUM_FLUX
+                if (s.x != mean.x or s.bin_edges != mean.bin_edges
+                        or mean.y_unit != Unit.DIFFERENTIAL_FLUX
+                        or s.y_unit != (Unit.DIFFERENTIAL_FLUX if peak else Unit.DIFFERENTIAL_FLUENCE)
+                        or s.mission_duration_s != (None if peak else seconds)
+                        or (not peak and s.y != tuple(v * seconds for v in mean.y))):
+                    raise ValueError("Inconsistent ERB grid, units or mission scaling.")
+                params = dict(s.transformation_chain[0].parameters)
+                supported = True  # IRENE supplies every flux row, independent of Lm(90°).
+                if isinstance(current, McIlwainAe8Ap8ErbModel):
+                    supported = (params["radbelt_trace_support"] == "covered"
+                                 and "radbelt_unavailable_bins_zero_based" not in params
+                                 and not any(int(v) for k, v in params.items()
+                                             if k.endswith(("_outside_last_row", "_rising_pairs"))))
+                spectra[f"{particle.value} {kind.value}"] = {
+                    "x": s.x, "y": s.y, "edges": s.bin_edges, "unit": s.y_unit.value,
+                    "integral": s.integral_conserved(), "support_complete": supported,
+                    "sampling": params, "incomplete_reasons": s.incomplete_reasons,
+                }
+        runs[level] = {"spectra": spectra, "metadata": dict(result.method_metadata)}
+    differences = {}
+    for key, a in runs["base"]["spectra"].items():
+        b = runs["double"]["spectra"][key]
+        if a["edges"] != b["edges"]:
+            raise ValueError("Incompatible ERB energy bins.")
+        pair = compare(a, b)
+        if a["integral"] == b["integral"] == 0:
+            pair["below_one_percent"] = None
+        differences[key] = pair
+    return {"profile": profile.value, "version": model.metadata.version,
+            "orbit": asdict(config.orbit), "mission": asdict(config.mission), "kp": config.kp,
+            "runs": runs, "comparisons": differences}
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--erb-model", type=str.upper, choices=tuple(ERB_PROJECT_PROFILES),
+                        action="append", help="Double sampling of a current model before shielding")
+    parser.add_argument("--map-scale", type=int, choices=(1, 2, 4, 8), default=1,
+                        help="Initial multiple of each AE8/AP8 map grid dimension")
     parser.add_argument("--orbit", choices=SCENARIOS, help="Default: all three Stage-4 orbits")
     parser.add_argument("--workers", type=int, default=1, help="Worker count for checks")
     parser.add_argument("--track-longitude-deg", type=float, help=(
@@ -266,6 +342,22 @@ def main(argv: list[str] | None = None) -> None:
     if args.output.exists() or args.workers < 1:
         parser.error("Provide a new output path and a positive worker count.")
     names = [args.orbit] if args.orbit else list(SCENARIOS)
+    if args.map_scale != 1 and args.erb_model != ["AE8/AP8"]:
+        parser.error("--map-scale is only available for AE8/AP8.")
+    if args.erb_model:
+        if len(args.erb_model) != 1 or args.track_longitude_deg is not None or args.workers != 1:
+            parser.error("Choose one model; --track-longitude-deg and --workers are OST only.")
+        name = args.erb_model[0]
+        write_new_json_report(args.output, {
+            "schema": "radar.stage4.engineering_erb_sampling.v1", "radar_version": __version__,
+            "status": "INCOMPLETE", "normative_export_allowed": False,
+            "metric": "abs(base-double)/double*100; <1% for integral AND all nodes",
+            "scope": "on orbit only, fixed energies; no mission or physical qualification",
+            "cases": {orbit: check_engineering_orbit(
+                SCENARIOS[orbit], name, map_scale=args.map_scale,
+            ) for orbit in names},
+        })
+        return
     if args.track_longitude_deg is None:
         policy = ErbRefinement(workers=args.workers)
         schema = "radar.stage4.erb_sampling.v2"

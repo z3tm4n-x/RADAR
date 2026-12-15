@@ -23,7 +23,7 @@ from radar.core.result import (
 )
 from radar.core.types import AssessmentMode, Particle, RadiationSource
 from radar.core.units import Unit
-from radar.model_registry import SourceModelRegistration, source_model_bundle_for_selection
+from radar.model_registry import SourceModelRegistration, source_model_bundle_for_selection, verify_erb_runtime
 from radar.pipelines.dose import (
     DosePipelineIncompleteError,
     DosePipelineResult,
@@ -831,12 +831,7 @@ def execute_calculation(
     transport model never grants normative release.
     """
 
-    if config.methodology.profile is MethodologyProfile.OST_WITH_IRENE_ERB:
-        # Fail before the expensive SEP/GCR calculations. The CLI adapter also
-        # verifies its files at actual use (including direct ERB-only runs).
-        from radar.erb.irene_cli import verify_installation
-
-        verify_installation()
+    verify_erb_runtime(config)
 
     selected = resolve_hze_transport(
         srim_hze=srim_hze, hze_transport=hze_transport, profile=config.methodology.profile,

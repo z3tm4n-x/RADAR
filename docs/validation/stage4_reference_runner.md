@@ -1,8 +1,8 @@
 # Stage 4 reference spectrum runner
 
 `radar.validation.stage4_spectra` is the long-running diagnostic runner for the
-approved Stage-4 matrix. It executes the normal OST 134-1044-2007 SEP, GCR and
-ERB pipelines for:
+approved Stage-4 matrix. It executes OST 134-1044-2007 SEP/GCR and the selected
+ERB pipeline for:
 
 - LEO: 400/400 km, 51.6 degrees;
 - GEO: 35786/35786 km, 0 degrees;
@@ -16,12 +16,26 @@ GEO SRIM/CATIMA runtime checks used Kp=4 and must not be treated as identical
 inputs when comparing this matrix. No source, orbit or transport formula is
 changed by this runner.
 
-Run the complete six-case matrix from the repository root:
+Run a separate six-case matrix for each engineering model from the repository
+root. Use the same CATIMA bundle for both. AE8/AP8 requires local SpacePy/IRBEM;
+AE9/AP9 requires the local IRENE installation and `RADAR_IRENE_HOME`. See
+[offline setup](../../README.md). Each report needs a new path.
 
 ```powershell
 .venv\Scripts\python.exe -m radar.validation.stage4_spectra `
-  --output outputs\validation\stage4-spectrum-reference.json
+  --erb-model AE8/AP8 --output outputs\validation\stage4-ae8.json.gz
+.venv\Scripts\python.exe -m radar.validation.stage4_spectra `
+  --erb-model AE9/AP9 --output outputs\validation\stage4-ae9.json.gz
 ```
+
+Unlike `radar init`, the reference runner preserves the historical OST
+Appendix A matrix **when the option is omitted**, for replay of the archived
+commands below. This is not the AE8/AP8 v5 calculation. The profile controls
+the recorded inputs, runtime model, audit scope and bundled resource hashes.
+An audit from a different profile is rejected. Do not edit the runtime code
+or bundled data while a matrix is running: the runner compares hashes at both ends.
+The AE9/AP9 matrix tests the normal ten-orbit Mean path, not a mission-wide
+scenario. Neither profile grants normative release.
 
 The output is deterministic for a fixed program and data release: it contains
 no timestamp, elapsed time or host-dependent path. A smaller developer smoke

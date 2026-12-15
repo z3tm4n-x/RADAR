@@ -47,7 +47,9 @@ def test_selection_persistence_audit_and_no_implicit_fallback(monkeypatch):
     ost = config(profile=MethodologyProfile.OST_134_1044_2007)
     assert isinstance(source_model_instances_for_config(ost)[2], OstErbModel)
     paths = normative_resource_paths_for_profile
-    assert paths(PROFILE) == paths(old) - {"erb/igrf14coeffs.txt"}
+    assert paths(PROFILE) == paths(old) - {
+        "erb/igrf14coeffs.txt", "stopping/hze_al_range.csv", "stopping/hze_si_let.csv",
+    }
     assert "erb/ost_appendix_a_tables.json" not in paths(PROFILE)
     with pytest.raises(ValueError, match="does not match"):
         calculate_erb_pipeline(ost, model)
@@ -182,6 +184,27 @@ CONTROL_CASES = (
     (36000, 0, 10, 0., 3557837.297165, 38644072.23420, (1800, 1800, 1800)),
     (42000, 51.7, 3, 0., 9118.377660573, 7293093.013618, (933, 935, 1052)),
 )
+
+
+def test_sampling_transport_matches_direct_operator_for_both_modes(monkeypatch):
+    from scripts import check_ae8_transport as al
+
+    tracks = (_track(JC60, 2.), _track(GSFC70, 2.))
+    monkeypatch.setattr(lm, "historical_tracks", lambda _: tracks)
+    model = McIlwainAe8Ap8ErbModel(anomaly_samples=1, node_samples=1)
+    _, peak, fluence = model.calculate(ErbModelInput(config())).spectra[:3]
+    tables = al.load_normative_shielding_tables(include_hze=False)
+    grid = dict(x=(2., 12., 50.), bin_edges=(1., 5., 25., 100.))
+    a = replace(peak, **grid, y=(1., 0., 2.))
+    b = replace(fluence, **grid, y=(0., 2.e7, 1.e8))
+    matrix = al._response(a, .01, tables)
+    for spectrum in (a, b):
+        assert al._behind(spectrum, 0., tables, ()).y == spectrum.y
+        out = al._behind(spectrum, .01, tables, matrix)
+        direct = al.protons(spectrum=spectrum, tables=tables, thickness_g_cm2=.01)
+        assert any(direct.secondary.y)
+        np.testing.assert_allclose(al._fold(spectrum, matrix), direct.secondary.y, rtol=1e-10)
+        np.testing.assert_allclose(out.y, direct.total.y, rtol=1e-10)
 
 
 @pytest.mark.skipif(find_spec("spacepy") is None, reason="optional local SpacePy/IRBEM")

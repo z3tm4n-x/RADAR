@@ -11,13 +11,16 @@ from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
 
+from radar.calculation_protocol import erb_model_title
 from radar.core.constants import DEFAULT_KP, DEFAULT_SEP_EXCEEDANCE_PROBABILITY
 from radar.core.profiles import (
     DEFAULT_CATIMA_PROFILES, DEFAULT_ENGINEERING_PROFILE, DEFAULT_METHODOLOGY_PROFILE,
+    ERB_PROJECT_PROFILES, MethodologyProfile,
 )
 from radar.core.project import (
     CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig, ShieldingConfig,
 )
+from radar.erb.irbem import IrbemError
 from radar.erb.irene_cli import IreneError
 from radar.core.result import InputDataInfo
 from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, SolarActivityLevel
@@ -30,6 +33,12 @@ from radar.shielding.hze_policy import CatimaHzeTransportOptions, SrimHzeTranspo
 from radar.spectral_coverage import COVERAGE_TABLE_ID
 
 _GEO_ALTITUDE_KM = 35786.0
+
+# Never reinterpret commands saved before --erb-model existed.
+_LEGACY_PROFILES = {
+    "ost": DEFAULT_METHODOLOGY_PROFILE,
+    "engineering": DEFAULT_ENGINEERING_PROFILE,
+}
 
 _SOLAR_CYCLE_LEVEL_TITLES: dict[SolarActivityLevel, str] = {
     SolarActivityLevel.MINIMUM: "минимальный уровень цикла",
@@ -118,11 +127,17 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SEP_EXCEEDANCE_PROBABILITY,
         help="вероятность превышения потока СКЛ; по умолчанию 0.1",
     )
-    init_parser.add_argument(
-        "--profile",
-        choices=("ost", "engineering"),
-        default="ost",
-        help="ost — ОСТ 134-1044-2007; engineering — ЕРПЗ по локальной IRENE AE9/AP9",
+    belts = init_parser.add_mutually_exclusive_group()
+    belts.add_argument(
+        "--erb-model",
+        action="append",
+        type=str.upper,
+        choices=tuple(ERB_PROJECT_PROFILES),
+        help="ЕРПЗ: AE9/AP9 в локальной IRENE (по умолчанию) или "
+             "оригинальные карты AE8/AP8 RADBELT. СКЛ и ГКЛ — по ОСТ в обоих вариантах.",
+    )
+    belts.add_argument(
+        "--profile", action="append", choices=tuple(_LEGACY_PROFILES), help=argparse.SUPPRESS,
     )
     init_parser.add_argument(
         "--assessment-mode",
@@ -177,13 +192,12 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     init_parser.add_argument(
         "--ost-erb-longitude-deg",
         type=float,
-        help="ЕРПЗ ОСТ: начальная восточная долгота узла в градусах; "
-             "выбирает 10 последовательных витков по Е.1 вместо сетки 48×36",
+        help=argparse.SUPPRESS,
     )
     init_parser.add_argument(
         "--ost-erb-steps-per-orbit",
         type=int,
-        help="ЕРПЗ ОСТ: отрезков за виток, с --ost-erb-longitude-deg; по умолчанию по Е.1",
+        help=argparse.SUPPRESS,
     )
     init_parser.add_argument(
         "--kp",
@@ -241,7 +255,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
 
     scenario = subparsers.add_parser(
-        "irene", help="сценарий ЕРПЗ до и за защитой, по проекту engineering",
+        "irene", help="сценарий ЕРПЗ до и за защитой для проекта AE9/AP9",
     )
     scenario.add_argument("input", type=Path, help="файл проекта RADAR")
     runs = scenario.add_mutually_exclusive_group(required=True)
@@ -341,6 +355,13 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         Unit.RAD_PER_SECOND if assessment_mode is AssessmentMode.PEAK else Unit.RAD
     )
 
+    if len(args.erb_model or args.profile or []) > 1:
+        raise ValueError("Укажите одну модель ЕРПЗ: AE8/AP8 или AE9/AP9.")
+    profile = DEFAULT_ENGINEERING_PROFILE
+    if args.erb_model:
+        profile = ERB_PROJECT_PROFILES[args.erb_model[0]]
+    elif args.profile:
+        profile = _LEGACY_PROFILES[args.profile[0]]
     return CalculationConfig(
         mission=MissionConfig(
             launch_year=args.launch_year,
@@ -349,13 +370,7 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
             sep_exceedance_probability=args.sep_exceedance_probability,
         ),
         orbit=orbit,
-        methodology=MethodologyConfig(
-            profile=(
-                DEFAULT_ENGINEERING_PROFILE
-                if args.profile == "engineering"
-                else DEFAULT_METHODOLOGY_PROFILE
-            ),
-        ),
+        methodology=MethodologyConfig(profile=profile),
         shielding=shielding,
         kp=args.kp,
         ost_erb_longitude_deg=args.ost_erb_longitude_deg,
@@ -373,6 +388,7 @@ def _run_init_command(args: argparse.Namespace) -> int:
     project_file = save_project_file(args.output, config)
 
     print(f"Файл проекта RADAR создан: {args.output}")
+    print(f"ЕРПЗ: {erb_model_title(config.source_model_selection.erb_model_family)}")
     print(f"Версия схемы: {project_file.schema_version}")
     print(f"Дата создания: {project_file.created_at}")
     return 0
@@ -415,6 +431,8 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
+    family = project_file.calculation_config.source_model_selection.erb_model_family
+    print(f"ЕРПЗ: {erb_model_title(family)}")
     _print_ost_erb_coverage(project_file)
     print("Протоны: CATIMA (Al и Si), без нормативного допуска.")
     if project_file.hze_transport is not None:
@@ -481,8 +499,13 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     )
     print(f"Толщины защиты, г/см²: {thicknesses}")
     print(f"Методика: {config.methodology.profile.value}")
-    if config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
-        print("ЕРПЗ: IRENE AE9/AP9 Mean, инженерная оценка без нормативного допуска.")
+    print(f"ЕРПЗ: {erb_model_title(config.source_model_selection.erb_model_family)}")
+    if config.methodology.profile in ERB_PROJECT_PROFILES.values():
+        print("Инженерная оценка без нормативного допуска.")
+    if config.methodology.profile is MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN:
+        if config.assessment_mode is AssessmentMode.PEAK:
+            print("Пик ЕРПЗ: огибающая AP8MIN и AE8MAX, не одновременный спектр.")
+    elif config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
         if config.assessment_mode is AssessmentMode.PEAK:
             print("Пик ЕРПЗ: огибающая Mean за первые 10 витков, не экстремум за САС.")
             print("Максимумы разных энергий могут приходиться на разные моменты.")
@@ -708,7 +731,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BrokenExecutor as exc:
         print(f"Ошибка RADAR: прерван параллельный расчёт: {exc}. Повторите с --workers 1.", file=sys.stderr)
         return 1
-    except (ValueError, BadZipFile, OSError, IreneError) as exc:
+    except (ValueError, BadZipFile, OSError, IreneError, IrbemError) as exc:
         print(f"Ошибка RADAR: {exc}", file=sys.stderr)
         return 1
 

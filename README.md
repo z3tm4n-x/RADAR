@@ -6,8 +6,8 @@ RADAR — Radiation Analysis and Design Assessment Resource.
 
 ## Базовые методические решения
 
-- Нормативный профиль и совместимый режим по умолчанию: ОСТ 134-1044-2007.
-- Основной инженерный профиль: IRENE AE9/AP9 для ЕРПЗ, ОСТ для СКЛ и ГКЛ.
+- Выбор ЕРПЗ при создании проекта: **AE9/AP9 (IRENE)** или **оригинальные AE8/AP8 (RADBELT)**.
+- СКЛ и ГКЛ в обоих вариантах — по ОСТ 134-1044-2007.
 - САС: только целое число лет.
 - Единица дозы: рад.
 - Геомагнитный индекс по умолчанию: Kp = 3.
@@ -18,6 +18,24 @@ RADAR — Radiation Analysis and Design Assessment Resource.
   диагностика, а входом будущего протонного расчёта ОРЭ служит энергетический спектр.
 - Экспорт требований: XLSX.
 - Графики в XLSX-файл требований не добавляются.
+
+## Выбор модели ЕРПЗ
+
+| Параметр `init` | Что рассчитывается | Требуется локально |
+|---|---|---|
+| `--erb-model AE9/AP9` (по умолчанию) | IRENE Mean | IRENE 1.58.001 |
+| `--erb-model AE8/AP8` | Четыре исходные карты RADBELT, L Мак-Илвейна, JC60 и GSFC 12/66 | SpacePy 0.8.0 с IRBEM |
+
+Параметр `--assessment-mode` независимо выбирает пик или флюенс. Оба расчёта
+автономны. Отсутствие нужной модели останавливает расчёт, подстановки другой нет.
+Выбор по умолчанию относится к `radar init`: сохранённые профили не меняются.
+Прежний `--profile engineering` означает IRENE; `--profile ost` воспроизводит
+архивный расчёт по приложениям А, Д, Е, **не** оригинальные карты RADBELT.
+
+В п. 5.1 ОСТ названы AE8 и AP8. На с. 93 пояснено, что таблицы приложения А
+содержат **дифференциальные** потоки, а для протонов при L ≤ 1,5 внесены
+уточнения. Не обозначайте ни один из двух инженерных вариантов как расчёт
+ЕРПЗ по приложению А. Таблицы COSRAD не используются.
 
 ## Статус
 
@@ -48,7 +66,7 @@ RADAR — Radiation Analysis and Design Assessment Resource.
 
 ### Расчёт с CATIMA и повторный запуск
 
-В профилях `ost` и `engineering` команда `run` использует [CATIMA](docs/validation/catima_runtime_integration.md)
+В обоих вариантах ЕРПЗ команда `run` использует [CATIMA](docs/validation/catima_runtime_integration.md)
 для ТЗЧ СКЛ и ГКЛ: полное торможение в Al, электронная ЛПЭ в Si.
 Статус — **INCOMPLETE**, нормативный выпуск не разрешён. Замены отсутствующих
 данных старыми таблицами или SRIM нет.
@@ -79,23 +97,44 @@ python -m radar show result.radar.json
 для такого пересчёта обязателен отдельный `--output`. Сохранённые статусы
 служат историей расчёта: чтение JSON не разрешает нормативный выпуск.
 
+### Автономный расчёт с исходными картами AE8/AP8
+
+Карты входят в RADAR. Для расчёта L Мак-Илвейна в исторических полях нужен
+локальный пакет `spacepy==0.8.0` с IRBEM (дополнение `.[mcilwain]`).
+[Подготовка автономной установки и проверка полей](docs/validation/erb_orbit_sampling_convergence.md#experimental-mcilwain-profile-v5).
+IRENE и пакет `aep8` для этого варианта не нужны.
+
+```text
+python -m radar init maps.json --erb-model AE8/AP8 --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
+python -m radar run maps.json --output maps-result.json
+python -m radar show maps-result.json --spectral-coverage
+```
+
+Это профиль `ost_with_ae8_ap8_mcilwain` (v5), не старый вариант с IGRF.
+В пиковом режиме выводится огибающая AP8MIN и AE8MAX. В суммарном
+используется средний поток со взвешиванием по активности Солнца.
+За пределами карт неизвестный вклад нельзя считать нулевым.
+**Ограничение точности:** на ВЭО 500/39700 км, 63,4° сетка 48×36 пропускает
+протоны свыше 125,9 МэВ вблизи перигея. Не используйте такие спектры
+для назначения требований. [Проверка сходимости до и за Al](docs/validation/erb_orbit_sampling_convergence.md#v5-stage-4-sampling).
+
 ### Автономный расчёт с IRENE
 
-Для нового проекта укажите `--profile engineering`. Программа запускает локальную
+Для нового проекта укажите `--erb-model AE9/AP9`. Программа запускает локальную
 командную версию IRENE 1.58.001 для Windows x64. Нужен **полный распакованный
 комплект** с каталогами `win64/bin` и `modelData`. RADAR не загружает его из сети.
 В PowerShell укажите свой локальный путь на время текущего сеанса:
 
 ```powershell
 $env:RADAR_IRENE_HOME = 'C:\Models\Irene'
-python -m radar init leo.radar.json --profile engineering --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
+python -m radar init leo.radar.json --erb-model AE9/AP9 --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
 python -m radar run leo.radar.json --output leo-result.radar.json
 python -m radar show leo-result.radar.json
 ```
 
 Для пикового расчёта создайте отдельный проект с `--assessment-mode peak`.
 Уже сохранённый профиль при запуске не меняется. Если локальный комплект
-не прошёл проверку, расчёт прекращается. Для `--profile ost` IRENE не нужна.
+не прошёл проверку, расчёт прекращается. Для `--erb-model AE8/AP8` IRENE не нужна.
 
 **Пока только инженерная оценка, INCOMPLETE.** В `radar run` для ЕРПЗ используются первые
 10 витков. В режиме `peak` выдаётся огибающая карт Mean по энергиям, а не
@@ -104,7 +143,7 @@ python -m radar show leo-result.radar.json
 показала, что такая экстраполяция чувствительна к выбору витков.
 
 Для [сценариев IRENE на весь срок](docs/validation/irene_engineering.md#mission-scenarios)
-используйте отдельную команду. Она читает проект `engineering` и пишет
+используйте отдельную команду. Она читает проект AE9/AP9 и пишет
 **ЕРПЗ до защиты и за каждой толщиной Al из проекта** в новый JSON.
 Флаг `--incident-only` отключает перенос. Обычный `run` не переключается на
 сценарные режимы. Полный расчёт длительной миссии может занять часы.
@@ -147,7 +186,12 @@ python -m radar irene leo.radar.json --scenarios 40 --percentiles 50 90 95 --out
 
 ### Контрольные расчёты
 
-Для ЕРПЗ [сравнение плотности орбитальной сетки](docs/validation/erb_orbit_sampling_convergence.md)
+Две действующие модели можно проверить раздельно на всей
+[матрице этапа 4](docs/validation/stage4_reference_runner.md) с помощью
+`python -m radar.validation.stage4_spectra --erb-model AE8/AP8 --output maps.json.gz`
+и аналогичной команды для `AE9/AP9` с другим выходным файлом.
+
+Для архивного профиля ОСТ [сравнение плотности орбитальной сетки](docs/validation/erb_orbit_sampling_convergence.md)
 проверяет обе частицы, оба режима и каждый энергетический узел на LEO, GEO и HEO.
 В Python для проверки доступен `OstErbModel(refinement=ErbRefinement())`
 из `radar.erb`. Это отдельный диагностический вариант. Без явной долготы
@@ -167,16 +211,7 @@ python -m radar show out.json
 покрытие каждого спектра. При неполном покрытии выводится только известный
 вклад, а не весь поток. [Ограничения Е.3 и проверка до и за Al](docs/validation/ost_erb_decision.md).
 
-Для автономного сравнения есть отдельный экспериментальный профиль
-[`ost_with_ae8_ap8_mcilwain`](docs/validation/erb_orbit_sampling_convergence.md#experimental-mcilwain-profile-v5).
-Он меняет только ЕРПЗ: карты AE8/AP8 остаются в RADAR, а координаты Мак-Илвейна
-вычисляются локально для исторических полей каждой карты. Нужен дополнительный
-пакет `spacepy==0.8.0` с IRBEM. Сетевой сервис, IRENE и отдельная установка
-`aep8` для расчёта не требуются. СКЛ и ГКЛ — по ОСТ, для ТЗЧ можно явно
-подключить CATIMA. Основной профиль ОСТ и прежний AE8/AP8 не переключаются
-автоматически. Результаты нового профиля не предназначены для нормативного выпуска.
-
-[Проверка ОСТ, AE8/AP8 и IRENE на одних траекториях](docs/validation/erb_orbit_sampling_convergence.md#three-model-track-comparison)
+[Проверка ОСТ, исходных карт RADBELT и IRENE на одних траекториях](docs/validation/erb_orbit_sampling_convergence.md#three-model-track-comparison)
 сопоставляет вклады до защиты в одинаковых интервалах энергии. На LEO не хватает
 опорных точек ОСТ, а на HEO сходимость суммы скрывает чувствительность
 высокоэнергетических протонных каналов к шагу выборки.

@@ -1,0 +1,115 @@
+"""Dispatch of the two new-project models and compatibility of historical inputs."""
+
+import pytest
+
+from radar.__main__ import main
+from radar.calculation_protocol import calculation_protocol_text, erb_model_title
+from radar.core.profiles import DEFAULT_CATIMA_PROFILES, MethodologyProfile, SourceModelFamily
+from radar.data.audit import normative_resource_paths_for_profile
+from radar.erb import IreneErbModel, McIlwainAe8Ap8ErbModel, OstErbModel
+from radar.pipelines.execution import build_pipeline_source_models
+from radar.project_io import read_project_file
+
+MISSION = ["--launch-year", "2026", "--lifetime-years", "5"]
+
+
+@pytest.mark.parametrize("mode", ["peak", "cumulative"])
+@pytest.mark.parametrize("name,profile,model", [
+    ("AE8/AP8", MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN, McIlwainAe8Ap8ErbModel),
+    ("AE9/AP9", MethodologyProfile.OST_WITH_IRENE_ERB, IreneErbModel),
+])
+def test_model_choice_round_trip(tmp_path, capsys, mode, name, profile, model):
+    path = tmp_path / "input.json"
+    args = [*MISSION, "--assessment-mode", mode]
+    assert main(["init", str(path), *args, "--erb-model", name.lower()]) == 0
+    assert name in capsys.readouterr().out
+    project = read_project_file(path)
+    cfg = project.calculation_config
+    assert cfg.methodology.profile is profile
+    assert profile in DEFAULT_CATIMA_PROFILES
+    assert isinstance(build_pipeline_source_models(cfg).erb_model, model)
+    selection = cfg.source_model_selection
+    assert selection.sep_model_family is SourceModelFamily.OST_134_1044_2007
+    assert selection.gcr_model_family is SourceModelFamily.OST_134_1044_2007
+    title = erb_model_title(selection.erb_model_family)
+    assert name in title
+    assert "по ОСТ" not in title
+    assert f"ЕРПЗ: {title}" in calculation_protocol_text(cfg)
+    assert main(["show", str(path)]) == 0
+    output = capsys.readouterr().out
+    assert f"ЕРПЗ: {title}" in output
+    assert "CATIMA" in output and "без нормативного допуска" in output
+
+
+@pytest.mark.parametrize("legacy,profile,model", [
+    ("ost", MethodologyProfile.OST_134_1044_2007, OstErbModel),
+    ("engineering", MethodologyProfile.OST_WITH_IRENE_ERB, IreneErbModel),
+])
+def test_legacy_commands_keep_their_implementation(tmp_path, legacy, profile, model):
+    path = tmp_path / "legacy.json"
+    assert main(["init", str(path), *MISSION, "--profile", legacy]) == 0
+    cfg = read_project_file(path).calculation_config
+    assert cfg.methodology.profile is profile
+    assert isinstance(build_pipeline_source_models(cfg).erb_model, model)
+    if legacy == "ost":
+        assert "AE8/AP8" not in calculation_protocol_text(cfg)
+
+
+def test_only_two_public_choices_and_default(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["init", "--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--erb-model {AE8/AP8,AE9/AP9}" in help_text
+    assert "--profile" not in help_text
+    path = tmp_path / "default.json"
+    assert main(["init", str(path), *MISSION]) == 0
+    cfg = read_project_file(path).calculation_config
+    assert cfg.methodology.profile is MethodologyProfile.OST_WITH_IRENE_ERB
+
+
+@pytest.mark.parametrize("args", [
+    ["--erb-model", "COSRAD"],
+    ["--erb-model", "ae8_ap8_mcilwain"],
+    ["--erb-model", "AE8/AP8", "--profile", "engineering"],
+    ["--profile", "ost", "--erb-model", "AE9/AP9"],
+])
+def test_unknown_or_conflicting_selection_does_not_create_project(tmp_path, args):
+    path = tmp_path / "invalid.json"
+    with pytest.raises(SystemExit) as exc:
+        main(["init", str(path), *MISSION, *args])
+    assert exc.value.code == 2
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("flag,a,b", [
+    ("--erb-model", "AE8/AP8", "AE9/AP9"), ("--profile", "ost", "engineering"),
+])
+def test_repeated_option_cannot_silently_switch_models(tmp_path, flag, a, b):
+    path = tmp_path / "conflict.json"
+    assert main(["init", str(path), *MISSION, flag, a, flag, b]) == 1
+    assert not path.exists()
+
+
+def test_missing_irbem_stops_before_transport_and_preserves_input(tmp_path, capsys, monkeypatch):
+    import sys
+
+    path = tmp_path / "input.json"
+    output = tmp_path / "output.json"
+    monkeypatch.setitem(sys.modules, "spacepy", None)
+    monkeypatch.setenv("RADAR_CATIMA_BUNDLE", "not-a-path")
+    assert main(["init", str(path), *MISSION, "--erb-model", "AE8/AP8"]) == 0
+    before = path.read_bytes()
+    assert main(["show", str(path)]) == 0
+    assert main(["run", str(path), "--output", str(output)]) == 1
+    assert "SpacePy" in capsys.readouterr().err
+    assert not output.exists() and path.read_bytes() == before
+
+
+def test_current_models_share_transport_but_only_ae8_uses_the_four_maps():
+    v5 = normative_resource_paths_for_profile(MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN)
+    irene = normative_resource_paths_for_profile(MethodologyProfile.OST_WITH_IRENE_ERB)
+    assert v5 == irene | {"erb/ae8max.asc", "erb/ae8min.asc", "erb/ap8max.asc", "erb/ap8min.asc"}
+    assert not any(name.startswith(("erb/", "stopping/hze_")) for name in irene)
+    assert "Мак-Илвейна" in erb_model_title(SourceModelFamily.AE8_AP8_MCILWAIN)
+    assert "экспериментальный" in erb_model_title(SourceModelFamily.AE8_AP8)

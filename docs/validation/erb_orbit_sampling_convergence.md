@@ -568,10 +568,11 @@ accuracy against measurements or authorize normative export.
 
 ## Experimental McIlwain profile v5
 
-Select `MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN` (project value
+Select `radar init ... --erb-model AE8/AP8` or
+`MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN` (project value
 `ost_with_ae8_ap8_mcilwain`). This is **not** a migration of v4 projects.
-Only the ERB model changes. The OST SEP/GCR pair accepts an explicitly
-selected CATIMA bundle, not SRIM, in this profile. OST release checks
+Only the ERB model changes. The OST SEP/GCR pair uses CATIMA by default
+in this profile, as in AE9/AP9; no SRIM substitution. OST release checks
 are unchanged. Do not mix the following results with the Appendix A/E
 checks or the common-mask IRENE comparisons above.
 
@@ -668,6 +669,82 @@ the selected mode, model version, bundle digest, channel edges and
 coverage. All eight ERB tables per mode were incomplete. Required
 coordinates covered 1432/1728 proton positions for peak, 1425/1728
 for cumulative and 1087/1728 for electrons in both modes.
+
+### V5 Stage 4 sampling
+
+15 December 2026. **INCOMPLETE.** This section concerns only the original
+RADBELT maps in the McIlwain v5 profile. It does not interpret differences
+from COSRAD or Appendix A as accuracy estimates.
+
+All four bundled ASC files matched the members under `radbelt/extern/aep8/`
+of `radbelt-0.1.8-cp312-cp312-win_amd64.whl`, replacing CRLF with LF only.
+The [PyPI release record](https://pypi.org/pypi/radbelt/0.1.8/json) and the
+local 465,888-byte archive agree on SHA256
+`1206e248606cc68b53a5052d9d2c1609d7d0d4736b2a1a38bfa681f571259ccb`.
+To replay offline, pass the local archive to
+`python -m scripts.verify_radbelt_maps PATH_TO_WHEEL`. This does not install
+or execute the wheel. The derived copies have reproducible provenance;
+all four release permissions remain false.
+
+Use the [Stage 4 inputs](stage4_reference_runner.md), including 2026,
+five years and Kp=3. Refine both **mean anomaly and RAAN**. The quantity
+below is 100 × |coarse − fine| / fine for the energy integral over native
+bins, **not** a model error. Positive depths use the proton total (surviving
+primary + secondary) or electron primary. The last column gives the largest
+relative change over the five positive depths and four outputs. The count
+is the number ≥ 1% / number with nonzero denominator. A joint zero is not a pass.
+
+| Orbit and grids | p peak % | p fluence % | e peak % | e fluence % | Behind Al: max %; count |
+|---|---:|---:|---:|---:|---:|
+| LEO 48×36 → 96×72 | 23.075 | 6.573 | 10.654 | 0.486 | 11.894; 13/18 |
+| GEO 48×36 → 96×72 | 0.078 | 0.006 | 0.022 | 0.001 | 0.421; 0/10 |
+| HEO 48×36 → 96×72 | 1.220 | 0.376 | 2.037 | 0.206 | 99.942; 13/18 |
+| LEO 192×144 → 384×288 | 2.387 | 0.057 | 0.827 | 0.051 | 2.055; 7/18 |
+| HEO 192×144 → 384×288 | 0.311 | 0.034 | 0.054 | 0.006 | 6.586; 7/18 |
+| LEO 384×288 → 768×576 | 1.766 | 0.023 | 2.042 | 0.030 | 1.702; 5/18 |
+| HEO 384×288 → 768×576 | 0.549 | 0.002 | 1.726 | 0.002 | 2.180; 1/18 |
+
+Across the last two rows, all 18 nonzero behind-Al **fluence** pairs changed
+by less than 1% (maximum 0.430%). Six of 18 nonzero **peak** pairs still
+failed. This is not permission to promote any of these uniform grids:
+individual channels can be less stable than the integral. The next check
+should resolve local maxima separately from the time weights for fluence.
+Neither refinement fixes map support. In particular, GEO AP8 includes
+nonzero responses outside the last populated L row.
+
+**Why HEO changes so much.** On the 500/39700 km, 63.4° orbit, hold both
+historical fields fixed and vary just one axis. Count AP8MIN positions with
+positive F(>125.89254 MeV) − F(>300 MeV). There are zero at 48×36 and 48×72,
+20 at 96×36 and 40 at 96×72. All positive samples on the 96-point anomaly
+grid occur at indices 1 and 95 (±3.75° mean anomaly), altitude 1086.07 km.
+The coarse grid omits those near-perigee phases. This explains the missing
+four highest bins; extra RAAN samples alone cannot recover them.
+
+At 10 g/cm² a separate direct call to `calculate_erb_proton_shielding_spectrum`
+confirmed the AP8 peak-envelope integral of 2.222805 → 3815.786224 cm⁻² s⁻¹
+(surviving primary: 2.191450 → 3737.760774; secondary: 0.031355 → 78.025451).
+The fluence changed from 645959.512 to 823967811.547 cm⁻². These figures
+describe sampling sensitivity, not prediction bounds. Missing traces remain
+unknown; contour limits and nuclear-data coverage are separate limitations.
+
+**Reproduce.** The first command checks all three orbits. Repeat the second
+for LEO and HEO, using a distinct output name per pair. For the 384×288 →
+768×576 pair use scale 8. The third command accepts multiple JSON inputs.
+
+```text
+python -m scripts.check_erb_sampling --erb-model AE8/AP8 --output outputs/base.json
+python -m scripts.check_erb_sampling --erb-model AE8/AP8 --map-scale 4 --orbit HEO --output outputs/heo4.json
+python -m scripts.check_ae8_transport --output outputs/al.json outputs/base.json outputs/heo4.json
+```
+
+The transport check evaluates the primary reconstruction separately for
+each spectrum. Only the linear secondary term on the same native AP8 bins
+is reused: one unit response per bin per depth. Each positive depth also
+requires agreement with a direct LEO peak calculation in **every secondary
+bin** (relative tolerance 1e−10, zero absolute tolerance). At zero depth
+arrays and temporal units must be unchanged. The output keys contain
+the orbit and SHA256 of the corresponding input report. This is diagnostic
+code, not a change to the operational transport path.
 
 ## Three-model track comparison
 

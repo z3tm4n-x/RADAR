@@ -30,6 +30,19 @@ from radar.solar_activity.model import (
 )
 
 
+def verify_erb_runtime(config: CalculationConfig) -> None:
+    """Fail before the expensive SEP/GCR work, never when opening a saved project."""
+    family = config.source_model_selection.erb_model_family
+    if family is SourceModelFamily.IRENE_AE9_AP9:
+        from radar.erb.irene_cli import verify_installation
+
+        verify_installation()
+    elif family is SourceModelFamily.AE8_AP8_MCILWAIN:
+        from radar.erb.irbem import historical_modules
+
+        historical_modules()
+
+
 @dataclass(frozen=True)
 class SourceModelRegistration:
     """Registered source model class."""

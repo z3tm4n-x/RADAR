@@ -75,6 +75,17 @@ def source_model_family_title(model_family: SourceModelFamily) -> str:
     return _SOURCE_MODEL_FAMILY_TITLES.get(model_family, model_family.value)
 
 
+def erb_model_title(family: SourceModelFamily) -> str:
+    """Name the belt implementation, not just its parent model family."""
+    if family is SourceModelFamily.OST_134_1044_2007:
+        return "ОСТ 134-1044-2007 (приложения А, Д, Е; архивный профиль)"
+    if family is SourceModelFamily.AE8_AP8:
+        return "AE8/AP8 RADBELT (экспериментальный, не таблицы ОСТ)"
+    if family is SourceModelFamily.AE8_AP8_MCILWAIN:
+        return source_model_family_title(family) + " (RADBELT, не таблицы ОСТ)"
+    return source_model_family_title(family)
+
+
 def _title_from_value(titles: dict[str, str], value: str) -> str:
     """Return Russian title for saved value."""
 
@@ -255,6 +266,10 @@ def calculation_protocol_text(config: CalculationConfig) -> str:
             if lines:
                 lines.append("")
             lines.append(current_section)
-        lines.append(f"{entry.parameter}: {entry.value}")
+        # Keep the exact project protocol snapshot readable by older versions.
+        value = entry.value
+        if entry.parameter == "ЕРПЗ":
+            value = erb_model_title(config.source_model_selection.erb_model_family)
+        lines.append(f"{entry.parameter}: {value}")
 
     return "\n".join(lines)

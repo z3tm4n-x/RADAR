@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from math import cos, sin
 from threading import Lock
+from types import ModuleType
 
 import numpy as np
 from numpy.typing import NDArray
@@ -66,22 +67,32 @@ def _geo(samples: tuple[ErbOrbitSample, ...]) -> _Vector:
     return xyz
 
 
-def historical_tracks(samples: tuple[ErbOrbitSample, ...]) -> tuple[Track, Track]:
-    """One JC60 and one GSFC track; no external field or network data."""
-    if not samples:
-        raise ValueError("AE8/AP8 requires a non-empty orbit sample grid.")
+class IrbemError(RuntimeError):
+    """The selected local field solver cannot be loaded."""
+
+
+def historical_modules() -> tuple[ModuleType, ModuleType, ModuleType, ModuleType]:
+    """Load optional dependencies only for an actual McIlwain calculation."""
     try:
         spacepy = import_module("spacepy")
         coordinates = import_module("spacepy.coordinates")
         irbempy = import_module("spacepy.irbempy")
         time = import_module("spacepy.time")
     except (ImportError, OSError, RuntimeError) as exc:
-        raise RuntimeError(
+        raise IrbemError(
             "AE8/AP8 McIlwain requires local SpacePy 0.8.0 with IRBEM "
             "(install radar-radiation[mcilwain]); no fallback to IGRF."
         ) from exc
     if spacepy.__version__ != SPACEPY_VERSION:
-        raise RuntimeError(f"AE8/AP8 McIlwain requires SpacePy {SPACEPY_VERSION}.")
+        raise IrbemError(f"AE8/AP8 McIlwain requires SpacePy {SPACEPY_VERSION}.")
+    return spacepy, coordinates, irbempy, time
+
+
+def historical_tracks(samples: tuple[ErbOrbitSample, ...]) -> tuple[Track, Track]:
+    """One JC60 and one GSFC track; no external field or network data."""
+    if not samples:
+        raise ValueError("AE8/AP8 requires a non-empty orbit sample grid.")
+    spacepy, coordinates, irbempy, time = historical_modules()
 
     xyz = _geo(samples)
 

@@ -1,4 +1,4 @@
-"""Run the diagnostic Stage-4 OST spectrum reference matrix.
+"""Run the diagnostic Stage-4 spectrum matrix (OST SEP/GCR, selected ERB).
 
 The generated report contains calculated numbers, but it is deliberately not
 a numerical gold baseline.  Its purpose is to preserve inputs, contracts,
@@ -21,7 +21,7 @@ import sys
 from typing import cast
 
 from radar.core.products import SpectrumProduct, select_products_for_assessment_mode
-from radar.core.profiles import MethodologyProfile
+from radar.core.profiles import DEFAULT_METHODOLOGY_PROFILE, ERB_PROJECT_PROFILES, MethodologyProfile
 from radar.core.project import (
     CalculationConfig,
     MethodologyConfig,
@@ -60,6 +60,7 @@ from radar.gcr.pipeline_shielding import (
     calculate_gcr_shielding_let_products_for_thickness,
 )
 from radar.gcr.parameters import GCR_ELEMENT_SYMBOLS
+from radar.model_registry import verify_erb_runtime
 from radar.pipelines.erb import ErbPipelineResult, calculate_erb_pipeline
 from radar.pipelines.execution import build_pipeline_source_models
 from radar.pipelines.gcr import GcrPipelineResult, calculate_gcr_pipeline
@@ -244,12 +245,20 @@ Stage4CaseExecutor = Callable[[CalculationConfig], Stage4CaseExecution]
 Stage4AuditProvider = Callable[[], DataAuditReport]
 
 
+def _validate_reference_profile(profile: MethodologyProfile) -> None:
+    if profile is not DEFAULT_METHODOLOGY_PROFILE and profile not in ERB_PROJECT_PROFILES.values():
+        raise ValueError("Stage-4 requires OST SEP/GCR with AE8/AP8, AE9/AP9 or historical OST ERB.")
+
+
 def build_stage4_reference_config(
     scenario: Stage4ReferenceScenario,
     mode: AssessmentMode,
+    *,
+    profile: MethodologyProfile = DEFAULT_METHODOLOGY_PROFILE,
 ) -> CalculationConfig:
     """Build one fixed production-profile input from the approved matrix."""
 
+    _validate_reference_profile(profile)
     dose_quantity = (
         DoseQuantity.ACCUMULATED_DOSE
         if mode is AssessmentMode.CUMULATIVE
@@ -266,7 +275,7 @@ def build_stage4_reference_config(
         shielding=ShieldingConfig(
             thicknesses_g_cm2=STAGE4_REFERENCE_SHIELD_THICKNESSES_G_CM2,
         ),
-        methodology=MethodologyConfig(profile=MethodologyProfile.OST_134_1044_2007),
+        methodology=MethodologyConfig(profile=profile),
         assessment_mode=mode,
         dose_quantity=dose_quantity,
         dose_unit=dose_unit,
@@ -407,11 +416,10 @@ def _zero_erb_shield(
 def execute_stage4_reference_case(
     config: CalculationConfig, *, hze_transport: HzeTransportOptions | None = None,
 ) -> Stage4CaseExecution:
-    """Run the three real OST source/orbit/shielding pipelines for one case."""
+    """Run all three source/orbit/shielding pipelines for one case."""
 
-    if config.methodology.profile is not MethodologyProfile.OST_134_1044_2007:
-        msg = "Stage-4 reference execution requires the OST 134-1044-2007 profile."
-        raise ValueError(msg)
+    _validate_reference_profile(config.methodology.profile)
+    verify_erb_runtime(config)
 
     hze_transport = resolve_hze_transport(
         profile=config.methodology.profile, hze_transport=hze_transport,
@@ -1413,20 +1421,24 @@ def _config_summary(
     }
 
 
-def _default_audit_provider(hze_transport: HzeTransportOptions | None) -> DataAuditReport:
+def _default_audit_provider(
+    profile: MethodologyProfile, hze_transport: HzeTransportOptions | None,
+) -> DataAuditReport:
     return audit_normative_resources(
         strict=True,
-        scope=DataAuditScope.for_profile(MethodologyProfile.OST_134_1044_2007),
+        scope=DataAuditScope.for_profile(profile),
         hze_transport=hze_transport,
     )
 
 
-def _runtime_input_hashes() -> dict[str, str]:
+def _runtime_input_hashes(
+    profile: MethodologyProfile = DEFAULT_METHODOLOGY_PROFILE,
+) -> dict[str, str]:
     """Pin current calculation code and packaged normative data, not machine paths."""
     root = Path(__file__).resolve().parents[1]
     paths = set(root.rglob("*.py"))
     bundled = root / "data" / "normative"
-    selected = normative_resource_paths_for_profile(MethodologyProfile.OST_134_1044_2007)
+    selected = normative_resource_paths_for_profile(profile)
     paths.update(bundled / name for name in (*selected, "integrity_manifest.json"))
     return {f"radar/{path.relative_to(root).as_posix()}": hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted(paths)}
@@ -1434,6 +1446,7 @@ def _runtime_input_hashes() -> dict[str, str]:
 
 def run_stage4_reference_validation(
     *,
+    profile: MethodologyProfile = DEFAULT_METHODOLOGY_PROFILE,
     scenarios: Sequence[Stage4ReferenceScenario] = STAGE4_REFERENCE_SCENARIOS,
     modes: Sequence[AssessmentMode] = STAGE4_REFERENCE_MODES,
     case_executor: Stage4CaseExecutor | None = None,
@@ -1445,15 +1458,18 @@ def run_stage4_reference_validation(
 
     if not scenarios or not modes:
         raise ValueError("Stage-4 reference validation requires at least one scenario and mode.")
+    _validate_reference_profile(profile)
     hze_transport = resolve_hze_transport(
-        profile=MethodologyProfile.OST_134_1044_2007 if case_executor is None else None,
+        profile=profile if case_executor is None else None,
         hze_transport=hze_transport,
     )
     if hze_transport is not None and case_executor is not None:
         raise ValueError("A selected native HZE provider requires the real Stage-4 executor.")
-    runtime_hashes = _runtime_input_hashes() if hze_transport is not None else None
+    runtime_hashes = _runtime_input_hashes(profile) if hze_transport is not None else None
 
-    audit = _default_audit_provider(hze_transport) if audit_provider is None else audit_provider()
+    audit = _default_audit_provider(profile, hze_transport) if audit_provider is None else audit_provider()
+    if audit.scope.profile is not profile:
+        raise ValueError("Stage-4 data audit does not match the selected profile.")
     cases: list[dict[str, object]] = []
     blockers: list[dict[str, object]] = [
         {
@@ -1479,7 +1495,7 @@ def run_stage4_reference_validation(
 
     for scenario in scenarios:
         for mode in modes:
-            config = build_stage4_reference_config(scenario, mode)
+            config = build_stage4_reference_config(scenario, mode, profile=profile)
             case_id = f"{scenario.name.lower()}_{mode.value}"
             if progress is not None:
                 progress(f"Starting {case_id}")
@@ -1716,7 +1732,7 @@ def run_stage4_reference_validation(
         tuple(scenarios) == STAGE4_REFERENCE_SCENARIOS
         and tuple(modes) == STAGE4_REFERENCE_MODES
     )
-    if runtime_hashes is not None and runtime_hashes != _runtime_input_hashes():
+    if runtime_hashes is not None and runtime_hashes != _runtime_input_hashes(profile):
         raise ValueError("Stage-4 calculation code or packaged inputs changed during execution.")
     return {
         "schema": STAGE4_REFERENCE_REPORT_SCHEMA,
@@ -1743,7 +1759,7 @@ def run_stage4_reference_validation(
         },
         "normative_data_audit": {
             "release_id": audit.release_id,
-            "profile": MethodologyProfile.OST_134_1044_2007.value,
+            "profile": profile.value,
             "strict": True,
             "release_ready": audit.release_ready,
             "error_count": audit.error_count,
@@ -1789,6 +1805,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--erb-model", action="append", type=str.upper, choices=tuple(ERB_PROJECT_PROFILES),
+        help="Choose one current ERB model. Omit only to replay the historical OST matrix.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         help="Write JSON to this path instead of stdout.",
@@ -1817,6 +1837,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--catima-hze-bundle", type=Path)
     parser.add_argument("--catima-hze-sha256")
     arguments = parser.parse_args(argv)
+    if len(arguments.erb_model or []) > 1:
+        parser.error("Choose a single --erb-model per reference report.")
+    profile = (ERB_PROJECT_PROFILES[arguments.erb_model[0]]
+               if arguments.erb_model else DEFAULT_METHODOLOGY_PROFILE)
     if arguments.output is not None and arguments.output.exists():
         raise FileExistsError("Stage-4 output must be a new path; existing reports are preserved.")
     if ((arguments.srim_hze_bundle is None) != (arguments.srim_hze_sha256 is None)
@@ -1834,6 +1858,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.catima_hze_bundle, expected_sha256=arguments.catima_hze_sha256,
         )
     report = run_stage4_reference_validation(
+        profile=profile,
         scenarios=_selected_scenarios(arguments.scenario),
         modes=_selected_modes(arguments.mode),
         hze_transport=hze_transport,
