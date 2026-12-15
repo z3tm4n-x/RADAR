@@ -90,7 +90,7 @@ AE8_AP8_MAP_DATASET_REFS = {
     Particle.ELECTRON: ("erb/ae8min.asc", "erb/ae8max.asc"),
 }
 AE8_AP8_PROVISIONAL_REASON = (
-    "AE8/AP8 RADBELT maps have no retained immutable upstream provenance"
+    "AE8/AP8 RADBELT maps reproduced from radbelt 0.1.8 are not qualified for normative use"
 )
 AE8_AP8_COORDINATE_REASON = (
     "AE8/AP8 uses a common IGRF minimum-B proxy, not McIlwain L with "

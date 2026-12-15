@@ -80,6 +80,46 @@ def test_quarantined_provisional_and_draft_resources_fail_release_gate(
         require_release_eligible_normative_resource(path)
 
 
+@pytest.mark.parametrize("filename", ["ae8min.asc", "ae8max.asc", "ap8min.asc", "ap8max.asc"])
+def test_radbelt_map_passports_do_not_grant_release(filename: str) -> None:
+    from scripts import verify_radbelt_maps as checker
+
+    entry = validate_normative_resource_integrity(f"erb/{filename}")
+    assert entry.status is NormativeResourceStatus.VERIFIED_DERIVED
+    assert entry.source_artifact_sha256 == checker.WHEEL_SHA256
+    assert entry.source_artifact_byte_count == checker.WHEEL_BYTES
+    assert entry.source_ref.endswith(f"radbelt/extern/aep8/{filename}")
+    assert entry.calculation_input and not entry.release_eligible
+
+
+def test_offline_radbelt_verification_limits_normalization_to_line_endings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hashlib import sha256
+    from zipfile import ZipFile
+
+    from scripts import verify_radbelt_maps as checker
+
+    path = tmp_path / "test.whl"
+    expected = {"ae8min.asc", "ae8max.asc", "ap8min.asc", "ap8max.asc"}
+    for changed in (False, True):
+        with ZipFile(path, "w") as archive:
+            for name in sorted(expected):
+                source = Path("src/radar/data/normative/erb", name).read_bytes()
+                if changed and name == "ap8max.asc":
+                    source = b" " + source
+                archive.writestr(f"radbelt/extern/aep8/{name}", source.replace(b"\n", b"\r\n"))
+        with pytest.raises(ValueError, match="pinned"):
+            checker.verify(path)
+        monkeypatch.setattr(checker, "WHEEL_BYTES", path.stat().st_size)
+        monkeypatch.setattr(checker, "WHEEL_SHA256", sha256(path.read_bytes()).hexdigest())
+        if changed:
+            with pytest.raises(ValueError, match="ap8max.asc differs"):
+                checker.verify(path)
+        else:
+            assert set(checker.verify(path)) == expected
+
+
 def test_hze_let_is_quarantined_and_histogram_law_is_explicit() -> None:
     manifest = load_normative_integrity_manifest()
     hze_let = manifest.by_path("stopping/hze_si_let.csv")
