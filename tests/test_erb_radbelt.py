@@ -41,6 +41,20 @@ def test_load_ae8_ap8_radbelt_maps_reads_all_bundled_maps() -> None:
     )
 
 
+@pytest.mark.parametrize("name, expected", [
+    ("AP8MIN", (32124.466796875, 16886.4765625)),
+    ("AP8MAX", (30608.34375, 15999.3212890625)),
+])
+def test_original_ap8_has_no_global_cut_at_l_1_5(name, expected):
+    # NASA radbelt 0.1.8 core.aep8(E, 1.3, 1., 3 or 4), 5 and 30 MeV.
+    # Fix magnetic coordinates here to isolate TRARA from orbit sampling.
+    table = load_ae8_ap8_radbelt_maps()[name]
+    flux = [table.integral_flux_gt_e(l_shell=1.3, b_over_b0=1., energy_mev=e)
+            for e in (5., 30.)]
+    assert flux == pytest.approx(expected, rel=2e-6)
+    assert flux[0] > flux[1] > 0
+
+
 def test_ap8max_integral_flux_matches_radbelt_reference_point() -> None:
     radbelt_map = load_ae8_ap8_radbelt_maps()["AP8MAX"]
 

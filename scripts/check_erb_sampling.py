@@ -259,7 +259,8 @@ def check_orbit(scenario: Stage4ReferenceScenario, policy: ErbRefinement) -> Rec
 
 
 def check_engineering_orbit(
-    scenario: Stage4ReferenceScenario, name: str, *, map_scale: int = 1,
+    scenario: Stage4ReferenceScenario, name: str, *, map_scale: int | None = None, peak_rounds: int = 0,
+    true_anomaly: bool = False,
 ) -> Record:
     """Keep energy nodes fixed; refine both map angles or the same IRENE time window."""
     profile = ERB_PROJECT_PROFILES[name]
@@ -270,11 +271,15 @@ def check_engineering_orbit(
     seconds = config.mission.lifetime_years * ERB_SECONDS_PER_YEAR
     refined: McIlwainAe8Ap8ErbModel | IreneErbModel
     if isinstance(model, McIlwainAe8Ap8ErbModel):
-        model = replace(model, anomaly_samples=map_scale * model.anomaly_samples,
-                        node_samples=map_scale * model.node_samples)
+        if map_scale is not None:
+            model = replace(model, anomaly_samples=map_scale * GRIDS[0][0],
+                            node_samples=map_scale * GRIDS[0][1], peak_rounds=peak_rounds,
+                            true_anomaly=true_anomaly)
+        elif peak_rounds or true_anomaly:
+            raise ValueError("An explicit sampling policy requires --map-scale.")
         refined = replace(model, anomaly_samples=2 * model.anomaly_samples,
                           node_samples=2 * model.node_samples)
-    elif isinstance(model, IreneErbModel) and map_scale == 1:
+    elif isinstance(model, IreneErbModel) and map_scale is None and not peak_rounds and not true_anomaly:
         refined = replace(model, steps_per_orbit=2 * irene_steps(config.orbit))
     else:
         raise ValueError("Expected the selected engineering ERB model.")
@@ -329,8 +334,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--erb-model", type=str.upper, choices=tuple(ERB_PROJECT_PROFILES),
                         action="append", help="Double sampling of a current model before shielding")
-    parser.add_argument("--map-scale", type=int, choices=(1, 2, 4, 8), default=1,
-                        help="Initial multiple of each AE8/AP8 map grid dimension")
+    parser.add_argument("--map-scale", type=int, choices=(1, 2, 4, 8),
+                        help="Override AE8/AP8 defaults: multiple of the old uniform 48x36 grid")
+    parser.add_argument("--peak-rounds", type=int, choices=range(17), default=0,
+                        help="Local peak-only halvings for AE8/AP8 (0: uniform grid)")
+    parser.add_argument("--true-anomaly", action="store_true", help="AE8/AP8 Kepler cell weights")
     parser.add_argument("--orbit", choices=SCENARIOS, help="Default: all three Stage-4 orbits")
     parser.add_argument("--workers", type=int, default=1, help="Worker count for checks")
     parser.add_argument("--track-longitude-deg", type=float, help=(
@@ -342,8 +350,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.output.exists() or args.workers < 1:
         parser.error("Provide a new output path and a positive worker count.")
     names = [args.orbit] if args.orbit else list(SCENARIOS)
-    if args.map_scale != 1 and args.erb_model != ["AE8/AP8"]:
-        parser.error("--map-scale is only available for AE8/AP8.")
+    if (args.peak_rounds or args.true_anomaly) and args.map_scale is None:
+        parser.error("Use --map-scale for custom AE8/AP8 sampling.")
+    if args.map_scale is not None and args.erb_model != ["AE8/AP8"]:
+        parser.error("Map grid settings are only available for AE8/AP8.")
     if args.erb_model:
         if len(args.erb_model) != 1 or args.track_longitude_deg is not None or args.workers != 1:
             parser.error("Choose one model; --track-longitude-deg and --workers are OST only.")
@@ -354,7 +364,8 @@ def main(argv: list[str] | None = None) -> None:
             "metric": "abs(base-double)/double*100; <1% for integral AND all nodes",
             "scope": "on orbit only, fixed energies; no mission or physical qualification",
             "cases": {orbit: check_engineering_orbit(
-                SCENARIOS[orbit], name, map_scale=args.map_scale,
+                SCENARIOS[orbit], name, map_scale=args.map_scale, peak_rounds=args.peak_rounds,
+                true_anomaly=args.true_anomaly,
             ) for orbit in names},
         })
         return

@@ -732,7 +732,7 @@ for LEO and HEO, using a distinct output name per pair. For the 384×288 →
 768×576 pair use scale 8. The third command accepts multiple JSON inputs.
 
 ```text
-python -m scripts.check_erb_sampling --erb-model AE8/AP8 --output outputs/base.json
+python -m scripts.check_erb_sampling --erb-model AE8/AP8 --map-scale 1 --output outputs/base.json
 python -m scripts.check_erb_sampling --erb-model AE8/AP8 --map-scale 4 --orbit HEO --output outputs/heo4.json
 python -m scripts.check_ae8_transport --output outputs/al.json outputs/base.json outputs/heo4.json
 ```
@@ -745,6 +745,82 @@ bin** (relative tolerance 1e−10, zero absolute tolerance). At zero depth
 arrays and temporal units must be unchanged. The output keys contain
 the orbit and SHA256 of the corresponding input report. This is diagnostic
 code, not a change to the operational transport path.
+
+<a id="kepler-grid"></a>
+
+### AE8/AP8: time cells and peak probes, 15 December 2026
+
+The preceding uniform-grid measurements are historical controls. The configured
+RADBELT profile now uses 192 phases × 144 node longitudes (48 × 36 on a circular
+equatorial ring). The v5 fields, ASC maps, energy channels, solar weights and
+transport operators are unchanged. Read the grid and sampling policy from
+the spectrum, not just the source version. No change to OST or IRENE.
+
+For eccentric orbits sample uniformly in true anomaly. Each phase gets the
+elapsed time between its angular half-step boundaries divided by the period.
+Convert each boundary to eccentric anomaly in the correct quadrant, then
+use the positive wrapped difference of M = E − e sin E divided by 2π
+([JPL, §7, equations 7-49 to 7-51](https://spsweb.fltops.jpl.nasa.gov/portaldataops/mpg/MPG_Docs/MPG%20Book/Release/Chapter7-OrbitalMechanics.pdf#page=19)).
+Node longitudes are still equally weighted. A missing trace removes its
+contribution, not its time from the denominator. The joint time fraction is
+for the fields required by the mean. This ensemble is not a propagated
+mission. Circular orbits retain the equal-time calculation exactly.
+
+Peak-only refinement starts at up to four periodic local maxima per
+positive channel. Search a 5 × 5 neighbourhood with half the previous step
+on both axes, nine times. Visit each new angular pair once, trace JC60 only
+and evaluate AP8 MIN and AE8 MAX together. Keep the highest signed density
+in each channel over **all** usable samples. A missing trace cannot clear
+an inverted channel; a negative density cannot seed the search. Extra
+points have no quadrature weight. The two grids use independent searches.
+
+Control: double both axes, same settings and inputs as above. Values are
+absolute relative changes in percent, with the finer grid as denominator.
+For each depth the peak is the transported on-orbit channel envelope, not
+the largest simultaneous integral behind the shield.
+
+| Orbit | p peak | p fluence | e peak | e fluence | Maximum integral change behind Al | Nonzero pairs behind Al |
+|---|---:|---:|---:|---:|---:|---:|
+| LEO | 0.0023 | 0.0572 | 0.0004 | 0.0513 | 0.0520 | 18 |
+| GEO | 0 | 0.0061 | 0 | 0.0010 | 0.0036 | 10 |
+| HEO | 0.0015 | 0.0164 | 0.0015 | 0.0035 | 0.2099 | 18 |
+
+Across 3 orbits × 2 modes × 2 species × 6 depths (including zero),
+58 nonzero integrals changed by less than 1%, 14 joint zeros were not
+scored, and no integral switched between zero and a positive value.
+The zero-depth arrays were identical to the incident arrays. On HEO at
+10 g/cm² the proton fluence changed from 568303535 to 567601653 cm⁻²
+(0.124%, compared with 6.586% on equal-time 192×144 → 384×288). The
+proton peak integral was 3928.978 cm⁻² s⁻¹ on both grids. The weighted
+joint coordinate coverage of the HEO mean was only 95.83% for protons
+and 95.57% for electrons on the working grid.
+
+**Open channel check.** One AP8 MIN peak bin on LEO (15.84893–19.95262 MeV)
+changed by 1.124% incident and 1.086% at 0.01 g/cm². The denser grid found
+a *lower* local maximum: 12.763107 versus 12.906588 cm⁻² s⁻¹ MeV⁻¹.
+NASA RADBELT 0.1.8 core.aep8, model 3, at both channel edges independently
+gives 12.763182 and 12.906590 at TRARA integer coordinate pairs (2820,1668)
+and (2821,1672) respectively. Use L = i/2048 and B/B0 = 1 + j/2048.
+A separate 17 × 17 search with ten halvings on this channel found 12.9066
+on both grids. That diagnostic is not substituted into the reported spectra.
+No other channel exceeded 1% in this matrix. Numerical stability of integrals
+is not full coverage, physical accuracy, or a release decision. **INCOMPLETE.**
+
+**Low L control.** The offline regression also evaluates the original maps
+at 1600 km, geographic latitude 0°, every 6° of longitude. AP8 MIN and MAX
+each have positive 5–30 MeV flux at every point despite L < 1.5. The corresponding
+NASA RADBELT averages are 3884.044 and 3639.004 cm⁻² s⁻¹ for the historical
+fields. No cutoff at 1.5 and no replacement by COSRAD data is justified.
+
+**Repeat offline** with the same CATIMA bundle. Without grid options the
+first command takes the configured project grid and doubles each axis,
+keeping the local search policy fixed. To repeat the old comparison specify
+`--map-scale 1`. Explicit controls also accept `--true-anomaly --peak-rounds 9`.
+
+```text
+python -m scripts.check_erb_sampling --erb-model AE8/AP8 --output outputs/ae8-current.json
+python -m scripts.check_ae8_transport --output outputs/ae8-al.json outputs/ae8-current.json
+```
 
 ## Three-model track comparison
 

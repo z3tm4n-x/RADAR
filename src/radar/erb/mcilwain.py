@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import sqrt
 
 import numpy as np
@@ -15,6 +15,7 @@ from radar.core.profiles import (
     SourceModelMetadata,
 )
 from radar.core.products import SpectrumProduct
+from radar.core.project import OrbitConfig
 from radar.core.types import (
     Particle,
     RadiationProductKind,
@@ -30,6 +31,7 @@ from radar.erb.irbem import (
     DIPOLE_NT,
     SPACEPY_VERSION,
     Track,
+    historical_peak_track,
     historical_tracks,
 )
 from radar.erb.model import (
@@ -46,8 +48,9 @@ from radar.erb.model import (
     _erb_spectrum,
     _ost_erb_solar_max_fraction,
 )
-from radar.erb.orbit import sample_erb_orbit_grid
+from radar.erb.orbit import sample_erb_orbit_grid, sample_erb_orbit_point
 from radar.erb.radbelt import RadbeltAscMap
+from radar.erb.refinement import probe_periodic_peaks
 from radar.erb.resources import load_ae8_ap8_radbelt_maps
 from radar.solar_activity.model import MissionSolarActivity
 
@@ -59,6 +62,14 @@ _EXPERIMENTAL = (
     "Experimental historical AE8/AP8: contour support and per-channel orbit "
     "sampling convergence are not established; not an OST Appendix A result"
 )
+
+
+def engineering_grid(orbit: OrbitConfig) -> tuple[int, int]:
+    """A circular equatorial ensemble samples one longitude ring, not two axes."""
+    if (orbit.perigee_altitude_km == orbit.apogee_altitude_km
+            and orbit.inclination_deg in (0., 180.)):
+        return 48, 36
+    return 192, 144
 
 
 @dataclass(frozen=True)
@@ -78,12 +89,23 @@ class _State:
 
 def _evaluate_map(
     table: RadbeltAscMap, track: Track, edges: tuple[float, ...], *, proton: bool,
+    local: NDArray[np.float64] | None = None,
+    weights: NDArray[np.float64] | None = None,
 ) -> _State:
     """Evaluate native integral thresholds. Unknown samples keep their time weight."""
     valid = track.in_range(AP8_LIMITS if proton else AE8_LIMITS)
     if not len(valid):
         raise ValueError("Empty historical field track.")
+    if weights is not None and (
+        weights.shape != valid.shape or not np.all(weights > 0)
+        or not np.isclose(weights.sum(), 1., atol=1e-12, rtol=0.)
+    ):
+        raise ValueError("Expected normalized positive orbit time weights.")
     widths = np.diff(edges)
+    if local is not None:
+        if local.shape != (len(valid), len(widths)):
+            raise ValueError("Unexpected local RADBELT grid.")
+        local.fill(-np.inf)
     total = np.zeros(len(edges))
     peak = np.full(len(widths), -np.inf)
     rises = 0
@@ -94,21 +116,68 @@ def _evaluate_map(
             l_shell=shell, b_over_b0=float(track.ratio[i]), energies_mev=edges,
         )
         integral = np.array([10.**x if x > 0 else 0. for x in logs])
-        total += integral
+        total += integral if weights is None else integral * weights[i]
         # The outermost populated AP8 proton contour is at scaled L=13516.
         if proton and shell > 13516 / 2048 and integral[0] > 0:
             boundary += 1
         delta = -np.diff(integral)
         rises += int(np.count_nonzero(delta < 0))
         # Never turn an inversion into a positive peak by taking abs.
-        np.maximum(peak, delta / widths, out=peak)
+        density = delta / widths
+        if local is not None:
+            local[i] = density
+        np.maximum(peak, density, out=peak)
     invalid = tuple(np.flatnonzero(peak < 0).tolist()) if valid.any() else ()
     peak[peak < 0] = 0.
-    return _State(track.field, valid, total / len(valid), peak, invalid, rises, boundary)
+    mean = total / len(valid) if weights is None else total
+    return _State(track.field, valid, mean, peak, invalid, rises, boundary)
+
+
+def _merge_peak(states: list[_State]) -> _State:
+    """Pool peak evidence only. A negative pair is not an available zero."""
+    first = states[0]
+    # A batch with no usable trace cannot validate a missing channel.
+    masks = [set(batch.unavailable_peak_bins) for batch in states if batch.count]
+    missing = set.intersection(*masks) if masks else set()
+    return replace(
+        first, valid=np.concatenate([s.valid for s in states]),
+        peak=np.maximum.reduce([s.peak for s in states]),
+        unavailable_peak_bins=tuple(sorted(missing)),
+        rising_pairs=sum(s.rising_pairs for s in states),
+        outside_last_row=sum(s.outside_last_row for s in states),
+    )
+
+
+def _probe_maps(
+    orbit: OrbitConfig, maps: dict[str, RadbeltAscMap], width: int, rounds: int,
+    grid: NDArray[np.float64], initial: tuple[_State, _State], true_anomaly: bool,
+) -> tuple[_State, _State]:
+    # Both peak maps use JC60. AP8MAX uses a different field for the mean only.
+    protons, electrons = [initial[0]], [initial[1]]
+    split = len(_PROTON_EDGES) - 1
+
+    def evaluate(angles: list[tuple[float, float]]) -> NDArray[np.float64]:
+        points = tuple(sample_erb_orbit_point(
+            perigee_km=orbit.perigee_altitude_km, apogee_km=orbit.apogee_altitude_km,
+            inclination_deg=orbit.inclination_deg, argument_of_perigee_deg=orbit.argument_of_perigee_deg,
+            mean_anomaly_rad=None if true_anomaly else m,
+            true_anomaly_rad=m if true_anomaly else None, raan_rad=node,
+        ) for m, node in angles)
+        track = historical_peak_track(points)
+        local = np.empty((len(points), grid.shape[1]))
+        protons.append(_evaluate_map(maps["AP8MIN"], track, _PROTON_EDGES,
+                                     proton=True, local=local[:, :split]))
+        electrons.append(_evaluate_map(maps["AE8MAX"], track, _ELECTRON_EDGES,
+                                       proton=False, local=local[:, split:]))
+        return local
+
+    probe_periodic_peaks(grid, width, rounds, evaluate)
+    return _merge_peak(protons), _merge_peak(electrons)
 
 
 def _coverage(
     required: list[tuple[str, _State]],
+    weights: NDArray[np.float64] | None = None,
 ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
     """Worst-state peak and the weighted mean need not have the same coverage."""
     complete = np.logical_and.reduce([state.valid for _, state in required])
@@ -125,6 +194,8 @@ def _coverage(
         ("radbelt_required_maps", ",".join(name for name, _ in required)),
     ]
     reasons = [AE8_AP8_PROVISIONAL_REASON, _EXPERIMENTAL]
+    if weights is not None:
+        metadata.append(("radbelt_joint_time_fraction", f"{weights[complete].sum():.12g}"))
     for name, state in required:
         prefix = f"radbelt_{name.lower()}"
         metadata.extend((
@@ -154,10 +225,18 @@ class McIlwainAe8Ap8ErbModel:
     anomaly_samples: int = 48
     node_samples: int = 36
     solar_activity: MissionSolarActivity | None = None
+    peak_rounds: int = 0
+    true_anomaly: bool = False
 
     model = "ae8_ap8_mcilwain"
     version = "ae8_ap8_radbelt_mcilwain_v5"
     document = AE8_AP8_RADBELT_DOCUMENT
+
+    def __post_init__(self) -> None:
+        if type(self.peak_rounds) is not int or not 0 <= self.peak_rounds <= 16:
+            raise ValueError("Expected 0 to 16 peak refinement rounds.")
+        if type(self.true_anomaly) is not bool:
+            raise ValueError("Expected a boolean anomaly-grid choice.")
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -168,11 +247,15 @@ class McIlwainAe8Ap8ErbModel:
 
     def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
         orbit = model_input.config.orbit
-        samples = sample_erb_orbit_grid(
+        orbit_grid = sample_erb_orbit_grid(
             perigee_km=orbit.perigee_altitude_km, apogee_km=orbit.apogee_altitude_km,
             inclination_deg=orbit.inclination_deg, argument_of_perigee_deg=orbit.argument_of_perigee_deg,
             anomaly_samples=self.anomaly_samples, node_samples=self.node_samples,
-        ).samples
+            true_anomaly=self.true_anomaly,
+        )
+        samples = orbit_grid.samples
+        weights = (np.tile(orbit_grid.phase_weights, self.node_samples) / self.node_samples
+                   if orbit_grid.phase_weights else None)
         solar = _erb_solar_activity(
             model_input=model_input, configured=self.solar_activity, reference_start_year_override=None,
         )
@@ -184,6 +267,10 @@ class McIlwainAe8Ap8ErbModel:
         if len(jc60.shell) != len(samples) or len(gsfc.shell) != len(samples):
             raise ValueError("Historical tracks must cover the original orbit grid.")
         common = (
+            ("radbelt_grid", f"{self.anomaly_samples}x{self.node_samples}"),
+            ("radbelt_anomaly_grid", "true" if weights is not None else "mean"),
+            ("radbelt_sampling_policy", "kepler_periodic_v1" if self.true_anomaly
+             else "mean_anomaly_periodic_v1"),
             ("radbelt_coordinate_solver", "spacepy_irbem_mcilwain_lm"),
             ("radbelt_spacepy_version", SPACEPY_VERSION),
             ("radbelt_geo_radius_km", str(EARTH_REFERENCE_RADIUS_KM)),
@@ -200,8 +287,9 @@ class McIlwainAe8Ap8ErbModel:
             ("solar_mode", "ost"),
             ("solar_fraction_max", f"{weight:.12g}"),
             ("peak_state", "AP8MIN,AE8MAX"),
-            ("radbelt_mean_denominator", str(len(samples))),
-            ("radbelt_mean_weighting", "known_contributions_over_full_grid"),
+            ("radbelt_mean_denominator", "1" if weights is not None else str(len(samples))),
+            ("radbelt_mean_weighting", "kepler_cell_time_over_full_grid" if weights is not None
+             else "known_contributions_over_full_grid"),
             *common, *solar.metadata,
         ]
         for label, track in (("jc60", jc60), ("gsfc70", gsfc)):
@@ -213,19 +301,36 @@ class McIlwainAe8Ap8ErbModel:
         maps = load_ae8_ap8_radbelt_maps()
         products = []
         integrals = []
-        for particle, edges, prefix, high_field in (
-            (Particle.PROTON, _PROTON_EDGES, "AP8", gsfc),
-            (Particle.ELECTRON, _ELECTRON_EDGES, "AE8", jc60),
+        split = len(_PROTON_EDGES) - 1
+        grid = (np.empty((len(samples), split + len(_ELECTRON_EDGES) - 1))
+                if self.peak_rounds else None)
+        p_min = _evaluate_map(maps["AP8MIN"], jc60, _PROTON_EDGES, proton=True,
+                              local=None if grid is None else grid[:, :split], weights=weights)
+        e_max = _evaluate_map(maps["AE8MAX"], jc60, _ELECTRON_EDGES, proton=False,
+                              local=None if grid is None else grid[:, split:], weights=weights)
+        p_peak, e_peak = p_min, e_max
+        if grid is not None:
+            p_peak, e_peak = _probe_maps(
+                orbit, maps, self.anomaly_samples, self.peak_rounds, grid, (p_min, e_max),
+                weights is not None,
+            )
+            metadata.extend((
+                ("radbelt_peak_rounds", str(self.peak_rounds)),
+                ("radbelt_peak_extra_samples", str(len(p_peak.valid) - len(samples))),
+            ))
+        for particle, edges, prefix, low, high, peak_state in (
+            (Particle.PROTON, _PROTON_EDGES, "AP8", p_min,
+             _evaluate_map(maps["AP8MAX"], gsfc, _PROTON_EDGES, proton=True, weights=weights), p_peak),
+            (Particle.ELECTRON, _ELECTRON_EDGES, "AE8",
+             _evaluate_map(maps["AE8MIN"], jc60, _ELECTRON_EDGES, proton=False, weights=weights),
+             e_max, e_peak),
         ):
-            proton = particle is Particle.PROTON
-            low = _evaluate_map(maps[prefix + "MIN"], jc60, edges, proton=proton)
-            high = _evaluate_map(maps[prefix + "MAX"], high_field, edges, proton=proton)
             for phase, state in (("min", low), ("max", high)):
                 name = f"radbelt_{prefix.lower()}{phase}"
                 metadata.extend(((name + "_field", state.field), (name + "_retained", str(state.count))))
             outputs, integral = self._products(
-                particle, prefix, edges, low, high, weight,
-                model_input.lifetime_years * ERB_SECONDS_PER_YEAR, common,
+                particle, prefix, edges, low, high, peak_state, weight,
+                model_input.lifetime_years * ERB_SECONDS_PER_YEAR, common, weights,
             )
             products.extend(outputs)
             integrals.append(integral)
@@ -239,13 +344,20 @@ class McIlwainAe8Ap8ErbModel:
 
     def _products(
         self, particle: Particle, prefix: str, edges: tuple[float, ...], low: _State,
-        high: _State, weight: float, seconds: float, common: tuple[tuple[str, str], ...],
+        high: _State, peak_state: _State, weight: float, seconds: float,
+        common: tuple[tuple[str, str], ...], weights: NDArray[np.float64] | None,
     ) -> tuple[list[SpectrumProduct], ErbIntegralSpectrum]:
         minimum, maximum = (prefix + "MIN", low), (prefix + "MAX", high)
-        peak = minimum if particle is Particle.PROTON else maximum
+        peak = (minimum[0] if particle is Particle.PROTON else maximum[0], peak_state)
         needed = [item for w, item in ((1 - weight, minimum), (weight, maximum)) if w > 0]
-        mean_meta, mean_reasons = _coverage(needed)
+        mean_meta, mean_reasons = _coverage(needed, weights)
         peak_meta, peak_reasons = _coverage([peak])
+        if self.peak_rounds:
+            peak_meta += (
+                ("radbelt_peak_rule", "periodic_local_maxima_5x5_v1"),
+                ("radbelt_peak_rounds", str(self.peak_rounds)),
+                ("radbelt_peak_extra_samples", str(len(peak_state.valid) - len(low.valid))),
+            )
         if peak[1].unavailable_peak_bins:
             missing = ",".join(map(str, peak[1].unavailable_peak_bins))
             peak_meta += (("radbelt_unavailable_bins_zero_based", missing),)

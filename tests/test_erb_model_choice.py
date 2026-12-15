@@ -113,3 +113,20 @@ def test_current_models_share_transport_but_only_ae8_uses_the_four_maps():
     assert not any(name.startswith(("erb/", "stopping/hze_")) for name in irene)
     assert "Мак-Илвейна" in erb_model_title(SourceModelFamily.AE8_AP8_MCILWAIN)
     assert "экспериментальный" in erb_model_title(SourceModelFamily.AE8_AP8)
+
+
+@pytest.mark.parametrize("scenario,grid", [
+    ("LEO", (192, 144)), ("GEO", (48, 36)), ("HEO", (192, 144)),
+])
+def test_configured_maps_use_checked_grid_in_both_modes(scenario, grid):
+    from radar.core.types import AssessmentMode
+    from scripts.check_erb_sampling import SCENARIOS, build_stage4_reference_config
+
+    for mode in (AssessmentMode.PEAK, AssessmentMode.CUMULATIVE):
+        cfg = build_stage4_reference_config(
+            SCENARIOS[scenario], mode, profile=MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+        )
+        model = build_pipeline_source_models(cfg).erb_model
+        assert isinstance(model, McIlwainAe8Ap8ErbModel)
+        assert (model.anomaly_samples, model.node_samples) == grid
+        assert model.peak_rounds == 9 and model.true_anomaly

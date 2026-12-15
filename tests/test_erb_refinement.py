@@ -8,8 +8,48 @@ import pytest
 from radar.erb import refinement as ref
 from radar.erb.field import ErbFieldLineSample
 from radar.erb.model import OstErbModel
+from radar.erb.orbit import sample_erb_orbit_grid, sample_erb_orbit_point
 from radar.erb.ost_tables import load_ost_erb_appendix_a_tables
 from radar.validation.stage4_spectra import STAGE4_REFERENCE_SCENARIOS
+
+
+def test_kepler_cells_use_elapsed_time_not_equal_angle():
+    orbit = dict(perigee_km=500., apogee_km=39700., inclination_deg=63.4)
+    grid = sample_erb_orbit_grid(**orbit, anomaly_samples=192, node_samples=2, true_anomaly=True)
+    weights = np.array(grid.phase_weights)
+    assert weights.sum() == pytest.approx(1., abs=1e-14)
+    assert 0 < weights.min() == weights[0] < weights[96] == weights.max()
+    radii = np.array([s.radius_km for s in grid.samples[:192]])
+    # Kepler time average of 1/r equals 1/a. Equal angular weights would fail.
+    assert weights @ (1. / radii) == pytest.approx(2. / (radii.min() + radii.max()), rel=3e-4)
+    for j in (0, 3, 96, 191):
+        assert grid.samples[j] == sample_erb_orbit_point(
+            **orbit, raan_rad=0., true_anomaly_rad=j*tau/192,
+        )
+    orbit["apogee_km"] = 500.
+    assert sample_erb_orbit_grid(**orbit) == sample_erb_orbit_grid(**orbit, true_anomaly=True)
+    with pytest.raises(ValueError, match="exactly one"):
+        sample_erb_orbit_point(**orbit, raan_rad=1., true_anomaly_rad=1., mean_anomaly_rad=1.)
+
+
+def test_periodic_peak_probes_use_both_seams_without_repeating_points():
+    seen = set()
+    grid = np.zeros((16, 3))
+    grid[0] = [1., 1., -np.inf]
+
+    def evaluate(points):
+        assert all(0 <= x < tau and 0 <= y < tau for x, y in points)
+        assert len(set(points)) == len(points)
+        assert not seen.intersection(points)
+        seen.update(points)
+        return np.array([[x+y, x-y, -np.inf] for x, y in points])
+
+    ref.probe_periodic_peaks(grid, 4, 3, evaluate)
+    assert (7*tau/8, 7*tau/8) in seen
+    assert (0., 0.) not in seen
+    assert len(seen) > 8
+    for value in (0., -np.inf, -1.):
+        ref.probe_periodic_peaks(np.full_like(grid, value), 4, 3, lambda _: pytest.fail())
 
 
 def _synthetic(monkeypatch, fn, *, valid=True, **kwargs):

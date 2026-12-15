@@ -17,7 +17,7 @@ from radar.core.profiles import (
     expected_source_model_family_for_profile,
 )
 from radar.core.types import RadiationSource
-from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
+from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel, engineering_grid
 from radar.erb.irene import IreneErbModel
 from radar.erb.model import Ae8Ap8ErbModel, OstErbModel
 from radar.erb.trajectory import ErbTimeTrack
@@ -345,6 +345,10 @@ def source_model_instances_for_config(
         SourceModelFamily.AE8_AP8_MCILWAIN,
     ):
         erb_kwargs = {"solar_activity": solar_activity}
+        if config.source_model_selection.erb_model_family is SourceModelFamily.AE8_AP8_MCILWAIN:
+            phases, nodes = engineering_grid(config.orbit)
+            erb_kwargs.update(anomaly_samples=phases, node_samples=nodes,
+                              true_anomaly=True, peak_rounds=9)
         if config.ost_erb_longitude_deg is not None:
             erb_kwargs["trajectory"] = ErbTimeTrack(
                 config.ost_erb_longitude_deg, config.ost_erb_steps_per_orbit,

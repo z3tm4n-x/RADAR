@@ -110,7 +110,8 @@ def _inputs(paths: list[Path], templates: dict[str, Spectrum1D], version: str) -
 
 def run(paths: list[Path]) -> Record:
     cfg = build_stage4_reference_config(SCENARIOS["LEO"], AssessmentMode.PEAK, profile=PROFILE)
-    model = build_pipeline_source_models(cfg).erb_model
+    model = replace(build_pipeline_source_models(cfg).erb_model, anomaly_samples=1,
+                    node_samples=1, peak_rounds=0)
     # Templates supply only the common native bin grid and mode contract. The
     # incident intensities and coverage always come from the supplied reports.
     templates = {f"{p.spectrum.particle.value} {p.kind.value}": p.spectrum

@@ -1,4 +1,4 @@
-"""Bounded periodic refinement for the diagnostic OST M × RAAN ensemble.
+"""Bounded periodic refinement on the ERB M × RAAN ensemble.
 
 The mean uses a partition of the entire torus. Peak-only probes have no
 quadrature weight. Neither convergence nor the sample budget qualifies the
@@ -133,10 +133,10 @@ def _quadrature(
     return total, _relative(residual.sum(axis=0), total), scaled.max(axis=1)
 
 
-def _neighbors(key: _Key, step: int, shape: _Key) -> set[_Key]:
+def _neighbors(key: _Key, step: int, shape: _Key, radius: int = 1) -> set[_Key]:
     x, y = key
-    return {((x+i) % shape[0], (y+j) % shape[1])
-            for i in (-step, 0, step) for j in (-step, 0, step)}
+    offsets = range(-radius * step, (radius + 1) * step, step)
+    return {((x+i) % shape[0], (y+j) % shape[1]) for i in offsets for j in offsets}
 
 
 def _numbers(values: _Vector) -> list[float | None]:
@@ -157,6 +157,56 @@ def _peak_seeds(peaks: _Vector, width: int) -> list[tuple[int, int]]:
         order = np.argsort(-peaks[hits, channel], kind="stable")
         seeds.extend((channel, int(index)) for index in hits[order[:4]])
     return seeds
+
+
+def probe_periodic_peaks(
+    grid: _Vector, width: int, rounds: int, evaluate: Callable[[list[_Angles]], _Vector],
+) -> None:
+    """Search around competing channel maxima without changing the mean grid.
+
+    The callback records all evaluated samples (including missing traces).
+    Negative differences and -inf for missing samples cannot seed a search.
+    Integer keys make the two seams periodic and avoid double counting probes.
+    """
+    if type(rounds) is not int or not 1 <= rounds <= 16:
+        raise ValueError("Periodic peak search requires 1 to 16 rounds.")
+    if grid.ndim != 2 or width < 1 or not len(grid) or len(grid) % width:
+        raise ValueError("Expected a complete rectangular peak grid.")
+    step = 1 << rounds
+    shape = (width * step, (len(grid) // width) * step)
+    tracks = {(c, ((i % width) * step, (i // width) * step))
+              for c, i in _peak_seeds(grid, width)}
+    extra: dict[_Key, _Vector] = {}
+
+    def base(k: _Key) -> bool:
+        return k[0] % step == 0 and k[1] % step == 0
+
+    def values(k: _Key) -> _Vector:
+        if base(k):
+            return grid[k[1] // step * width + k[0] // step]
+        return extra[k]
+
+    for level in range(1, rounds + 1):
+        half = step >> level
+        # Cover the full previous cell to either side, not just its inner half.
+        patches = {k: _neighbors(k, half, shape, radius=2) for _, k in tracks}
+        fresh = sorted({q for patch in patches.values() for q in patch
+                        if not base(q) and q not in extra})
+        if not fresh:
+            break
+        rows = evaluate([(tau * i / shape[0], tau * j / shape[1]) for i, j in fresh])
+        if rows.shape != (len(fresh), grid.shape[1]) or np.isnan(rows).any() or np.isposinf(rows).any():
+            raise ValueError("Invalid ERB peak probe batch.")
+        extra.update(zip(fresh, rows, strict=True))
+        # On a quantized plateau keep the centre, not the smallest longitude.
+        tracks = {(c, max(sorted(patches[k]), key=lambda q: (values(q)[c], q == k)))
+                  for c, k in tracks}
+        # A probe for one channel can discover a stronger peak in another.
+        for c, i in enumerate(rows.argmax(axis=0)):
+            if rows[i, c] > 0 and rows[i, c] > max(
+                (values(k)[c] for channel, k in tracks if channel == c), default=0.,
+            ):
+                tracks.add((c, fresh[i]))
 
 
 def _refine(

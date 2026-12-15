@@ -106,6 +106,10 @@ def _trace_qualifier(metadata: Mapping[str, str]) -> str:
                 f"полный набор карт в {metadata['radbelt_valid_samples']} "
                 f"из {metadata['radbelt_total_samples']} точек"
             )
+            if "radbelt_joint_time_fraction" in metadata:
+                issues.append(f"доля по времени: {float(metadata['radbelt_joint_time_fraction']):.2%}")
+        if "radbelt_peak_extra_samples" in metadata:
+            issues.append(f"уточнение пика: +{metadata['radbelt_peak_extra_samples']} точек")
         if "radbelt_unavailable_bins_zero_based" in metadata:
             issues.append("есть недоступные каналы; нули не являются оценкой потока")
         return " (" + "; ".join(issues) + ")" if issues else ""

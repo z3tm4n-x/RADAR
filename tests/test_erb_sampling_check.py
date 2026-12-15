@@ -39,12 +39,17 @@ def test_engineering_grid_keeps_mode_units_and_refines_the_correct_axis(
         return result(proton), result(electron)
 
     monkeypatch.setattr(mcilwain, "historical_tracks", trace)
+    monkeypatch.setattr(mcilwain, "historical_peak_track", lambda samples: trace(samples)[0])
     monkeypatch.setattr(irene, "run_irene", evaluate)
     monkeypatch.setattr(irene, "irene_steps", lambda orbit: 100)
     monkeypatch.setattr(check, "irene_steps", irene.irene_steps)
     path = tmp_path / "engineering.json"
     check.main(["--output", str(path), "--orbit", "GEO", "--erb-model", name])
-    assert counts == ([48*36, 96*72] if name == "AE8/AP8" else [1000, 2000])
+    if name == "AE8/AP8":
+        assert counts[0] == 48*36 and counts[10] == 96*72
+        assert len(counts) == 20
+    else:
+        assert counts == [1000, 2000]
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert not payload["normative_export_allowed"]
     case = payload["cases"]["GEO"]

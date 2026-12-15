@@ -74,6 +74,73 @@ def _track(field, *shells):
     return map_track(field, np.array(shells, dtype=float), np.full(len(shells), 100.))
 
 
+def test_peak_probes_keep_time_weights_and_separate_missing_traces(monkeypatch):
+    batches = []
+
+    def trace(samples):
+        batches.append(len(samples))
+        shell = np.full(len(samples), 1.3 if len(batches) == 1 else 2.)
+        if len(batches) > 1:
+            shell[0] = np.nan
+        return _track(JC60, *shell), _track(GSFC70, *shell)
+
+    monkeypatch.setattr(lm, "historical_tracks", trace)
+    monkeypatch.setattr(lm, "historical_peak_track", lambda samples: trace(samples)[0])
+    m = McIlwainAe8Ap8ErbModel(anomaly_samples=4, node_samples=3)
+    inputs = ErbModelInput(config())
+    old = m.calculate(inputs)
+    batches.clear()
+    new = replace(m, peak_rounds=3).calculate(inputs)
+    assert len(batches) == 4
+    assert new.integral_spectra == old.integral_spectra
+    for i, s in enumerate(new.spectra):
+        if i not in (1, 4):
+            assert s == old.spectra[i]
+            continue
+        md = dict(s.transformation_chain[0].parameters)
+        assert md["radbelt_peak_extra_samples"] == str(sum(batches[1:]))
+        assert md["radbelt_total_samples"] == str(sum(batches))
+        assert md["radbelt_invalid_samples"] == "3"
+        assert md["radbelt_trace_support"] == "partial_contribution"
+        assert np.all(np.asarray(s.y) >= old.spectra[i].y)
+        assert np.any(np.asarray(s.y) > old.spectra[i].y)
+        assert s.mission_duration_s is None
+
+
+def test_only_invalid_probe_batches_cannot_clear_inverted_channels():
+    class InvertedMap:
+        def log_integral_flux_gt_e(self, **kwargs):
+            return (1., 2., 1.)
+
+    def state(shell):
+        return lm._evaluate_map(InvertedMap(), _track(JC60, shell), (1., 2., 3.), proton=True)
+
+    result = lm._merge_peak([state(2.), state(np.nan)])
+    assert result.unavailable_peak_bins == (0,)
+    assert result.count == 1 and len(result.valid) == 2
+    assert result.peak.tolist() == [0., 90.]
+
+
+def test_time_weights_keep_unknown_positions_in_denominator():
+    class FlatMap:
+        def log_integral_flux_gt_e(self, **kwargs):
+            return (2., 1.)
+
+    def evaluate(weights):
+        return lm._evaluate_map(FlatMap(), _track(JC60, np.nan, 2.), (1., 2.),
+                                proton=True, weights=np.array(weights))
+
+    state = evaluate([.8, .2])
+    assert state.mean_gt.tolist() == pytest.approx([20., 2.])
+    assert state.peak.tolist() == [90.]
+    meta = dict(lm._coverage([("AP8MIN", state)], np.array([.8, .2]))[0])
+    assert meta["radbelt_joint_time_fraction"] == "0.2"
+    assert meta["radbelt_trace_support"] == "partial_contribution"
+    for bad in ([1.], [.7, .2], [1., 0.], [1.1, -.1], [1., np.nan]):
+        with pytest.raises(ValueError, match="weights"):
+            evaluate(bad)
+
+
 def test_known_weights_and_worst_state_are_separate(monkeypatch):
     cfg = config()
     model = McIlwainAe8Ap8ErbModel(anomaly_samples=2, node_samples=1)
@@ -247,6 +314,24 @@ def _check_case(alt, inc, years, p10, p_band, e_band, retained):
         assert mean.model_reference.version == "ae8_ap8_radbelt_mcilwain_v5"
 
 
+def _check_low_l_orbit():
+    # Independent NASA RADBELT core.aep8 on the same JC60 / GSFC70 coordinates.
+    # This is the 5-30 MeV longitude average, not a differential bin or a peak.
+    samples = lm.sample_erb_orbit_grid(
+        perigee_km=1600., apogee_km=1600., inclination_deg=0.,
+        anomaly_samples=1, node_samples=60,
+    ).samples
+    fields = lm.historical_tracks(samples)
+    maps = lm.load_ae8_ap8_radbelt_maps()
+    for name, field, expected in zip(("AP8MIN", "AP8MAX"), fields,
+                                     (3884.043966674805, 3639.004369099935), strict=True):
+        assert np.all((field.shell > 1.15) & (field.shell < 1.5))
+        local = np.empty((60, 1))
+        state = lm._evaluate_map(maps[name], field, (5., 30.), proton=True, local=local)
+        assert state.count == 60 and np.all(local > 0)
+        assert state.mean_gt[0] - state.mean_gt[1] == pytest.approx(expected, rel=2.e-6)
+
+
 if __name__ == "__main__":
     def offline(event, args):
         if event in ("socket.connect", "socket.getaddrinfo", "socket.sendto"):
@@ -255,4 +340,5 @@ if __name__ == "__main__":
     sys.addaudithook(offline)
     for case in CONTROL_CASES:
         _check_case(*case)
+    _check_low_l_orbit()
     print("four offline replays passed")

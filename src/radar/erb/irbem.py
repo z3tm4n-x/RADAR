@@ -90,6 +90,18 @@ def historical_modules() -> tuple[ModuleType, ModuleType, ModuleType, ModuleType
 
 def historical_tracks(samples: tuple[ErbOrbitSample, ...]) -> tuple[Track, Track]:
     """One JC60 and one GSFC track; no external field or network data."""
+    jc, gsfc = _historical_fields(samples, ((JC60, 2), (GSFC70, 3)))
+    return jc, gsfc
+
+
+def historical_peak_track(samples: tuple[ErbOrbitSample, ...]) -> Track:
+    """AP8 MIN and AE8 MAX share JC60; no GSFC tracing for peak-only probes."""
+    return _historical_fields(samples, ((JC60, 2),))[0]
+
+
+def _historical_fields(
+    samples: tuple[ErbOrbitSample, ...], fields: tuple[tuple[str, int], ...],
+) -> tuple[Track, ...]:
     if not samples:
         raise ValueError("AE8/AP8 requires a non-empty orbit sample grid.")
     spacepy, coordinates, irbempy, time = historical_modules()
@@ -121,6 +133,6 @@ def historical_tracks(samples: tuple[ErbOrbitSample, ...]) -> tuple[Track, Track
         previous = spacepy.config["ncpus"]
         try:
             spacepy.config["ncpus"] = 1
-            return trace(JC60, 2), trace(GSFC70, 3)
+            return tuple(trace(field, internal) for field, internal in fields)
         finally:
             spacepy.config["ncpus"] = previous

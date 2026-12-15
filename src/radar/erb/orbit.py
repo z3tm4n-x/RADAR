@@ -52,6 +52,9 @@ class ErbOrbitGrid:
     """Deterministic grid of orbit samples."""
 
     samples: tuple[ErbOrbitSample, ...]
+    # Fractions of one revolution in anomaly order, repeated at each node.
+    # Empty denotes the original equally weighted mean-anomaly samples.
+    phase_weights: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.samples:
@@ -121,6 +124,12 @@ class _OrbitGeometry:
     semimajor_axis: float
     eccentricity: float
 
+    def mean_at_true(self, angle: float) -> float:
+        """Kepler M = E - e sin E, with the correct quadrant at both apsides."""
+        e = self.eccentricity
+        eccentric = atan2(sqrt(1.0 - e * e) * sin(angle), e + cos(angle))
+        return (eccentric - e * sin(eccentric)) % (2 * pi)
+
     def point(self, mean_anomaly: float, raan: float) -> ErbOrbitSample:
         eccentricity = self.eccentricity
         eccentric_anomaly = _solve_kepler(mean_anomaly, eccentricity)
@@ -152,17 +161,23 @@ def sample_erb_orbit_point(
     apogee_km: float,
     inclination_deg: float,
     argument_of_perigee_deg: float = 0.0,
-    mean_anomaly_rad: float,
+    mean_anomaly_rad: float | None = None,
     raan_rad: float,
+    true_anomaly_rad: float | None = None,
 ) -> ErbOrbitSample:
-    """Evaluate one point on the periodic mean-anomaly/RAAN ensemble."""
-    for angle in (mean_anomaly_rad, raan_rad):
+    """Evaluate a point specified by exactly one of mean and true anomaly."""
+    if (mean_anomaly_rad is None) == (true_anomaly_rad is None):
+        raise ValueError("Provide exactly one anomaly.")
+    for angle in (mean_anomaly_rad if true_anomaly_rad is None else true_anomaly_rad, raan_rad):
         if not isinstance(angle, (float, int)) or isinstance(angle, bool) or not isfinite(angle):
             raise ValueError("ERB mean anomaly and RAAN must be finite angles in radians.")
     geometry = _orbit_geometry(
         perigee_km=perigee_km, apogee_km=apogee_km, inclination_deg=inclination_deg,
         argument_of_perigee_deg=argument_of_perigee_deg,
     )
+    if true_anomaly_rad is not None:
+        mean_anomaly_rad = geometry.mean_at_true(true_anomaly_rad)
+    assert mean_anomaly_rad is not None
     return geometry.point(mean_anomaly_rad % (2.0 * pi), raan_rad % (2.0 * pi))
 
 
@@ -174,11 +189,13 @@ def sample_erb_orbit_grid(
     argument_of_perigee_deg: float = 0.0,
     anomaly_samples: int = 48,
     node_samples: int = 36,
+    true_anomaly: bool = False,
 ) -> ErbOrbitGrid:
-    """Sample an orbit over mean anomaly and RAAN.
+    """Sample an orbit over anomaly and RAAN.
 
     Mean anomaly increases linearly with time in the two-body orbit, so its
-    equally spaced nodes have equal time weights. RAAN is sampled independently
+    equally spaced nodes have equal time weights. For uniform true anomaly
+    use the elapsed-time fractions in phase_weights. RAAN is sampled independently
     as an orientation ensemble; this grid is not a time-propagated trajectory
     over the approximately ten revolutions described in OST Appendix E.1.
     """
@@ -199,15 +216,24 @@ def sample_erb_orbit_grid(
         raise ValueError(msg)
 
     samples: list[ErbOrbitSample] = []
+    phases = [2.0 * pi * i / anomaly_samples for i in range(anomaly_samples)]
+    weights: tuple[float, ...] = ()
+    if true_anomaly and geometry.eccentricity and anomaly_samples > 1:
+        # A true-anomaly cell occupies delta M / (2 pi) of a period.
+        boundaries = [geometry.mean_at_true(v - pi / anomaly_samples) for v in phases]
+        weights = tuple(
+            ((end - start) % (2 * pi)) / (2 * pi)
+            for start, end in zip(boundaries, boundaries[1:] + boundaries[:1], strict=True)
+        )
+        phases = [geometry.mean_at_true(v) for v in phases]
 
     for node_index in range(node_samples):
         raan = 2.0 * pi * node_index / node_samples
 
-        for anomaly_index in range(anomaly_samples):
-            mean_anomaly = 2.0 * pi * anomaly_index / anomaly_samples
+        for mean_anomaly in phases:
             samples.append(geometry.point(mean_anomaly, raan))
 
-    return ErbOrbitGrid(samples=tuple(samples))
+    return ErbOrbitGrid(samples=tuple(samples), phase_weights=weights)
 
 
 __all__ = [
