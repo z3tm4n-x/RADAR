@@ -29,6 +29,30 @@ def _sample(y):
     return IreneSamples(y, np.full(len(y), -1e31), np.ones(len(y), bool), "a" * 64, "b" * 64)
 
 
+def test_utc_discontinuity_updates_peak_only_after_row_interpolation():
+    day = 86400.0
+    coarse = irene._utc_peak_times(2 * day)
+    fine = irene._utc_peak_times(2 * day, 0.5)
+    np.testing.assert_array_equal(coarse, [day - 1, day + 1, 2 * day - 1])
+    assert not np.intersect1d(coarse, fine).size
+    assert len(irene._utc_peak_times(5 * ERB_SECONDS_PER_YEAR)) == 3652
+    assert len(irene._utc_peak_times(day - 1)) == 0
+    acc = irene._MissionIntegral((1., 2.), (1., 1.5, 2.))
+    acc.observe(_sample(np.array([[1., 1.]])), np.array([2 * day]))
+    hashes = (acc.flux_files.hexdigest(), acc.adiabat_files.hexdigest())
+    probe = _sample(np.array([[8., 0.], [0., 6.], [2., 2.]]))
+    winners = acc.probe(probe, coarse)
+    np.testing.assert_array_equal(winners, [0, 0, 1])
+    np.testing.assert_array_equal(acc.peak, [8, 4, 6])
+    np.testing.assert_array_equal(acc.fluence, [2 * day] * 3)
+    assert acc.rows == acc.diagnostics["lm_fill_90"] == 1
+    assert hashes == (acc.flux_files.hexdigest(), acc.adiabat_files.hexdigest())
+    with pytest.raises(ValueError, match="IRENE"):
+        acc.probe(probe, coarse[:-1])
+    with pytest.raises(ValueError, match="IRENE"):
+        acc.probe(_sample(np.full((3, 2), np.nan)), coarse)
+
+
 def test_full_duration_is_explicit_and_never_uses_preview_sampling(monkeypatch):
     monkeypatch.setattr(irene, "run_irene", lambda *a, **k: pytest.fail("unexpected launch"))
     with pytest.raises(ValueError, match="ten-orbit"):
@@ -71,7 +95,11 @@ def test_mission_cells_weight_the_tail_and_interpolate_before_peak(monkeypatch, 
 
     monkeypatch.setattr(irene, "run_irene", run)
     result = irene.IreneMissionErbModel(block_rows=3000).calculate(ErbModelInput(cfg))
+    probes = (calls.pop() - 61041.0) * 86400
+    expected = (np.arange(1, 366)[:, None] * 86400 + [-1, 1]).ravel()
+    np.testing.assert_allclose(probes, expected, rtol=0, atol=1e-6)
     times = (np.concatenate(calls) - 61041.0) * 86400 / ERB_SECONDS_PER_YEAR
+    peak_times = np.r_[times, probes / ERB_SECONDS_PER_YEAR]
     meta = dict(result.method_metadata)
     assert len(calls) == int(meta["irene_blocks"]) == 4
     assert len(times) == int(meta["irene_total_samples"]) == 9525
@@ -86,13 +114,21 @@ def test_mission_cells_weight_the_tail_and_interpolate_before_peak(monkeypatch, 
     mp, pp, fp, me, pe, fe = result.spectra
     frac = (pp.x[1] - 0.1) / 0.1
     assert 0 < frac < 1
-    assert pp.y[1] == pytest.approx(max((1 - times) * (1 - frac) + times * frac))
+    assert pp.y[1] == pytest.approx(max((1 - peak_times) * (1 - frac) + peak_times * frac))
     assert pp.y[1] < min(pp.y[0], pp.y[pp.x.index(0.2)])
     assert mp.y[1] == pytest.approx(0.5, abs=1e-12)
     assert fp.y[1] == pytest.approx(0.5 * ERB_SECONDS_PER_YEAR, rel=1e-12)
     np.testing.assert_allclose(me.y, 1.5, rtol=1e-12)
     np.testing.assert_allclose(fe.y, 1.5 * ERB_SECONDS_PER_YEAR, rtol=1e-12)
-    np.testing.assert_allclose(pe.y, 3 * times[-1], rtol=1e-12)
+    np.testing.assert_allclose(pe.y, 3 * peak_times.max(), rtol=1e-12)
+    for spectrum in (mp, pp, fp, me, pe, fe):
+        params = dict(spectrum.transformation_chain[0].parameters)
+        if spectrum is pp or spectrum is pe:
+            assert params["irene_peak_extra_samples"] == "730"
+            assert params["irene_peak_extra_weight_s"] == "0"
+            assert params["irene_peak_lm_fill_90"] == "730"
+        else:
+            assert "irene_peak_method" not in params
     assert pe.mission_duration_s is pp.mission_duration_s is None
     assert fp.mission_duration_s == fe.mission_duration_s == ERB_SECONDS_PER_YEAR
     assert fp.y_unit is fe.y_unit is Unit.DIFFERENTIAL_FLUENCE

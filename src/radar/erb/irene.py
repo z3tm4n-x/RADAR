@@ -222,12 +222,13 @@ class _MissionIntegral:
         self.flux_files = hashlib.sha256()
         self.adiabat_files = hashlib.sha256()
 
-    def observe(self, data: IreneSamples, dt: NDArray[np.float64]) -> None:
+    def _expand(self, data: IreneSamples, n: int) -> NDArray[np.float64]:
         y = data.flux
         if (
-            y.shape != (len(dt), len(self.knots))
-            or data.lm90.shape != dt.shape
-            or data.missing_pair90.shape != dt.shape
+            n <= 0
+            or y.shape != (n, len(self.knots))
+            or data.lm90.shape != (n,)
+            or data.missing_pair90.shape != (n,)
             or not np.isfinite(y).all()
             or np.any(y < 0)
             or np.any(y >= 1e30)
@@ -235,13 +236,31 @@ class _MissionIntegral:
             raise ValueError("Invalid or missing full-mission IRENE rows.")
         # Database segments are linear in energy. Interpolate each simultaneous
         # row first: between knots, interpolating the envelope can overstate it.
-        expanded = np.array([np.interp(self.grid, self.knots, row) for row in y])
+        return np.array([np.interp(self.grid, self.knots, row) for row in y])
+
+    def probe(self, data: IreneSamples, times: NDArray[np.float64]) -> NDArray[np.intp]:
+        """Update only the envelope, retaining the probe argmax for each channel."""
+        expanded = self._expand(data, len(times))
+        np.maximum(self.peak, expanded.max(axis=0), out=self.peak)
+        return np.asarray(expanded.argmax(axis=0), dtype=np.intp)
+
+    def observe(self, data: IreneSamples, dt: NDArray[np.float64]) -> None:
+        expanded = self._expand(data, len(dt))
         self.fluence += dt @ expanded
         np.maximum(self.peak, expanded.max(axis=0), out=self.peak)
         self.rows += len(dt)
         self.diagnostics.update(data.diagnostics())
         self.flux_files.update(bytes.fromhex(data.flux_sha256))
         self.adiabat_files.update(bytes.fromhex(data.adiabat_sha256))
+
+
+def _utc_peak_times(seconds: float, offset_s: float = 1.0) -> NDArray[np.float64]:
+    """Bracket UTC day changes in the Mean output, never using a time outside [0,T)."""
+    if not np.isfinite(seconds) or seconds <= 0 or not 0 < offset_s <= 1:
+        raise ValueError("Invalid IRENE mission length or UTC peak offset.")
+    dates = np.arange(86400.0, seconds + offset_s, 86400.0)
+    times = (dates[:, None] + [-offset_s, offset_s]).ravel()
+    return times[(times >= 0) & (times < seconds)]
 
 
 @dataclass(frozen=True)
@@ -404,7 +423,18 @@ class IreneErbModel:
                     "not a Monte Carlo mission extreme."
                 )
                 sampling += (("irene_peak_scope", "per_energy_not_necessarily_simultaneous"),)
-                if mission:
+                if mission and extra is not None:
+                    issues.append("UTC day changes also sampled; unresolved peaks are possible.")
+                    sampling += (
+                        ("irene_peak_method", "mission_cell_midpoints_and_utc_day_brackets"),
+                        ("irene_peak_utc_offset_s", "1.0"),
+                        ("irene_peak_extra_samples", str(len(extra.flux))),
+                        ("irene_peak_extra_weight_s", "0"),
+                        ("irene_peak_flux_sha256", extra.flux_sha256),
+                        ("irene_peak_adiabat_sha256", extra.adiabat_sha256),
+                        *((f"irene_peak_{k}", str(v)) for k, v in extra.diagnostics().items()),
+                    )
+                elif mission:
                     issues.append("Discrete mission midpoints only; unresolved peaks are possible.")
                     sampling += (("irene_peak_method", "mission_cell_midpoints_only"),)
                 elif extra is not None:
@@ -451,7 +481,8 @@ class IreneMissionErbModel(IreneErbModel):
     """Mean maps over every modelled revolution, not a Monte Carlo extreme."""
 
     block_rows: int = 10000
-    version = f"irene_{IRENE_VERSION}_mean_mission_v1"
+    midpoint_version = f"irene_{IRENE_VERSION}_mean_mission_v1"
+    version = f"irene_{IRENE_VERSION}_mean_mission_v2"
 
     def __post_init__(self) -> None:
         if self.steps_per_orbit is not None:
@@ -507,6 +538,13 @@ class IreneMissionErbModel(IreneErbModel):
         ):
             raise ValueError("IRENE mission weights do not cover the requested lifetime.")
 
+        # Near a UTC day change the native Mean output can jump even on GEO.
+        # Evaluate both sides independently of quadrature, never adding time.
+        times = _utc_peak_times(seconds)
+        probes = run_irene(
+            _positions_at_seconds(config.orbit, epoch, times),
+            AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home,
+        )
         common = (
             ("irene_version", IRENE_VERSION),
             ("irene_flux", "Mean/1PtDiff"),
@@ -531,7 +569,8 @@ class IreneMissionErbModel(IreneErbModel):
         )
         metadata = list(common)
         products: list[SpectrumProduct] = []
-        for particle, name, grid, acc in species:
+        for (particle, name, grid, acc), extra in zip(species, probes, strict=True):
+            acc.probe(extra, times)
             support = (
                 ("irene_flux_samples", str(acc.rows)),
                 *((f"irene_{key}", str(value)) for key, value in acc.diagnostics.items()),
@@ -540,7 +579,9 @@ class IreneMissionErbModel(IreneErbModel):
                 _transport_parameter(particle),
             )
             metadata.extend((f"{name}_{key}", val) for key, val in support)
-            products.extend(self._products(particle, name, grid, acc, seconds, common + support))
+            products.extend(
+                self._products(particle, name, grid, acc, seconds, common + support, extra)
+            )
         return ErbModelResult(
             spectra=tuple(p.spectrum for p in products),
             lifetime_years=model_input.lifetime_years,

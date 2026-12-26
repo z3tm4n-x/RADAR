@@ -33,6 +33,9 @@ SPECIES = {
     "electron": (model.AE9_KNOTS_MEV, model.AE9_MEV),
 }
 SCHEMA = "radar.irene.mean.mission.cells.v1"
+# This protocol records only quadrature midpoints. Never relabel archived
+# measurements as including the v2 UTC peak probes.
+MIDPOINT_VERSION = model.IreneMissionErbModel.midpoint_version
 
 
 def _signature(data: object) -> str:
@@ -47,7 +50,7 @@ def _refine(orbit: OrbitConfig, epoch: float, block: MissionBlock) -> MissionBlo
 
 
 def _key(name: str, scale: int, index: int, block: MissionBlock) -> Record:
-    return dict(schema=SCHEMA, version=model.IreneMissionErbModel.version,
+    return dict(schema=SCHEMA, version=MIDPOINT_VERSION,
                 orbit=name, scale=scale, index=index, rows=len(block.seconds),
                 seconds=float(block.seconds.sum()), grids=_signature(SPECIES),
                 positions=sha256(block.positions.tobytes()).hexdigest(),
@@ -165,7 +168,7 @@ def aggregate(folder: Path, name: str, scale: int, timeout: int = 0) -> Record:
             spectra[species + " " + product.kind.value] = dict(
                 x=list(s.x), y=list(s.y), unit=s.y_unit.value, integral=s.integral_conserved(),
             )
-    return dict(model=source.version, scale=scale, orbit=asdict(cfg.orbit), mission=asdict(cfg.mission),
+    return dict(model=MIDPOINT_VERSION, scale=scale, orbit=asdict(cfg.orbit), mission=asdict(cfg.mission),
                 status="INCOMPLETE", normative_export_allowed=False, metadata=metadata, spectra=spectra)
 
 

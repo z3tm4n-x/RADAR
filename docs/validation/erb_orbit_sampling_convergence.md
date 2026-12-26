@@ -1543,3 +1543,62 @@ maximum flux, and no passing regression is added for the violated criterion.
 The next production change should implement and validate the two adaptive
 operators above; until then the ERB Stage-4 spectral convergence gate remains
 open.
+
+<a id="ae8-stage43"></a>
+
+### Step 4.3 — reusing the AE8/AP8 grid pair at `896e3ca`
+
+The [26 December v2 comparison](#erb-20261226) still applies to the
+engineering model `ae8_ap8_radbelt_mcilwain_v5`. The McIlwain solver, orbit
+weights, peak search, RADBELT interpolation and four maps are unchanged
+since `0e31610`. The current transport reader matched the three local
+`ae8_audit_1226_v2_{LEO,GEO,HEO}.json` files to the reference missions
+(2026, 5 years), native bin edges, units and model. All three SHA-256
+digests match the keys in `ae8_al_audit_1226_v2.json` (SHA-256
+`3d622ec780bc27d878d41bfbcd8942a23beccd373b0a0b0c64c42aae423f6d3e`);
+the CATIMA proton table identity also matches. This is a replay of saved
+spectra, not a second run of all orbital traces.
+
+All four RADBELT 0.1.8 map digests match the
+[resource manifest](../../src/radar/data/normative/integrity_manifest.json).
+The local SpacePy 0.8.0 library loaded by IRBEM (`libirbem.dll.a`, SHA-256
+`2b453e2fe1aeec21e53dc5686d9b8f21ca827007ec53f980b93784edf18dd417`)
+matches its installed `RECORD`. The saved runs identify the version only,
+so historical binary identity is not proven. AE8 MIN/MAX and AP8 MIN use
+Jensen–Cain 1960; AP8 MAX uses GSFC 12/66 extrapolated to 1970. No external
+field or OST L = 5.5 switch is used.
+
+Both axes double from 192 × 144 (LEO/HEO) or 48 × 36 (GEO). Circular
+orbits have equal time weights; HEO uses elapsed Kepler time between true
+anomaly cell boundaries (positive weights summing to 1 on each grid).
+The mean keeps the full denominator, including unsupported samples.
+The nine-round peak search probes AP8 MIN and AE8 MAX independently of
+time integration. Compared with 15 December, all 12 fluence arrays are
+identical and no incident peak decreased. The finer LEO proton bin at
+17.782794 MeV rose from 12.76310746 to 12.90658777, matching the coarse
+grid: the former 1.124% excursion was a missed peak, not a time-weight error.
+
+Maximum absolute changes relative to the finer grid over all six depths:
+
+| Orbit | Scored integrals per mode | Peak integral, % | Fluence integral, % | Peak bin, % | Fluence bin, % |
+|---|---:|---:|---:|---:|---:|
+| LEO | 11/12 | 0.02487 | 0.05718 | 0.04646 | 0.32257 |
+| GEO | 7/12 | 0 | 0.00614 | 0 | 0.00638 |
+| HEO | 11/12 | 0.00539 | 0.12366 | 0.03153 | 0.47737 |
+
+Replaying the electron transport at every depth traces the largest LEO
+and HEO differences to the **incident** 6.295–7 MeV bin. At 3 g/cm² the
+1.774 MeV LEO and 2.233 MeV HEO bins sample only that last bin within
+support; the same relative differences are present before shielding.
+The nominal 7 MeV edge is already flagged by the map audit. Direct proton
+transport also reproduced the largest integral change (HEO fluence at
+10 g/cm²: 568303535.07 versus 567601653.16 cm⁻²).
+
+**Numerical criterion met, coverage INCOMPLETE.** Each mode has 29 scored
+integrals and 751 scored bins, all below 1%, with no zero transitions.
+The 7 joint-zero integrals per mode are electrons at 10 g/cm² on all
+orbits (7 MeV range 4.242 g/cm²) and GEO protons at 0.1, 1, 3 and 10
+g/cm² (last positive bin ends at 1.995 MeV, range 0.0113 g/cm²).
+These and 275 joint-zero bins per mode are unscored. They describe the
+available spectra only, not evidence that missing map contributions are
+physically zero. No qualification verdict or normative export follows.

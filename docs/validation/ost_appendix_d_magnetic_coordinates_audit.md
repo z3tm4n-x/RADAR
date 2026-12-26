@@ -185,6 +185,29 @@ The exact comparator is unit-tested separately; no unreported tolerance or
 rounding-based smoothing is added. The unresolved boundary-method blocker
 continues to apply, including to nominal-boundary points.
 
+<a id="ost-branch-43"></a>
+### Stage 4.3: branch choice and local table coverage (2026-12-26)
+
+For the archived OST operator only, the preliminary shifted-dipole L is
+the RADAR selector: IGRF for L ≤ 5.5, shifted dipole above. This is not a
+test on the resulting traced L and is not a rule for RADBELT or IRENE.
+The 36-point sweep (1985 and 2026; 5.49, 5.50, 5.51; two latitudes and
+three azimuths) yielded 14 inner and 22 outer selections, 17 diagnostics
+and no failed traces or selection errors. Nominal 5.50 is subject to the
+rounding described above.
+
+[The boundary test](../../tests/test_ost_erb_branch_boundary.py) fixes the
+selector to the adjacent representable values and exactly 5.5, retaining
+the actual field calculation and table lookup. At 62° magnetic latitude,
+0.9 rad azimuth and epoch 1985 the left and equal cases give L = 4.983870,
+B/B0 = 124.350050; the right gives L ≈ 5.5, B/B0 = 170.662760.
+Both proton maps lack local interpolation on the inner side and provide
+it on the outer side. Accordingly the proton result is unavailable at
+equality, covered on the right, and a partial contribution for the mixed
+track. Electrons remain covered. This distinction survives all five Al
+depths in both modes. Coverage does not resolve the method discontinuity:
+results remain INCOMPLETE. These are point checks, not orbit-wide gaps.
+
 ## Verification record
 
 The expanded regression over all ERB test modules, calculation integration
