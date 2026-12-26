@@ -13,7 +13,7 @@ from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 import hashlib
 import json
-from math import fsum, isclose, isfinite
+from math import fsum, isclose, isfinite, sqrt
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
@@ -174,10 +174,25 @@ def _serial(response: Response, energies: list[float]) -> Iterable[Sample]:
         yield e, r.counts, r.attenuation_missing
 
 
+def exit_grid(split_exit: bool) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Keep the original edges exactly, including both ends of the window."""
+    if type(split_exit) is not bool:
+        raise ValueError("split_exit must be a bool.")
+    edges = log_bin_edges_from_centers(OUT)
+    if not split_exit:
+        return OUT, edges
+    fine = tuple(x for a, b in zip(edges, edges[1:]) for x in (a, sqrt(a * b))) + (edges[-1],)
+    if any(a >= b for a, b in zip(fine, fine[1:])):
+        raise ValueError("Cannot bisect a degenerate output bin.")
+    return tuple(sqrt(a * b) for a, b in zip(fine, fine[1:])), fine
+
+
 def job(
     rows: list[Row], d: float, *, preflight: bool, builder: Builder | None = None,
     sampler: Sampler = _serial, depth_steps: int = 24,
+    split_exit: bool = False,
 ) -> Row:
+    centers, edges = exit_grid(split_exit)
     if type(depth_steps) is not int or depth_steps not in (24, 48):
         raise ValueError("Expected 24 or 48 base depth intervals.")
     if not rows or any(row["mode"] not in ("peak", "cumulative") for row in rows):
@@ -194,7 +209,6 @@ def job(
         else builder(rows, d, stop, k)
     )
     es = sorted(weights)
-    edges = log_bin_edges_from_centers(OUT)
     depth = (
         inner._prepare_exit_depth_partition(
             output_edges_mev=edges,
@@ -208,7 +222,7 @@ def job(
     )
     response = partial(
         inner._single_incident_secondary_response,
-        output_centers_mev=OUT,
+        output_centers_mev=centers,
         output_edges_mev=edges,
         thickness_g_cm2=d,
         depth_steps=depth_steps,
@@ -245,12 +259,12 @@ def job(
             if samples
             else 0.0,
         }
-    contrib: list[list[list[float]]] = [[[] for _ in OUT] for _ in rows]
+    contrib: list[list[list[float]]] = [[[] for _ in centers] for _ in rows]
     attenuation = [False] * len(rows)
     for e, (sample_e, values, missing) in zip(es, sampler(response, es), strict=True):
         if sample_e != e:
             raise ValueError("Unexpected incident response energy or order.")
-        if len(values) != len(OUT) or any(v < 0 or not isfinite(v) for v in values):
+        if len(values) != len(centers) or any(v < 0 or not isfinite(v) for v in values):
             raise ValueError("Invalid per-incident response.")
         for index, w in weights[e]:
             attenuation[index] |= missing

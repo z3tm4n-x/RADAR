@@ -77,7 +77,7 @@ def _key(row: Row) -> tuple[str, str, int]:
     return row["orbit"], row["mode"], row["level"]
 
 
-def _compare(coarse: list[Row], job: Row) -> list[Row]:
+def _compare(coarse: list[Row], job: Row, *, axis: str = "depth") -> list[Row]:
     if (
         job["depth_budget_exceeded"] is not True
         or job["depth_crossings"] != 0
@@ -93,31 +93,25 @@ def _compare(coarse: list[Row], job: Row) -> list[Row]:
         or len(job["rows"]) != 12
         or set(by_key) != {_key(r) for r in job["rows"]}
     ):
-        raise ValueError("Missing or repeated depth comparison.")
+        raise ValueError("Missing or repeated transport comparison.")
     comparisons = []
     for b in job["rows"]:
         a = by_key[_key(b)]
         for k, v in b.items():
             if k not in ("counts", "integral", "density_per_mev") and a[k] != v:
-                raise ValueError(f"Non-depth mismatch: {k}")
-        comparisons.append(dict(centre._comparison(a, b), axis="depth", level=b["level"]))
+                raise ValueError(f"Non-{axis} mismatch: {k}")
+        comparisons.append(dict(centre._comparison(a, b), axis=axis, level=b["level"]))
     return comparisons
 
 
-def build_report(
+def _inputs(
     path: Path,
     digest: str,
     baseline: Path,
     base_sha: str,
-    workers: int,
-    *,
-    bisect_panels: bool = False,
-) -> Row:
-    if type(bisect_panels) is not bool:
-        raise ValueError("Select exactly one depth refinement.")
-    if type(workers) is not int or not 1 <= workers <= 6:
-        raise ValueError("Expected 1 to 6 workers.")
-    pins, scripts = matrix._pins(), _scripts()
+    pins: dict[str, str],
+) -> tuple[Row, list[Row], list[Row]]:
+    """Same authenticated 24-step, 81-bin reference for both refinement axes."""
     tables = {name: pins["src/radar/data/normative/" + name] for name in centre.RESOURCES}
     if (
         tables[PROTON_AL_RANGE_RESOURCE] != centre.CATIMA_AL
@@ -150,6 +144,24 @@ def build_report(
         _key(r): r["xy_sha256"] for r in rows
     }:
         raise ValueError("Changed orbital spectra or incomplete roster.")
+    return controls, coarse, rows
+
+
+def build_report(
+    path: Path,
+    digest: str,
+    baseline: Path,
+    base_sha: str,
+    workers: int,
+    *,
+    bisect_panels: bool = False,
+) -> Row:
+    if type(bisect_panels) is not bool:
+        raise ValueError("Select exactly one depth refinement.")
+    if type(workers) is not int or not 1 <= workers <= 6:
+        raise ValueError("Expected 1 to 6 workers.")
+    pins, scripts = matrix._pins(), _scripts()
+    controls, coarse, rows = _inputs(path, digest, baseline, base_sha, pins)
     sampler: batch.Sampler
     if bisect_panels:
         sampler = partial(halves.sample, workers=workers)

@@ -1,4 +1,4 @@
-"""Re-evaluate the ordinary OST-v4 proton spectrum and Al operator on nested grids.
+"""Replay the archived OST-v4 proton spectrum and Al operator on nested grids.
 
 The unit response factors out only the incident amplitude of the production
 default (not the opt-in adaptive incident quadrature). Both window endpoints
@@ -28,9 +28,10 @@ from radar.core.types import (
 )
 from radar.gcr.event_grid import grid_sha256
 from radar.gcr.model import GcrModelInput, OstGcrModel
-from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
+from radar.gcr.penetration import apply_gcr_penetration_to_products, gcr_rigidity_grid_for_products
 from radar.gcr.shielding import calculate_gcr_proton_shielding_spectrum
 from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
+from radar.geomagnetic.ost_penetration import build_ost_penetration_function_for_config
 from radar.shielding import proton_al_secondary as secondary
 from radar.shielding.proton_al import log_bin_edges_from_centers
 from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
@@ -69,13 +70,19 @@ def sources(level: int) -> dict[Key, Spectrum1D]:
         raise ValueError("Expected the five-year 2026 reference timeline.")
     model = OstGcrModel(energy_grid_mev_per_nucleon=grid, symbols=("H",), solar_activity=solar)
     outside = model.calculate(GcrModelInput(cfg.mission, solar)).products
+    rigidities = gcr_rigidity_grid_for_products(outside)
     result = {}
     for orbit in STAGE4_REFERENCE_SCENARIOS:
         config = build_stage4_reference_config(orbit, AssessmentMode.CUMULATIVE)
-        orbit_products = apply_ost_geomagnetic_penetration_to_gcr_products(
-            config=config, products=outside
+        # Reproduce the access window of 4821e52, not the current v3 default.
+        # The external GCR spectrum itself still covers the full five years.
+        access = build_ost_penetration_function_for_config(
+            config, rigidity_grid=rigidities, min_days=16.0, min_orbits=10,
+            steps_per_orbit=60, max_samples=400000, mlt_sample_count=24,
         )
-        for item in orbit_products.products:
+        if access.model_version != "appendix_zh_pointwise_access_v2":
+            raise ValueError("This historical replay requires the v2 access operator.")
+        for item in apply_gcr_penetration_to_products(products=outside, penetration=access):
             s = item.spectrum
             if s.quantity not in (
                 SpectrumQuantity.DIFFERENTIAL_FLUENCE,
@@ -266,7 +273,7 @@ def run(shields: tuple[float, ...], verify: bool) -> dict[str, object]:
         "source_version": OST_GCR_SOURCE_VERSION,
         "fixed_common_window_mev": WINDOW,
         "solar": "OST 2026/5 mean; 60 months; no lag grid guards",
-        "orbits": "Stage-4 LEO/GEO/HEO; Kp=3; normal production geomagnetic quadrature",
+        "orbits": "Stage-4 LEO/GEO/HEO; Kp=3; archived v2 access, minimum 16 days / 10 orbits",
         "default_secondary": "MF3/MF6 centre times log-bin width; 24 depth steps; 64 survival steps",
         "positive_shield_integral": "overlap of bin averages with fixed window, not a tail estimate",
         "hour_or_mission_time_rescaling": False,
