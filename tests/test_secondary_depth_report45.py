@@ -6,6 +6,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -13,6 +14,8 @@ from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEO
 from radar.shielding.proton_al import log_bin_edges_from_centers
 from scripts import check_secondary_depth_mission45 as depth
 from scripts import check_secondary_gl4_mission45 as gl4
+from scripts import secondary_depth_bisection as halves
+from scripts import stage4_secondary_batch_operator as batch
 from scripts.stage4_secondary_batch_operator import Row
 
 
@@ -113,3 +116,27 @@ def test_depth_baseline_pinned_and_only_single_gl4_selected(tmp_path: Path) -> N
         depth._baseline(path, "0" * 64, {})
     with pytest.raises(ValueError, match="controls"):
         depth._baseline(path, pin, {"survival_steps": 128})
+
+
+@pytest.mark.parametrize("bisect", [False, True])
+def test_report_uses_one_depth_refinement_only(tmp_path: Path, bisect: bool) -> None:
+    job = _job()
+    sources = [dict(r, x=(1.0, 50.0), y=(1.0, 2.0)) for r in job["rows"]]
+    with (
+        patch.object(depth, "_baseline", return_value=deepcopy(job["rows"])),
+        patch("radar.validation.proton_grid_sources._read_report", return_value={}),
+        patch("scripts.check_secondary_mission45._extract", return_value=sources),
+        patch.object(batch, "job", return_value=job) as run,
+    ):
+        report = depth.build_report(tmp_path, "a" * 64, tmp_path, "b" * 64, 1, bisect_panels=bisect)
+    run.assert_called_once()
+    kwargs = run.call_args.kwargs
+    assert kwargs["depth_steps"] == report["depth_steps"] == (24 if bisect else 48)
+    assert report["subdivisions"] == 1 and report["baseline_depth_steps"] == 24
+    assert report["depth_panel_subdivisions"] == (2 if bisect else 1)
+    if bisect:
+        assert kwargs["sampler"].func is halves.sample
+    else:
+        assert kwargs["sampler"] is batch._serial
+    assert len(report["comparisons"]) == 12
+    assert report["status"] == "INCOMPLETE" and report["normative_export_allowed"] is False

@@ -1,4 +1,4 @@
-"""Step 4.5: 24 vs 48 base depth intervals, fixed entrance GL4, GCR at 1 g/cm²."""
+"""Step 4.5: double base steps or bisect every depth panel, fixed entrance GL4."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from radar.validation import source_grid_matrix as matrix
 from radar.validation.report_io import write_new_json_report
 from scripts import check_secondary_gl4_mission45 as gl4
 from scripts import check_secondary_mission45 as centre
+from scripts import secondary_depth_bisection as halves
 from scripts import stage4_secondary_batch_operator as batch
 from scripts.stage4_secondary_batch_operator import Row
 from scripts.stage4_secondary_panel_batch import panel_weights
@@ -30,8 +31,10 @@ OLD_BATCH = "a9638029ec5605078f9f11f6626f35e43ec1d5f88d79c16c60a946a59d6bda50"
 
 
 def _scripts() -> dict[str, str]:
-    path = Path(__file__)
-    return {**gl4._scripts(), path.name: sha256(path.read_bytes()).hexdigest()}
+    pins = gl4._scripts()
+    for path in (Path(__file__), Path(halves.__file__)):
+        pins[path.name] = sha256(path.read_bytes()).hexdigest()
+    return pins
 
 
 def _baseline(path: Path, digest: str, controls: Row) -> list[Row]:
@@ -101,7 +104,17 @@ def _compare(coarse: list[Row], job: Row) -> list[Row]:
     return comparisons
 
 
-def build_report(path: Path, digest: str, baseline: Path, base_sha: str, workers: int) -> Row:
+def build_report(
+    path: Path,
+    digest: str,
+    baseline: Path,
+    base_sha: str,
+    workers: int,
+    *,
+    bisect_panels: bool = False,
+) -> Row:
+    if type(bisect_panels) is not bool:
+        raise ValueError("Select exactly one depth refinement.")
     if type(workers) is not int or not 1 <= workers <= 6:
         raise ValueError("Expected 1 to 6 workers.")
     pins, scripts = matrix._pins(), _scripts()
@@ -137,14 +150,21 @@ def build_report(path: Path, digest: str, baseline: Path, base_sha: str, workers
         _key(r): r["xy_sha256"] for r in rows
     }:
         raise ValueError("Changed orbital spectra or incomplete roster.")
+    sampler: batch.Sampler
+    if bisect_panels:
+        sampler = partial(halves.sample, workers=workers)
+        steps = 24
+    else:
+        sampler = batch._serial if workers == 1 else partial(gl4._sample, workers=workers)
+        steps = 48
     start = perf_counter()
     job = batch.job(
         rows,
         centre.AL,
         preflight=False,
         builder=panel_weights,
-        depth_steps=48,
-        sampler=batch._serial if workers == 1 else partial(gl4._sample, workers=workers),
+        depth_steps=steps,
+        sampler=sampler,
     )
     elapsed = perf_counter() - start
     if pins != matrix._pins() or scripts != _scripts():
@@ -157,10 +177,12 @@ def build_report(path: Path, digest: str, baseline: Path, base_sha: str, workers
         workers=workers,
         transport_seconds=elapsed,
         baseline_depth_steps=24,
-        depth_steps=48,
+        depth_steps=steps,
+        refinement="bisect_all_actual_panels" if bisect_panels else "double_base_steps",
+        depth_panel_subdivisions=2 if bisect_panels else 1,
         max_depth_knots=128,
         subdivisions=1,
-        scope="GCR secondary protons, one generation; base depth refinement only. "
+        scope="GCR secondary protons, one generation; depth refinement only. "
         "Mapped incident knots retained. No exit grid or MT3 support refinement.",
         job=job,
         comparisons=_compare(coarse, job),
@@ -173,13 +195,23 @@ if __name__ == "__main__":
     cli.add_argument("--sha256", required=True)
     cli.add_argument("--baseline", type=Path, required=True)
     cli.add_argument("--baseline-sha256", default=BASELINE)
+    cli.add_argument(
+        "--bisect-panels",
+        action="store_true",
+        help="Keep 24 base steps and split every resulting physical interval in two.",
+    )
     cli.add_argument("--workers", type=int, choices=range(1, 7), default=1)
     cli.add_argument("--output", type=Path, required=True)
     args = cli.parse_args()
     if args.output.exists():
         cli.error("Use a new report path.")
     report = build_report(
-        args.matrix, args.sha256, args.baseline, args.baseline_sha256, args.workers
+        args.matrix,
+        args.sha256,
+        args.baseline,
+        args.baseline_sha256,
+        args.workers,
+        bisect_panels=args.bisect_panels,
     )
     write_new_json_report(args.output, report)
     for row in report["comparisons"]:
