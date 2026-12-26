@@ -307,6 +307,7 @@ def check_engineering_orbit(
                 supported = True  # IRENE supplies every flux row, independent of Lm(90°).
                 if isinstance(current, McIlwainAe8Ap8ErbModel):
                     supported = (params["radbelt_trace_support"] == "covered"
+                                 and params.get("radbelt_map_support") == "regular"
                                  and "radbelt_unavailable_bins_zero_based" not in params
                                  and not any(int(v) for k, v in params.items()
                                              if k.endswith(("_outside_last_row", "_rising_pairs"))))

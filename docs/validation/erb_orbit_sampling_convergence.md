@@ -740,7 +740,7 @@ python -m scripts.check_ae8_transport --output outputs/al.json outputs/base.json
 The transport check evaluates the primary reconstruction separately for
 each spectrum. Only the linear secondary term on the same native AP8 bins
 is reused: one unit response per bin per depth. Each positive depth also
-requires agreement with a direct LEO peak calculation in **every secondary
+requires agreement with a direct proton peak calculation in **every secondary
 bin** (relative tolerance 1e−10, zero absolute tolerance). At zero depth
 arrays and temporal units must be unchanged. The output keys contain
 the orbit and SHA256 of the corresponding input report. This is diagnostic
@@ -795,7 +795,7 @@ proton peak integral was 3928.978 cm⁻² s⁻¹ on both grids. The weighted
 joint coordinate coverage of the HEO mean was only 95.83% for protons
 and 95.57% for electrons on the working grid.
 
-**Open channel check.** One AP8 MIN peak bin on LEO (15.84893–19.95262 MeV)
+**Historical channel check (resolved [below](#erb-20261226)).** One AP8 MIN peak bin on LEO (15.84893–19.95262 MeV)
 changed by 1.124% incident and 1.086% at 0.01 g/cm². The denser grid found
 a *lower* local maximum: 12.763107 versus 12.906588 cm⁻² s⁻¹ MeV⁻¹.
 NASA RADBELT 0.1.8 core.aep8, model 3, at both channel edges independently
@@ -821,6 +821,92 @@ keeping the local search policy fixed. To repeat the old comparison specify
 python -m scripts.check_erb_sampling --erb-model AE8/AP8 --output outputs/ae8-current.json
 python -m scripts.check_ae8_transport --output outputs/ae8-al.json outputs/ae8-current.json
 ```
+
+<a id="erb-20261226"></a>
+
+### AE8/AP8: peak search and contour audit, 26 December 2026
+
+The current search follows the previous 5 × 5 path and a second path
+starting with three 17 × 17 searches, then 5 × 5. Both halve the step nine
+times. They choose directions independently but evaluate each angular pair
+only once. The wider search alone could miss a previously found maximum.
+No channel-specific parameters, map corrections or extra time weights.
+Use the two repeat commands above; the peak rule in the spectrum metadata
+is `periodic_local_maxima_5x5_plus_wide_v2`. A mixed pair of peak rules
+is not an orbital resolution test.
+
+On both grids for all three orbits, **all fluence arrays were identical**
+to the 15 December run; no incident peak fell. The LEO AP8 MIN bin centred
+on 17.782794 MeV now gives 12.90658777 cm⁻² s⁻¹ MeV⁻¹ on both grids.
+The integral of a peak envelope is still not a simultaneous peak.
+
+| Orbit | Max integral change at zero Al, % | Max integral change behind Al, % | Max single channel change at any depth, % | Nonzero integrals / 24 |
+|---|---:|---:|---:|---:|
+| LEO | 0.05718 | 0.05197 | 0.32257 | 22 |
+| GEO | 0.00614 | 0.00356 | 0.00638 | 14 |
+| HEO | 0.01637 | 0.12366 | 0.47737 | 22 |
+
+Across 0, 0.01, 0.1, 1, 3 and 10 g/cm², 58 nonzero integral pairs
+and 1502 nonzero channel pairs changed by less than 1%. No zero switches;
+14 joint-zero integrals and 550 joint-zero channels were not scored. On LEO
+the AP8 peak spectrum at 0.01 g/cm² is identical on the two grids.
+The transport script takes the largest incident proton peak integral
+in the input set (HEO, finer grid here) rather than a one-point template:
+33 nonzero secondary bins at each positive depth, same response as
+direct transport at 1e−10 relative tolerance. **Numerical sensitivity only**:
+all cases have some map limitations, so `below_one_percent` is null
+as a qualification verdict. Status remains **INCOMPLETE**.
+
+**What a zero means.** Check [TRARA1 and TRARA2](https://github.com/PRBEM/IRBEM/blob/b33449232fffdf550a423e94878604bb0b0415b1/source/AE8_AP8.f#L626-L851)
+at each energy threshold, not just the wrapper's L interval.
+The 76 layers of the four original maps do not have a common contour.
+For example, the last populated AP8 0.1 MeV row is L = 13516/2048.
+Immediately above it a one-sided interpolation can still be positive.
+Empty rows can also occur inside a map. The last encoded AE8 threshold
+is 44799/6400 MeV: keep the original nominal 7 MeV edge but flag it.
+
+- `radbelt_trace_support` describes coordinates. `radbelt_map_support`
+  checks the paths at **both** edges of each native energy bin.
+  `limited` records at least one special path; `unavailable` means no
+  simultaneous coordinate coverage of the required states.
+- `radbelt_pairs_*` counts position/bin pairs. Empty rows, one-sided
+  intervals, contour exhaustion, log clipping, special energy handling,
+  out-of-range energies, degenerate interpolation and missing traces can
+  overlap. These are **not** fractions of missing flux. The audit never
+  zeroes, fills or renormalizes a numerical contribution.
+- `radbelt_regular_time_fractions` gives the time fraction per incident
+  bin with ordinary interpolation in all required maps at the same point.
+  For instance, on the finer GEO grid the AP8 joint coordinate fraction
+  is 100%, but the first bin's regular fraction is 9.375%.
+  `radbelt_edge_peak_bins_zero_based` lists positive channel maxima with
+  no equal ordinary witness. The same source diagnostics accompany
+  shielded products; indices do not refer to outgoing energies or LET.
+
+**Independent low-L replay.** For each height below take 60 equatorial
+geographic longitudes, spaced by 6°. Use JC60 (MIN) or GSFC70 (MAX),
+keep coordinates within the AP8 wrapper limits and compare RADAR with
+NASA RADBELT 0.1.8 `core.aep8` models 3/4 at the same integer TRARA
+coordinates (floor L and max(1, B/B0) on the 1/2048 lattice).
+Count positive differences Φ(>5) − Φ(>30) MeV, not positive individual
+thresholds. The sign agreed at all 1542 retained positions; 18 positions
+outside the L limits at 300 km were excluded, not counted as zeros.
+
+| Height, km | 300 | 400 | 500 | 700 | 800 | 1000 | 1200 | 1400 | 1600 | 1800 | 2000 | 2400 | 2800 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| AP8 MIN positive | 0/52 | 0 | 0 | 10 | 14 | 37 | 45 | 57 | 60 | 60 | 60 | 60 | 60 |
+| AP8 MAX positive | 0/50 | 0 | 0 | 9 | 14 | 30 | 43 | 52 | 60 | 60 | 60 | 60 | 60 |
+
+Through 2000 km all these positions have L < 1.5. There is no universal
+L = 1.5 cutoff. This comparison checks map evaluation, not the historical
+field or the radiation environment. A geographic ring is not an inclined orbit.
+
+For comparison, repeat on the configured **400 km, 51.6°** ensemble of
+192 × 144 points. RADAR and NASA agreed on the positive/zero classification
+at all 27,161 + 27,092 admissible map positions. Among positions with
+L < 1.5, 876/13,066 (MIN) and 730/12,937 (MAX) were positive. Over all L,
+the known 5–30 MeV contributions divided by the **full** 27,648 positions
+were 12.635923 and 2.594434 cm⁻² s⁻¹ in RADAR, versus 12.635922 and
+2.594433 in NASA. These are separate map means, not mission fluxes.
 
 ## Three-model track comparison
 

@@ -104,12 +104,16 @@ def _trace_qualifier(metadata: Mapping[str, str]) -> str:
         if metadata["radbelt_trace_support"] == "partial_contribution":
             issues.append(
                 f"полный набор карт в {metadata['radbelt_valid_samples']} "
-                f"из {metadata['radbelt_total_samples']} точек"
+                f"из {metadata['radbelt_total_samples']} точек по координатам"
             )
             if "radbelt_joint_time_fraction" in metadata:
                 issues.append(f"доля по времени: {float(metadata['radbelt_joint_time_fraction']):.2%}")
         if "radbelt_peak_extra_samples" in metadata:
             issues.append(f"уточнение пика: +{metadata['radbelt_peak_extra_samples']} точек")
+        if metadata.get("radbelt_map_support") in ("limited", "unavailable"):
+            issues.append("неполное покрытие карт; нули не подтверждают отсутствие потока")
+        if "radbelt_edge_peak_bins_zero_based" in metadata:
+            issues.append("есть пики с граничной обработкой карт")
         if "radbelt_unavailable_bins_zero_based" in metadata:
             issues.append("есть недоступные каналы; нули не являются оценкой потока")
         return " (" + "; ".join(issues) + ")" if issues else ""
@@ -282,7 +286,7 @@ def erb_proton_let_output_table(
                   "input_component": "erb_proton_total_energy_behind_al"},
     )
     support = _orbit_support(result.total)
-    if "appendix_e_support" in support:
+    if "appendix_e_support" in support or "radbelt_map_support" in support:
         return replace(table, title=table.title + _trace_qualifier(support))
     return table
 

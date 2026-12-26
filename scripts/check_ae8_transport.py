@@ -92,6 +92,10 @@ def _inputs(paths: list[Path], templates: dict[str, Spectrum1D], version: str) -
                     or set(case["runs"]) != {"base", "double"} or key in cases):
                 raise ValueError("Expected one native AE8/AP8 grid pair per case.")
             base, fine = (case["runs"][level]["metadata"] for level in ("base", "double"))
+            for field in ("radbelt_anomaly_grid", "radbelt_sampling_policy",
+                          "radbelt_mean_weighting", "radbelt_peak_rounds"):
+                if base.get(field) != fine.get(field):
+                    raise ValueError(f"Different sampling policies: {field}.")
             for axis in ("anomaly_samples", "node_samples"):
                 if int(base[axis]) <= 0 or int(fine[axis]) != 2 * int(base[axis]):
                     raise ValueError("Both dimensions must double.")
@@ -100,6 +104,10 @@ def _inputs(paths: list[Path], templates: dict[str, Spectrum1D], version: str) -
                     raise ValueError("Missing or unexpected spectrum.")
                 for label, s in templates.items():
                     data = run["spectra"][label]
+                    sampling = data.get("sampling", {})
+                    original = case["runs"]["base"]["spectra"][label].get("sampling", {})
+                    if sampling.get("radbelt_peak_rule") != original.get("radbelt_peak_rule"):
+                        raise ValueError("Different peak searches.")
                     if (not s.bin_edges or list(s.x) != data["x"] or list(s.bin_edges) != data["edges"]
                             or s.y_unit.value != data["unit"] or len(data["y"]) != len(s.x)):
                         raise ValueError("Unexpected grid or units.")
@@ -107,6 +115,7 @@ def _inputs(paths: list[Path], templates: dict[str, Spectrum1D], version: str) -
     if not cases:
         raise ValueError("Empty sampling report.")
     return cases
+
 
 def run(paths: list[Path]) -> Record:
     cfg = build_stage4_reference_config(SCENARIOS["LEO"], AssessmentMode.PEAK, profile=PROFILE)
@@ -118,12 +127,23 @@ def run(paths: list[Path]) -> Record:
                  for p in model.calculate(ErbModelInput(cfg)).products if p.kind in KINDS}
     cases = _inputs(paths, templates, model.metadata.version)
     tables = load_normative_shielding_tables(include_hze=False)
-    anchor = templates["proton maximum_flux"]
+    # A one-point grid can miss the belt completely. Check linearity against
+    # an actual nonempty incident spectrum, not the template's intensities.
+    peak = "proton maximum_flux"
+    anchor_case, anchor_level, anchor = max(
+        ((key, level, replace(templates[peak], y=tuple(grid["spectra"][peak]["y"])))
+         for key, case in cases.items() for level, grid in case["runs"].items()),
+        key=lambda item: item[2].integral_conserved(),
+    )
+    if not any(anchor.y):
+        raise ValueError("Need a nonzero proton peak to verify secondary transport.")
     results: Record = {key: {} for key in cases}
+    positive_secondary_bins = {}
     for depth in (0., *cfg.shielding.thicknesses_g_cm2):
         matrix = _response(anchor, depth, tables) if depth else ()
         if depth:
             direct = protons(spectrum=anchor, tables=tables, thickness_g_cm2=depth)
+            positive_secondary_bins[f"{depth:g}"] = sum(y > 0 for y in direct.secondary.y)
             if not all(isclose(a, b, rel_tol=1e-10, abs_tol=0.) for a, b in zip(
                 direct.secondary.y, _fold(anchor, matrix), strict=True,
             )):
@@ -136,8 +156,9 @@ def run(paths: list[Path]) -> Record:
                     data = case["runs"][level]["spectra"][label]
                     s = replace(template, y=tuple(data["y"]))
                     out = _behind(s, depth, tables, matrix)
+                    regular = data.get("sampling", {}).get("radbelt_map_support") == "regular"
                     pair.append(dict(x=out.x, y=out.y, unit=out.y_unit.value,
-                                     support_complete=data["support_complete"],
+                                     support_complete=data["support_complete"] and regular,
                                      integral=out.integral_conserved()))
                 delta = compare(*pair)
                 if pair[0]["integral"] == pair[1]["integral"] == 0:
@@ -147,6 +168,8 @@ def run(paths: list[Path]) -> Record:
         print(f"Al {depth:g} done", flush=True)
     return dict(schema="radar.stage4.ae8_al_sampling.v1", profile=PROFILE.value,
                 model=model.metadata.version, proton_tables=proton_table_identity(),
+                direct_check=dict(case=anchor_case, run=anchor_level, product=peak,
+                                  positive_secondary_bins=positive_secondary_bins),
                 status="INCOMPLETE", normative_export_allowed=False,
                 scope="Grid sensitivity only. Known contributions, no physical qualification.",
                 cases=results)

@@ -6,7 +6,7 @@ underlying orbit approximation, magnetic convention or Appendix A support.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -174,8 +174,8 @@ def probe_periodic_peaks(
         raise ValueError("Expected a complete rectangular peak grid.")
     step = 1 << rounds
     shape = (width * step, (len(grid) // width) * step)
-    tracks = {(c, ((i % width) * step, (i // width) * step))
-              for c, i in _peak_seeds(grid, width)}
+    seeds = {(c, ((i % width) * step, (i // width) * step))
+             for c, i in _peak_seeds(grid, width)}
     extra: dict[_Key, _Vector] = {}
 
     def base(k: _Key) -> bool:
@@ -183,21 +183,30 @@ def probe_periodic_peaks(
 
     def values(k: _Key) -> _Vector:
         if base(k):
-            return grid[k[1] // step * width + k[0] // step]
+            row: _Vector = grid[k[1] // step * width + k[0] // step]
+            return row
         return extra[k]
 
-    for level in range(1, rounds + 1):
-        half = step >> level
-        # Cover the full previous cell to either side, not just its inner half.
-        patches = {k: _neighbors(k, half, shape, radius=2) for _, k in tracks}
-        fresh = sorted({q for patch in patches.values() for q in patch
-                        if not base(q) and q not in extra})
-        if not fresh:
-            break
-        rows = evaluate([(tau * i / shape[0], tau * j / shape[1]) for i, j in fresh])
-        if rows.shape != (len(fresh), grid.shape[1]) or np.isnan(rows).any() or np.isposinf(rows).any():
-            raise ValueError("Invalid ERB peak probe batch.")
-        extra.update(zip(fresh, rows, strict=True))
+    # Track nearby and wider ridges independently. Share the expensive field
+    # evaluations, not the choice of direction at a fork on a quantized map.
+    def search(radius: int) -> Iterator[set[_Key]]:
+        tracks = seeds
+        seen: set[_Key] = set()
+        for level in range(1, rounds + 1):
+            half = step >> level
+            patches = {k: _neighbors(k, half, shape, radius if level <= 3 else 2)
+                       for k in {p for _, p in tracks}}
+            probes = {q for patch in patches.values() for q in patch if not base(q)} - seen
+            yield probes
+            if not probes:
+                continue
+            seen.update(probes)
+            fresh = sorted(probes)
+            rows = np.array([extra[q] for q in fresh])
+            tracks = advance(tracks, patches, fresh, rows)
+
+    def advance(tracks: set[tuple[int, _Key]], patches: dict[_Key, set[_Key]],
+                fresh: list[_Key], rows: _Vector) -> set[tuple[int, _Key]]:
         # On a quantized plateau keep the centre, not the smallest longitude.
         tracks = {(c, max(sorted(patches[k]), key=lambda q: (values(q)[c], q == k)))
                   for c, k in tracks}
@@ -207,6 +216,16 @@ def probe_periodic_peaks(
                 (values(k)[c] for channel, k in tracks if channel == c), default=0.,
             ):
                 tracks.add((c, fresh[i]))
+        return tracks
+
+    for nearby, wide in zip(search(2), search(8), strict=True):
+        fresh = sorted((nearby | wide) - extra.keys())
+        if not fresh:
+            continue
+        rows = evaluate([(tau * i / shape[0], tau * j / shape[1]) for i, j in fresh])
+        if rows.shape != (len(fresh), grid.shape[1]) or np.isnan(rows).any() or np.isposinf(rows).any():
+            raise ValueError("Invalid ERB peak probe batch.")
+        extra.update(zip(fresh, rows, strict=True))
 
 
 def _refine(

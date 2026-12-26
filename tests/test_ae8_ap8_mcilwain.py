@@ -110,6 +110,7 @@ def test_peak_probes_keep_time_weights_and_separate_missing_traces(monkeypatch):
 def test_only_invalid_probe_batches_cannot_clear_inverted_channels():
     class InvertedMap:
         def log_integral_flux_gt_e(self, **kwargs):
+            kwargs["trace"].extend([0, 0, 0])
             return (1., 2., 1.)
 
     def state(shell):
@@ -124,6 +125,7 @@ def test_only_invalid_probe_batches_cannot_clear_inverted_channels():
 def test_time_weights_keep_unknown_positions_in_denominator():
     class FlatMap:
         def log_integral_flux_gt_e(self, **kwargs):
+            kwargs["trace"].extend([0, 0])
             return (2., 1.)
 
     def evaluate(weights):
@@ -135,10 +137,40 @@ def test_time_weights_keep_unknown_positions_in_denominator():
     assert state.peak.tolist() == [90.]
     meta = dict(lm._coverage([("AP8MIN", state)], np.array([.8, .2]))[0])
     assert meta["radbelt_joint_time_fraction"] == "0.2"
+    assert meta["radbelt_regular_time_fractions"] == "0.2"
     assert meta["radbelt_trace_support"] == "partial_contribution"
     for bad in ([1.], [.7, .2], [1., 0.], [1.1, -.1], [1., np.nan]):
         with pytest.raises(ValueError, match="weights"):
             evaluate(bad)
+
+
+def test_coordinate_coverage_does_not_qualify_empty_or_one_sided_contours():
+    maps = lm.load_ae8_ap8_radbelt_maps()
+    weights = np.array([.1, .2, .3, .4])
+
+    def evaluate(name, field, shells):
+        state = lm._evaluate_map(maps[name], _track(field, *shells), (.1, .2),
+                                 proton=True, weights=weights)
+        return name, state
+
+    low = evaluate("AP8MIN", JC60, (1.3, 6.7, 10.4, 1.3))
+    high = evaluate("AP8MAX", GSFC70, (1.3, 1.3, 1.3, 6.7))
+    mean = dict(lm._coverage([low, high], weights)[0])
+    assert mean["radbelt_trace_support"] == "covered"
+    assert mean["radbelt_joint_time_fraction"] == "1"
+    assert mean["radbelt_map_support"] == "limited"
+    assert mean["radbelt_pairs_empty_rows"] == "1"
+    assert mean["radbelt_pairs_one_sided"] == "2"
+    assert mean["radbelt_regular_time_fractions"] == "0.1"
+    peak = dict(lm._coverage([low], peak=True)[0])
+    assert peak["radbelt_edge_peak_bins_zero_based"] == "0"
+    assert "radbelt_regular_time_fractions" not in peak
+    assert low[1].peak[0] > low[1].regular_peak[0] > 0
+    tied = replace(low[1], regular_peak=low[1].peak)
+    tied_meta = dict(lm._coverage([("AP8MIN", tied)], peak=True)[0])
+    assert "radbelt_edge_peak_bins_zero_based" not in tied_meta
+    regular = evaluate("AP8MIN", JC60, (1.3, 1.4, 1.5, 1.6))
+    assert dict(lm._coverage([regular], weights)[0])["radbelt_map_support"] == "regular"
 
 
 def test_known_weights_and_worst_state_are_separate(monkeypatch):
@@ -180,7 +212,8 @@ def test_missing_minimum_cannot_borrow_maximum_for_peak(monkeypatch):
 
 def test_terminal_bin_and_inversion_are_not_absolute_differences(monkeypatch):
     class InvertedMap:
-        def log_integral_flux_gt_e(self, *, l_shell, b_over_b0, energies_mev):
+        def log_integral_flux_gt_e(self, *, l_shell, b_over_b0, energies_mev, trace):
+            trace.extend([0] * len(energies_mev))
             return (1., 2.) + (0.,) * (len(energies_mev) - 2)
 
     tracks = (_track(JC60, 2.), _track(GSFC70, 2.))
@@ -240,6 +273,10 @@ def test_mode_specific_coverage_survives_shielding(monkeypatch, mode):
     for table in result.calculation_result.output_tables:
         md = dict(table.metadata)
         assert md["radbelt_trace_support"] == "partial_contribution"
+        assert md["radbelt_map_support"] == "limited"
+        assert int(md["radbelt_pairs_no_trace"]) > 0
+        assert ("radbelt_regular_time_fractions" in md) == (mode is AssessmentMode.CUMULATIVE)
+        assert "неполное покрытие карт" in table.title
         assert md["radbelt_spacepy_version"] == "0.8.0"
     with pytest.raises(ValueError):
         result.production_release_products()
@@ -315,21 +352,26 @@ def _check_case(alt, inc, years, p10, p_band, e_band, retained):
 
 
 def _check_low_l_orbit():
-    # Independent NASA RADBELT core.aep8 on the same JC60 / GSFC70 coordinates.
-    # This is the 5-30 MeV longitude average, not a differential bin or a peak.
-    samples = lm.sample_erb_orbit_grid(
-        perigee_km=1600., apogee_km=1600., inclination_deg=0.,
+    # NASA RADBELT 0.1.8 core.aep8 at the same quantized JC60 / GSFC70
+    # coordinates. Count longitudes with F(>5) - F(>30) > 0, not peak bins.
+    heights = (300, 400, 500, 700, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2400, 2800)
+    samples = tuple(point for h in heights for point in lm.sample_erb_orbit_grid(
+        perigee_km=h, apogee_km=h, inclination_deg=0.,
         anomaly_samples=1, node_samples=60,
-    ).samples
+    ).samples)
     fields = lm.historical_tracks(samples)
     maps = lm.load_ae8_ap8_radbelt_maps()
-    for name, field, expected in zip(("AP8MIN", "AP8MAX"), fields,
-                                     (3884.043966674805, 3639.004369099935), strict=True):
-        assert np.all((field.shell > 1.15) & (field.shell < 1.5))
-        local = np.empty((60, 1))
+    for name, field, valid300, counts, mean1600 in (
+        ("AP8MIN", fields[0], 52, [0, 0, 0, 10, 14, 37, 45, 57, 60, 60, 60, 60, 60], 3884.043966674805),
+        ("AP8MAX", fields[1], 50, [0, 0, 0, 9, 14, 30, 43, 52, 60, 60, 60, 60, 60], 3639.004369099935),
+    ):
+        local = np.empty((len(samples), 1))
         state = lm._evaluate_map(maps[name], field, (5., 30.), proton=True, local=local)
-        assert state.count == 60 and np.all(local > 0)
-        assert state.mean_gt[0] - state.mean_gt[1] == pytest.approx(expected, rel=2.e-6)
+        assert state.valid[:60].sum() == valid300 and state.valid[60:].all()
+        assert np.all(field.shell[:heights.index(2400)*60] < 1.5)
+        band = 25 * local.reshape(-1, 60)
+        assert np.sum(band > 0, axis=1).tolist() == counts
+        assert band[heights.index(1600)].mean() == pytest.approx(mean1600, rel=2.e-6)
 
 
 if __name__ == "__main__":

@@ -52,6 +52,24 @@ def test_periodic_peak_probes_use_both_seams_without_repeating_points():
         ref.probe_periodic_peaks(np.full_like(grid, value), 4, 3, lambda _: pytest.fail())
 
 
+def test_peak_search_can_cross_a_valley_to_a_narrow_offgrid_ridge():
+    # A 5x5 patch (one initial cell in either direction) stays at the seed.
+    grid = np.zeros((16 * 16, 1))
+    grid[0] = 1.
+    wide = (7 * tau / 32, 3 * tau / 32)
+    nearby = (tau / 64, tau / 64)
+    found = set()
+
+    def evaluate(points):
+        assert not found.intersection(points)
+        found.update(points)
+        return np.array([[{wide: 2., nearby: 3.}.get(xy, 0.)] for xy in points])
+
+    ref.probe_periodic_peaks(grid, 16, 4, evaluate)
+    assert wide in found and nearby in found
+    assert grid.sum() == 1.
+
+
 def _synthetic(monkeypatch, fn, *, valid=True, **kwargs):
     seen = set()
 

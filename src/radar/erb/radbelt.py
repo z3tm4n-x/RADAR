@@ -9,6 +9,17 @@ from typing import Iterable
 RADBELT_LOG_BIN_RATIO = 10.0**0.1
 RADBELT_L_CAP = 15.6  # TRARA1 input clamp, not a physical boundary of the belts.
 
+# Bit flags identify actual TRARA branches. They do not veto or modify a
+# numerical answer. Several branches can be used for one energy threshold.
+EMPTY_ROWS = 1
+ONE_SIDED = 2
+CONTOUR_END = 4
+LOG_FLOOR = 8
+SPECIAL_ENERGY = 16
+OUTSIDE_ENERGY = 32
+DEGENERATE = 64
+NO_TRACE = 128
+
 
 @dataclass(frozen=True)
 class RadbeltAscMap:
@@ -67,9 +78,12 @@ class RadbeltAscMap:
         return self._map_1based(start + offset - 1)
 
     def trara2_scaled_log_integral(self, *, start: int, il: int, ib: int) -> float:
+        return self._trara2(start=start, il=il, ib=ib)[0]
+
+    def _trara2(self, *, start: int, il: int, ib: int) -> tuple[float, int]:
         """Evaluate the translated RADBELT TRARA2 helper.
 
-        The return value is the scaled log10 integral flux used internally by TRARA1.
+        Return the scaled log10 integral flux used by TRARA1 and branch flags.
         This is a structured Python translation of the original RADBELT/TRMFUN labels.
         """
 
@@ -90,7 +104,10 @@ class RadbeltAscMap:
             i2 += l2
 
         if (l1 < 4) and (l2 < 4):
-            return 0.0
+            return 0.0, EMPTY_ROWS
+
+        # A query exactly on a populated L row is not beyond its endpoint.
+        flags = ONE_SIDED if l1 < 4 or (l2 < 4 and self._m(start, i1 + 2) != il) else 0
 
         if not (self._m(start, i2 + 3) > self._m(start, i1 + 3)):
             i1, i2 = i2, i1
@@ -100,7 +117,7 @@ class RadbeltAscMap:
         fll2 = float(self._m(start, i2 + 2))
 
         if fll2 == fll1:
-            return 0.0
+            return 0.0, flags | DEGENERATE
 
         dfl = (fnl - fll1) / (fll2 - fll1)
         flog1 = float(self._m(start, i1 + 3))
@@ -131,7 +148,7 @@ class RadbeltAscMap:
                         fll2 = float(self._m(start, i2 + 2))
 
                         if fll2 == fll1:
-                            return 0.0
+                            return 0.0, flags | DEGENERATE
 
                         dfl = (fnl - fll1) / (fll2 - fll1)
                         flog1 = float(self._m(start, i1 + 3))
@@ -140,7 +157,7 @@ class RadbeltAscMap:
                         fkb2 = 0.0
                         continue
 
-                    return 0.0
+                    return 0.0, flags | CONTOUR_END
 
                 if itime == 1:
                     fkb2 = 0.0
@@ -199,7 +216,7 @@ class RadbeltAscMap:
                     # TRARA2: after DO 27 exhaustion, <= goes to 50 (zero),
                     # while > restarts interpolation at the first increments.
                     if fkbj1 is None or fkbj1 <= fkb2:
-                        return 0.0
+                        return 0.0, flags | CONTOUR_END
 
                 if fkbj1 <= fkb2:
                     fkbm = fkbj1 + (fkb2 - fkbj1) * dfl
@@ -259,7 +276,7 @@ class RadbeltAscMap:
                 fkbm = fkb
                 flogm = flog
                 if j2 >= l2:
-                    return 0.0
+                    return 0.0, flags | CONTOUR_END
                 j2 += 1
                 fincr2 = float(self._m(start, i2 + j2))
                 flog2 -= fistep
@@ -276,7 +293,7 @@ class RadbeltAscMap:
                 fkbm = fkb
                 flogm = flog
                 if j1 >= l1:
-                    return 0.0
+                    return 0.0, flags | CONTOUR_END
                 j1 += 1
                 fincr1 = float(self._m(start, i1 + j1))
                 flog1 -= fistep
@@ -284,10 +301,10 @@ class RadbeltAscMap:
                 sl1 = flog1 / fkb1
 
         if fkb < fkbm + 1.0e-10:
-            return 0.0
+            return 0.0, flags | DEGENERATE
 
         result = flogm + (flog - flogm) * ((fnb - fkbm) / (fkb - fkbm))
-        return max(result, 0.0)
+        return max(result, 0.0), flags if result > 0 else flags | LOG_FLOOR
 
     def log_integral_flux_gt_e(
         self,
@@ -295,8 +312,12 @@ class RadbeltAscMap:
         l_shell: float,
         b_over_b0: float,
         energies_mev: Iterable[float],
+        trace: list[int] | None = None,
     ) -> tuple[float, ...]:
-        """Evaluate translated RADBELT TRARA1 log10 integral flux Phi(>E)."""
+        """Evaluate TRARA1 log10 integral flux in the requested threshold order.
+
+        If requested, append one branch mask per threshold to trace.
+        """
 
         descriptor = self.descriptor
         escale = float(descriptor[3])
@@ -320,10 +341,20 @@ class RadbeltAscMap:
         f0 = 0.0
         e0 = 0.0
         i0 = 0
+        flag0 = flag1 = flag2 = 0
         values: list[float] = []
 
         for energy in energies_mev:
             current_energy = float(energy)
+            # TRARA1 caches a forward-only bracket. A previous knot belongs
+            # to the interval on its left (including the special F2=0 rule).
+            # Use a fresh cursor for that threshold; sorted grids stay fast.
+            if i1 and current_energy <= e1:
+                values.extend(self.log_integral_flux_gt_e(
+                    l_shell=l_shell, b_over_b0=b_over_b0,
+                    energies_mev=(current_energy,), trace=trace,
+                ))
+                continue
             while (current_energy > e2) and (l3 != 0):
                 i0 = i1
                 i1 = i2
@@ -338,31 +369,38 @@ class RadbeltAscMap:
                 s2 = True
                 f0 = f1
                 f1 = f2
+                flag0, flag1 = flag1, flag2
 
             if s1:
-                f1 = self.trara2_scaled_log_integral(start=i1 + 3, il=nl, ib=nb) / fscale
+                raw, flag1 = self._trara2(start=i1 + 3, il=nl, ib=nb)
+                f1 = raw / fscale
 
             if s2:
-                f2 = self.trara2_scaled_log_integral(start=i2 + 3, il=nl, ib=nb) / fscale
+                raw, flag2 = self._trara2(start=i2 + 3, il=nl, ib=nb)
+                f2 = raw / fscale
 
             s1 = False
             s2 = False
             integral_log = f1 + (f2 - f1) * (current_energy - e1) / (e2 - e1)
+            flags = (flag1 if current_energy != e2 else 0) | (flag2 if current_energy != e1 else 0)
+            if not e1 <= current_energy <= e2:
+                flags |= OUTSIDE_ENERGY
 
             if (not (f2 > 0.0)) and i1 != 0:
                 if s0:
-                    f0 = (
-                        self.trara2_scaled_log_integral(start=i0 + 3, il=nl, ib=nb)
-                        / fscale
-                    )
+                    raw, flag0 = self._trara2(start=i0 + 3, il=nl, ib=nb)
+                    f0 = raw / fscale
 
                 s0 = False
+                flags |= flag0 | flag1 | flag2 | SPECIAL_ENERGY
                 integral_log = min(
                     integral_log,
                     f0 + (f1 - f0) * (current_energy - e0) / (e1 - e0),
                 )
 
             values.append(max(integral_log, 0.0))
+            if trace is not None:
+                trace.append(flags if integral_log >= 0 else flags | LOG_FLOOR)
 
         return tuple(values)
 

@@ -24,6 +24,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.erb import radbelt
 from radar.erb.constants import EARTH_REFERENCE_RADIUS_KM, ERB_SECONDS_PER_YEAR
 from radar.erb.irbem import (
     AE8_LIMITS,
@@ -81,6 +82,8 @@ class _State:
     unavailable_peak_bins: tuple[int, ...]
     rising_pairs: int
     outside_last_row: int
+    flags: NDArray[np.uint8]
+    regular_peak: NDArray[np.float64]
 
     @property
     def count(self) -> int:
@@ -108,13 +111,20 @@ def _evaluate_map(
         local.fill(-np.inf)
     total = np.zeros(len(edges))
     peak = np.full(len(widths), -np.inf)
+    flags = np.full((len(valid), len(edges)), radbelt.NO_TRACE, dtype=np.uint8)
+    regular_peak = np.zeros(len(widths))
     rises = 0
     boundary = 0
     for i in np.flatnonzero(valid):
         shell = float(track.shell[i])
+        trace: list[int] = []
         logs = table.log_integral_flux_gt_e(
             l_shell=shell, b_over_b0=float(track.ratio[i]), energies_mev=edges,
+            trace=trace,
         )
+        if len(trace) != len(edges):
+            raise ValueError("Incomplete RADBELT threshold trace.")
+        flags[i] = trace
         integral = np.array([10.**x if x > 0 else 0. for x in logs])
         total += integral if weights is None else integral * weights[i]
         # The outermost populated AP8 proton contour is at scaled L=13516.
@@ -127,10 +137,13 @@ def _evaluate_map(
         if local is not None:
             local[i] = density
         np.maximum(peak, density, out=peak)
+        np.maximum(regular_peak, density, out=regular_peak,
+                   where=(flags[i, :-1] | flags[i, 1:]) == 0)
     invalid = tuple(np.flatnonzero(peak < 0).tolist()) if valid.any() else ()
     peak[peak < 0] = 0.
     mean = total / len(valid) if weights is None else total
-    return _State(track.field, valid, mean, peak, invalid, rises, boundary)
+    return _State(track.field, valid, mean, peak, invalid, rises, boundary,
+                  flags[:, :-1] | flags[:, 1:], regular_peak)
 
 
 def _merge_peak(states: list[_State]) -> _State:
@@ -142,6 +155,8 @@ def _merge_peak(states: list[_State]) -> _State:
     return replace(
         first, valid=np.concatenate([s.valid for s in states]),
         peak=np.maximum.reduce([s.peak for s in states]),
+        regular_peak=np.maximum.reduce([s.regular_peak for s in states]),
+        flags=np.concatenate([s.flags for s in states]),
         unavailable_peak_bins=tuple(sorted(missing)),
         rising_pairs=sum(s.rising_pairs for s in states),
         outside_last_row=sum(s.outside_last_row for s in states),
@@ -175,9 +190,45 @@ def _probe_maps(
     return _merge_peak(protons), _merge_peak(electrons)
 
 
+def _map_diagnostics(
+    required: list[tuple[str, _State]], weights: NDArray[np.float64] | None, *, peak: bool,
+) -> list[tuple[str, str]]:
+    """Audit the branches used at *both* bin edges without censoring TRARA.
+
+    Counts are position/bin pairs, not lost flux. Include only required solar
+    states; for the mean intersect at the same time and before summation.
+    """
+    flags = np.bitwise_or.reduce([state.flags for _, state in required])
+    status = "regular"
+    if np.all(flags & radbelt.NO_TRACE):
+        status = "unavailable"
+    elif np.any(flags):
+        status = "limited"
+    info = [("radbelt_map_support", status)]
+    for label, bit in (
+        ("empty_rows", radbelt.EMPTY_ROWS), ("one_sided", radbelt.ONE_SIDED),
+        ("contour_end", radbelt.CONTOUR_END), ("log_floor", radbelt.LOG_FLOOR),
+        ("special_energy", radbelt.SPECIAL_ENERGY), ("energy_limit", radbelt.OUTSIDE_ENERGY),
+        ("degenerate", radbelt.DEGENERATE), ("no_trace", radbelt.NO_TRACE),
+    ):
+        info.append((f"radbelt_pairs_{label}", str(np.count_nonzero(flags & bit))))
+    if peak:
+        state = required[0][1]
+        # A tie with a regular witness is sufficient. Never validate a zero
+        # as a maximum just because there was no regular positive sample.
+        affected = np.flatnonzero(state.peak > state.regular_peak)
+        if len(affected):
+            info.append(("radbelt_edge_peak_bins_zero_based", ",".join(map(str, affected))))
+    else:
+        fractions = np.average(flags == 0, axis=0, weights=weights)
+        info.append(("radbelt_regular_time_fractions", ",".join(f"{v:.12g}" for v in fractions)))
+    return info
+
+
 def _coverage(
     required: list[tuple[str, _State]],
     weights: NDArray[np.float64] | None = None,
+    *, peak: bool = False,
 ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
     """Worst-state peak and the weighted mean need not have the same coverage."""
     complete = np.logical_and.reduce([state.valid for _, state in required])
@@ -194,8 +245,14 @@ def _coverage(
         ("radbelt_required_maps", ",".join(name for name, _ in required)),
     ]
     reasons = [AE8_AP8_PROVISIONAL_REASON, _EXPERIMENTAL]
-    if weights is not None:
-        metadata.append(("radbelt_joint_time_fraction", f"{weights[complete].sum():.12g}"))
+    diagnosis = _map_diagnostics(required, weights, peak=peak)
+    metadata.extend(diagnosis)
+    if dict(diagnosis)["radbelt_map_support"] != "regular":
+        reasons.append("RADBELT: missing traces or boundary branches in native bins; "
+                       "numerical zeros are not evidence of physical absence.")
+    if not peak:
+        fraction = weights[complete].sum() if weights is not None else count / total
+        metadata.append(("radbelt_joint_time_fraction", f"{fraction:.12g}"))
     for name, state in required:
         prefix = f"radbelt_{name.lower()}"
         metadata.extend((
@@ -351,10 +408,10 @@ class McIlwainAe8Ap8ErbModel:
         peak = (minimum[0] if particle is Particle.PROTON else maximum[0], peak_state)
         needed = [item for w, item in ((1 - weight, minimum), (weight, maximum)) if w > 0]
         mean_meta, mean_reasons = _coverage(needed, weights)
-        peak_meta, peak_reasons = _coverage([peak])
+        peak_meta, peak_reasons = _coverage([peak], peak=True)
         if self.peak_rounds:
             peak_meta += (
-                ("radbelt_peak_rule", "periodic_local_maxima_5x5_v1"),
+                ("radbelt_peak_rule", "periodic_local_maxima_5x5_plus_wide_v2"),
                 ("radbelt_peak_rounds", str(self.peak_rounds)),
                 ("radbelt_peak_extra_samples", str(len(peak_state.valid) - len(low.valid))),
             )
