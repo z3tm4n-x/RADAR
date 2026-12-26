@@ -13,6 +13,7 @@ from typing import Any
 from radar.core.profiles import ERB_PROJECT_PROFILES
 from radar.core.spectra import Spectrum1D
 from radar.core.types import AssessmentMode, Particle
+from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
 from radar.erb.model import ErbModelInput
 from radar.erb.shielding import (
     calculate_erb_electron_shielding_spectrum as electrons,
@@ -51,6 +52,18 @@ def _response(spectrum: Spectrum1D, depth: float, tables: ShieldingNormativeTabl
 
 def _fold(spectrum: Spectrum1D, matrix: Matrix) -> tuple[float, ...]:
     return tuple(fsum(x * a for x, a in zip(spectrum.y, row, strict=True)) for row in matrix)
+
+
+def _verified_response(
+    anchor: Spectrum1D, depth: float, tables: ShieldingNormativeTables,
+) -> tuple[Matrix, int]:
+    matrix = _response(anchor, depth, tables)
+    direct = protons(spectrum=anchor, tables=tables, thickness_g_cm2=depth)
+    if not all(isclose(a, b, rel_tol=1e-10, abs_tol=0.) for a, b in zip(
+        direct.secondary.y, _fold(anchor, matrix), strict=True,
+    )):
+        raise ValueError("Secondary response differs from the direct operator.")
+    return matrix, sum(y > 0 for y in direct.secondary.y)
 
 
 def _behind(
@@ -117,15 +130,58 @@ def _inputs(paths: list[Path], templates: dict[str, Spectrum1D], version: str) -
     return cases
 
 
-def run(paths: list[Path]) -> Record:
+def _templates() -> tuple[dict[str, Spectrum1D], str]:
     cfg = build_stage4_reference_config(SCENARIOS["LEO"], AssessmentMode.PEAK, profile=PROFILE)
-    model = replace(build_pipeline_source_models(cfg).erb_model, anomaly_samples=1,
-                    node_samples=1, peak_rounds=0)
+    original = build_pipeline_source_models(cfg).erb_model
+    if not isinstance(original, McIlwainAe8Ap8ErbModel):
+        raise ValueError("Expected the original McIlwain AE8/AP8 model.")
+    model = replace(original, anomaly_samples=1, node_samples=1, peak_rounds=0)
     # Templates supply only the common native bin grid and mode contract. The
     # incident intensities and coverage always come from the supplied reports.
     templates = {f"{p.spectrum.particle.value} {p.kind.value}": p.spectrum
                  for p in model.calculate(ErbModelInput(cfg)).products if p.kind in KINDS}
-    cases = _inputs(paths, templates, model.metadata.version)
+    return templates, model.metadata.version
+
+
+def low_l_transport(report: Record) -> Record:
+    """Transport all low-L hypotheses on an identical AP8 grid, without changing production."""
+    templates, version = _templates()
+    cfg = build_stage4_reference_config(SCENARIOS["LEO"], AssessmentMode.PEAK, profile=PROFILE)
+    orbit = report["orbit"]
+    if (report["schema"] != "radar.stage4.ap8_low_l.v1"
+            or orbit["parameters"] != asdict(cfg.orbit) or orbit["mission"] != asdict(cfg.mission)):
+        raise ValueError("Expected the low-L reference mission.")
+    incident: dict[str, dict[str, Spectrum1D]] = {}
+    for label in ("proton maximum_flux", "proton mission_fluence"):
+        s = templates[label]
+        data = orbit["spectra"][label]
+        if (tuple(data["edges"]) != s.bin_edges or data["unit"] != s.y_unit.value
+                or s.mission_duration_s not in (None, orbit["seconds"])):
+            raise ValueError("Incompatible low-L spectrum.")
+        incident[label] = {k: replace(s, y=tuple(data[k])) for k in (
+            "ap8", "substituted", "substituted_power", "substituted_regular",
+        )}
+    anchor = incident["proton maximum_flux"]["ap8"]
+    tables = load_normative_shielding_tables(include_hze=False)
+    layers: Record = {}
+    for depth in (0., *cfg.shielding.thicknesses_g_cm2):
+        matrix, count = _verified_response(anchor, depth, tables) if depth else ((), 0)
+        if depth and not count:
+            raise ValueError("Secondary verification spectrum is empty.")
+        layer: Record = {"verified_secondary_bins": count}
+        for label, inputs in incident.items():
+            outputs = {k: _behind(s, depth, tables, matrix) for k, s in inputs.items()}
+            layer[label] = {k: dict(integral=s.integral_conserved(), y=s.y)
+                            for k, s in outputs.items()}
+        layers[f"{depth:g}"] = layer
+    return dict(model=version, proton_tables=proton_table_identity(), layers=layers,
+                status="INCOMPLETE", normative_export_allowed=False)
+
+
+def run(paths: list[Path]) -> Record:
+    templates, version = _templates()
+    cfg = build_stage4_reference_config(SCENARIOS["LEO"], AssessmentMode.PEAK, profile=PROFILE)
+    cases = _inputs(paths, templates, version)
     tables = load_normative_shielding_tables(include_hze=False)
     # A one-point grid can miss the belt completely. Check linearity against
     # an actual nonempty incident spectrum, not the template's intensities.
@@ -140,14 +196,9 @@ def run(paths: list[Path]) -> Record:
     results: Record = {key: {} for key in cases}
     positive_secondary_bins = {}
     for depth in (0., *cfg.shielding.thicknesses_g_cm2):
-        matrix = _response(anchor, depth, tables) if depth else ()
+        matrix, count = _verified_response(anchor, depth, tables) if depth else ((), 0)
         if depth:
-            direct = protons(spectrum=anchor, tables=tables, thickness_g_cm2=depth)
-            positive_secondary_bins[f"{depth:g}"] = sum(y > 0 for y in direct.secondary.y)
-            if not all(isclose(a, b, rel_tol=1e-10, abs_tol=0.) for a, b in zip(
-                direct.secondary.y, _fold(anchor, matrix), strict=True,
-            )):
-                raise ValueError("Secondary response differs from the direct operator.")
+            positive_secondary_bins[f"{depth:g}"] = count
         for key, case in cases.items():
             layers = {}
             for label, template in templates.items():
@@ -167,7 +218,7 @@ def run(paths: list[Path]) -> Record:
             results[key][f"{depth:g}"] = layers
         print(f"Al {depth:g} done", flush=True)
     return dict(schema="radar.stage4.ae8_al_sampling.v1", profile=PROFILE.value,
-                model=model.metadata.version, proton_tables=proton_table_identity(),
+                model=version, proton_tables=proton_table_identity(),
                 direct_check=dict(case=anchor_case, run=anchor_level, product=peak,
                                   positive_secondary_bins=positive_secondary_bins),
                 status="INCOMPLETE", normative_export_allowed=False,

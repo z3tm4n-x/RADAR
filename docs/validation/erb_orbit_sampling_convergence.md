@@ -908,6 +908,68 @@ the known 5–30 MeV contributions divided by the **full** 27,648 positions
 were 12.635923 and 2.594434 cm⁻² s⁻¹ in RADAR, versus 12.635922 and
 2.594433 in NASA. These are separate map means, not mission fluxes.
 
+<a id="low-l-substitution"></a>
+
+## Can a low-L proton substitution define a third model?
+
+26 December 2026. **No production substitution.** This is a sensitivity
+experiment with OST A.2.1 / A.2.2, not a reconstruction of the directional
+Kuznetsov & Nikolayeva model described above. No change to either engineering
+profile. Reproduce with the local RADBELT dependencies and fresh output paths:
+
+```powershell
+python -m scripts.check_ap8_low_l --refine-peaks --al --output outputs/low-l.json
+python -m scripts.check_ap8_low_l --refine-peaks --al --double --output outputs/low-l-double.json
+```
+
+**Same numeric coordinates.** Take every OST proton row through L = 1.5
+(67 MIN, 65 MAX). Compare the integral of the piecewise-linear differential
+data against AP8 threshold differences at the ten OST energies, 0.2–300 MeV.
+Of 1,188 bands, 970 are positive in both, 216 have numerical AP8 zeros
+and positive OST values, and two have inverted AP8 thresholds (MAX).
+Retain signed differences and both edge flags. At B/B0 = 1, MIN, 5–30 MeV,
+OST gives 196,162.5 cm⁻² s⁻¹ at L = 1.5. AP8 at that L gives 332,364.2,
+and 333,617.3 at the next map coordinate (3073/2048). A hard switch
+would produce a **70.1%** jump, not evidence of a physical boundary.
+
+**Same trajectory.** Circular 400 km, 51.6°, 2026, 5 years, historical
+AP8 fields, not OST magnetic coordinates. Only substitute at 1.14 ≤ L ≤ 1.5
+when the OST interpolation has local support without extrapolation, and only
+for whole AP8 bins inside the tabulated range (first lower edge 0.25119 MeV).
+Else retain AP8. Do not redistribute time weights. On 192 × 144 points,
+the mask covers 298/7,317 MIN and 187/7,259 MAX positions in that L interval.
+On 384 × 288 it covers 1,175/29,267 and 783/29,096. Position counts are
+not flux fractions: the matched subset represents 29.23% and 9.96% of the
+known AP8 contributions at L ≤ 1.5 for 5–30 MeV on the first grid.
+
+Nine rounds of periodic peak search share the union of probes for all
+four proton hypotheses (17,802 / 21,054 extra positions). Only AP8MIN
+contributes to the peak, not necessarily at the same time in all channels.
+The fluence is unchanged by probes and combines both solar states.
+The following changes are relative to unmodified AP8 on the finer grid.
+The linear case includes all supported replacements; the power-law case
+changes only interpolation in energy. At each nonzero Al depth the secondary
+response was checked against direct transport on the AP8 peak (33 positive
+bins, relative tolerance 10⁻¹⁰).
+
+| Al, g/cm² | Peak envelope integral, linear | Fluence, linear | Peak, power | Fluence, power |
+|---:|---:|---:|---:|---:|
+| 0 | +0.53% | +2.36% | +0.46% | +1.50% |
+| 0.01 | +7.91% | +2.96% | +6.83% | +1.61% |
+| 0.1 | +26.22% | +4.65% | +22.64% | +2.17% |
+| 1 | +20.74% | −0.44% | +15.47% | −4.37% |
+| 3 | 0.00% | −7.94% | 0.00% | −11.49% |
+| 10 | 0.00% | −14.06% | 0.00% | −15.91% |
+
+For AP8 and the linear substitution, doubling both grid axes changes
+these absolute integrals by at most 0.274% relative to the finer grid.
+Before Al the 25.12–31.62 MeV bin changes by factors of 3.217 (peak)
+and 1.365 (fluence). Magnitude, sign and sensitivity to interpolation
+matter; **neither agreement nor improved accuracy follows**. A third
+model would need identified omnidirectional MIN/MAX data, a justified
+domain and transition rule, and independent control values. Neither a
+universal multiplier nor extending sparse coverage with zeros suffices.
+
 ## Three-model track comparison
 
 12 December 2026. **Diagnostic, INCOMPLETE.** OST Appendix A v4 with its
