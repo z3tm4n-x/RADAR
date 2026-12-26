@@ -22,6 +22,12 @@ from radar.core.types import (
     TemporalBasis,
 )
 from radar.core.units import Unit
+from radar.solar_activity.gost import (
+    GOST_WOLF_FALLBACK,
+    GOST_WOLF_PROXY_METADATA,
+    GOST_WOLF_UNVERIFIED,
+    GostWolfSeries,
+)
 from radar.gcr.components import (
     GOST_MAIN_MAX_MEV_PER_NUCLEON,
     GOST_MAIN_MIN_MEV_PER_NUCLEON,
@@ -288,6 +294,7 @@ def _make_spectrum(
     completeness: SpectrumCompleteness,
     incomplete_reasons: tuple[str, ...],
     additional_transformation_parameters: tuple[tuple[str, str], ...] = (),
+    dataset_refs: tuple[str, ...] = (GCR_WOLF_DATASET_REF,),
 ) -> Spectrum1D:
     is_proton = particle is Particle.PROTON
     transformation_parameters = [
@@ -359,7 +366,7 @@ def _make_spectrum(
             name=model,
             version=version,
             document_refs=document_refs,
-            dataset_refs=(GCR_WOLF_DATASET_REF,),
+            dataset_refs=dataset_refs,
         ),
         transformation_chain=(
             TransformationStep(
@@ -584,6 +591,9 @@ def _build_ion_source_spectra(
     document_refs: tuple[str, ...],
     completeness: SpectrumCompleteness,
     incomplete_reasons: tuple[str, ...],
+    wolf_metadata: tuple[tuple[str, str], ...] = (),
+    wolf_dataset: str = GCR_WOLF_DATASET_REF,
+    wolf_reasons: tuple[str, ...] = (),
 ) -> GcrIonSourceSpectra:
     particle = _particle_for_z(parameters.z)
     main_start = (
@@ -606,6 +616,7 @@ def _build_ion_source_spectra(
         (
             ("ost_v1_main_normalization", "engineering_m2_per_gev"),
             ("ost_v1_main_conversion_to_omni_cm2_per_mev", "4*pi*1e-7"),
+            ("normative_release_blocker", "OST V.1 coefficient area convention is an engineering interpretation"),
         )
         if model == OST_GCR_SOURCE_SPECTRA_MODEL
         else (
@@ -613,6 +624,7 @@ def _build_ion_source_spectra(
             ("gost_main_rest_energy_gev", str(GOST_REST_ENERGY_GEV)),
             ("gost_main_alpha", str(parameters.alpha)),
             ("gost_main_energy_mev_per_nucleon", "[10,100000]"),
+            *wolf_metadata,
         )
     )
 
@@ -628,8 +640,9 @@ def _build_ion_source_spectra(
             version=version,
             document_refs=document_refs,
             completeness=completeness,
-            incomplete_reasons=incomplete_reasons,
+            incomplete_reasons=(*incomplete_reasons, *wolf_reasons),
             additional_transformation_parameters=main_metadata,
+            dataset_refs=(wolf_dataset,),
             model=_component_model_name(
                 model=model,
                 symbol=parameters.symbol,
@@ -679,9 +692,10 @@ def _build_ion_source_spectra(
             document_refs=document_refs,
             completeness=akl_completeness,
             incomplete_reasons=(
-                (*combined_akl_reasons, GOST_GCR_PARTIAL_LOW_ENERGY_REASON)
-                if main_start else combined_akl_reasons
+                *combined_akl_reasons, *wolf_reasons,
+                *((GOST_GCR_PARTIAL_LOW_ENERGY_REASON,) if main_start else ()),
             ),
+            dataset_refs=tuple(dict.fromkeys((GCR_WOLF_DATASET_REF, wolf_dataset))),
             additional_transformation_parameters=(*main_metadata, *akl_metadata),
             model=_component_model_name(
                 model=model,
@@ -698,6 +712,8 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
     solar_state: GostGcrSolarState,
     nek_wolf_number: float,
     akl_years_from_cycle_start: float,
+    wolf_series: GostWolfSeries | None = None,
+    uses_ost_g1_proxy: bool = False,
     symbols: tuple[str, ...] = GCR_ELEMENT_SYMBOLS,
     version: str = GOST_GCR_SOURCE_VERSION,
     document_refs: tuple[str, ...] = (
@@ -715,6 +731,20 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
     energy_grid_mev_per_nucleon = _gost_source_grid(energy_grid_mev_per_nucleon)
     start = bisect_left(energy_grid_mev_per_nucleon, GOST_MAIN_MIN_MEV_PER_NUCLEON)
     main_grid = energy_grid_mev_per_nucleon[start:]
+    if wolf_series is not None and (uses_ost_g1_proxy or wolf_series.version != solar_state.wolf_version):
+        raise ValueError("Inconsistent GOST GCR Wolf input source or version.")
+    if wolf_series is not None:
+        metadata = wolf_series.metadata
+        dataset = wolf_series.dataset_ref
+        reasons = (GOST_WOLF_UNVERIFIED,)
+    elif uses_ost_g1_proxy:
+        metadata = GOST_WOLF_PROXY_METADATA
+        dataset = GCR_WOLF_DATASET_REF
+        reasons = (GOST_WOLF_FALLBACK,)
+    else:
+        metadata = (("gost_wolf_source", "static_input"), ("gost_wolf_version", solar_state.wolf_version))
+        dataset = "diagnostic://gost_gcr/static_wolf"
+        reasons = (GOST_WOLF_UNVERIFIED,)
     _validate_non_negative_finite(
         value=nek_wolf_number,
         name="GCR NEK Wolf number",
@@ -760,6 +790,9 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
                 document_refs=document_refs,
                 completeness=SpectrumCompleteness.INCOMPLETE,
                 incomplete_reasons=(GOST_GCR_HYBRID_INCOMPLETE_REASON,),
+                wolf_metadata=metadata,
+                wolf_dataset=dataset,
+                wolf_reasons=reasons,
             )
         )
 

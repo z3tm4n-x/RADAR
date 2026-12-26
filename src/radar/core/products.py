@@ -303,6 +303,12 @@ def select_products_for_assessment_mode(
 
         for product in selected:
             product.validate_production_contract()
+            # Numerically complete engineering results can still rely on an
+            # unconfirmed reading of a standard. Keep calculation and release separate.
+            for step in product.spectrum.transformation_chain:
+                for key, reason in step.parameters:
+                    if key == "normative_release_blocker":
+                        raise ValueError(f"Normative release blocked by {step.name}: {reason}")
             reference = product.spectrum.model_reference
             assert reference is not None
             for dataset_reference in reference.dataset_refs:

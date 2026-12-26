@@ -16,10 +16,8 @@ from radar.sep.proton_spectrum import (
 OST_SEP_HZE_COEFFICIENT_MODEL = "ost_134_1044_2007"
 OST_SEP_HZE_B9_RESOURCE = "sep_hze/ost_134_1044_2007_b9.csv"
 
-# Appendix B formula B.6 prints 1.34 for the gamma2 multiplier.  That value is
-# a known typographical error for the RADAR/COSRAD application profile: the
-# corrected multiplier is 1.68.  Keep the printed value named so the literal
-# text can still be reproduced explicitly during diagnostics and comparison.
+# B.6 prints 1.34. The agreed RADAR engineering correction is 1.68,
+# not a verified official amendment. B.5 is unchanged.
 OST_SEP_HZE_GAMMA1_MULTIPLIER = 1.34
 OST_SEP_HZE_GAMMA1_EXPONENT = 0.57
 OST_SEP_HZE_GAMMA2_PRINTED_MULTIPLIER = 1.34
@@ -31,7 +29,7 @@ OST_SEP_HZE_GAMMA2_ENGINEERING_MULTIPLIER = (
     OST_SEP_HZE_GAMMA2_CORRECTED_MULTIPLIER
 )
 OST_SEP_HZE_GAMMA2_CORRECTION_POLICY = (
-    "corrected_1.68; OST_B.6_printed_1.34_typographical_error"
+    "corrected_1.68; RADAR_engineering_decision; OST_B.6_printed_1.34"
 )
 OST_SEP_HZE_GAMMA2_EXPONENT = 0.62
 OST_SEP_HZE_REFERENCE_ENERGY_MEV_PER_NUCLEON = 30.0

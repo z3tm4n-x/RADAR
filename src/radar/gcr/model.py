@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from math import floor
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from radar.core.constants import (
@@ -50,6 +51,7 @@ from radar.gcr.source_spectra import (
     calculate_gost_gcr_source_spectra_outside_magnetosphere,
     calculate_ost_gcr_source_spectra_outside_magnetosphere,
 )
+from radar.solar_activity.gost import GOST_WOLF_PROXY_METADATA, GostWolfSeries
 from radar.solar_activity.model import MissionSolarActivity
 
 if TYPE_CHECKING:
@@ -647,11 +649,22 @@ def gost_gcr_solar_state_for_timeline_month(
     *,
     solar_activity: MissionSolarActivity,
     mission_month_index: int,
+    gost_wolf_series: GostWolfSeries | None = None,
 ) -> GostGcrSolarState:
     """Return GOST state with W sampled at the parity-dependent lag."""
 
     point = solar_activity.point_at_mission_month(mission_month_index)
     delay_months = gost_gcr_delay_months_for_cycle(point.cycle_number)
+    if gost_wolf_series is not None:
+        # Observations are monthly midpoints. A half-month lag places the
+        # evaluation halfway between two samples. This is a RADAR convention.
+        index = solar_activity.mission_start_absolute_month + mission_month_index
+        left = floor(index - delay_months)
+        values = gost_wolf_series
+        return GostGcrSolarState(
+            wolf_number=0.5 * (values.monthly_value(left) + values.monthly_value(left + 1)),
+            wolf_version=values.version,
+        )
     wolf_lagged = solar_activity.wolf_number_at_mission_month_coordinate(
         mission_month_index + 0.5 - delay_months,
     )
@@ -943,6 +956,7 @@ class GostGcrModel:
     model: str = "gost_gcr_model"
     document: str = GOST_GCR_DOCUMENT
     version: str = GOST_GCR_SOURCE_VERSION
+    gost_wolf_series: GostWolfSeries | None = None
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -958,6 +972,8 @@ class GostGcrModel:
 
     def __post_init__(self) -> None:
         _ = self.metadata
+        if self.gost_wolf_series is not None and self.solar_activity is None:
+            raise ValueError("GOST Wolf inputs require a calendar for cycle parity and OST NEK/AKL.")
         _ = self.calculate_source_spectra()
 
     def _source_spectra_for_month(
@@ -972,7 +988,10 @@ class GostGcrModel:
                 solar_state=gost_gcr_solar_state_for_timeline_month(
                     solar_activity=solar_activity,
                     mission_month_index=mission_month_index,
+                    gost_wolf_series=self.gost_wolf_series,
                 ),
+                wolf_series=self.gost_wolf_series,
+                uses_ost_g1_proxy=self.gost_wolf_series is None,
                 nek_wolf_number=point.wolf_number,
                 akl_years_from_cycle_start=point.years_from_cycle_start,
                 symbols=self.symbols,
@@ -1029,6 +1048,9 @@ class GostGcrModel:
                     ("gost_gcr_even_cycle_lag_months", "5.5"),
                     ("gost_gcr_odd_cycle_lag_months", "15.5"),
                     ("gost_gcr_lag_sampling", "calendar_month_midpoint"),
+                    ("gost_gcr_history", "dated_monthly_midpoints_linear_no_extrapolation"
+                     if self.gost_wolf_series else "synthetic_g1_step_repeated"),
+                    *(self.gost_wolf_series.metadata if self.gost_wolf_series else GOST_WOLF_PROXY_METADATA),
                     ("gost_gcr_nek_wolf_policy", "current_calendar_month"),
                     ("gost_gcr_akl_source", "OST 134-1044-2007 Appendix V"),
                 ),

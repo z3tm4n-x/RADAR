@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+from bisect import bisect_left
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -157,7 +158,7 @@ def _records_for_exact_point(
         if record.model == model
         and record.product is product
         and record.event_count == event_count
-        and math.isclose(record.probability, probability, rel_tol=0.0, abs_tol=1e-12)
+        and record.probability == probability
     )
 
 
@@ -194,6 +195,7 @@ def lookup_sep_proton_coefficients_exact(
 ) -> SepProtonSpectrumCoefficients:
     """Return coefficients for an exact tabular SEP proton model point."""
 
+    _validate_table_probability(probability)
     point_records = _records_for_exact_point(
         records,
         model=model,
@@ -244,53 +246,35 @@ def _bracket_event_count(event_count: float) -> tuple[int, int, float]:
         )
         raise ValueError(msg)
 
-    event_coordinate = math.log2(event_count)
-    grid_coordinates = tuple(math.log2(float(value)) for value in SEP_PROTON_EVENT_COUNTS)
-
-    for grid_value, grid_coordinate in zip(
-        SEP_PROTON_EVENT_COUNTS,
-        grid_coordinates,
-        strict=True,
-    ):
-        if math.isclose(
-            event_coordinate,
-            grid_coordinate,
-            rel_tol=0.0,
-            abs_tol=1e-12,
-        ):
-            return grid_value, grid_value, 0.0
-
-    for index in range(len(SEP_PROTON_EVENT_COUNTS) - 1):
-        lower_count = SEP_PROTON_EVENT_COUNTS[index]
-        upper_count = SEP_PROTON_EVENT_COUNTS[index + 1]
-        lower_coordinate = grid_coordinates[index]
-        upper_coordinate = grid_coordinates[index + 1]
-
-        if lower_coordinate < event_coordinate < upper_coordinate:
-            fraction = _interpolation_fraction(
-                event_coordinate,
-                lower_coordinate,
-                upper_coordinate,
-            )
-            return lower_count, upper_count, fraction
-
-    msg = "Could not bracket SEP proton event count."
-    raise ValueError(msg)
+    # Bracket in n before log2: rounding the coordinate onto an adjacent
+    # node must not bypass a missing corner in the actual table interval.
+    index = bisect_left(SEP_PROTON_EVENT_COUNTS, event_count)
+    upper = SEP_PROTON_EVENT_COUNTS[index]
+    if event_count == upper:
+        return upper, upper, 0.0
+    lower = SEP_PROTON_EVENT_COUNTS[index - 1]
+    fraction = _interpolation_fraction(math.log2(event_count), math.log2(lower), math.log2(upper))
+    if fraction == 0.0 or fraction == 1.0:
+        # The grid is dyadic: scaling by its lower node is exact in binary.
+        fraction = math.log2(event_count / lower) / math.log2(upper / lower)
+    return lower, upper, fraction
 
 
-def _bracket_probability(probability: float) -> tuple[float, float, float]:
+def _validate_table_probability(probability: float) -> None:
     if not math.isfinite(probability):
         msg = "SEP proton exceedance probability must be finite."
         raise ValueError(msg)
 
-    probability_grid = tuple(sorted(SEP_PROTON_PROBABILITIES))
-
-    if probability < probability_grid[0] or probability > probability_grid[-1]:
+    if not min(SEP_PROTON_PROBABILITIES) <= probability <= max(SEP_PROTON_PROBABILITIES):
         msg = "SEP proton exceedance probability is outside the coefficient table range."
         raise ValueError(msg)
 
+
+def _bracket_probability(probability: float) -> tuple[float, float, float]:
+    _validate_table_probability(probability)
+    probability_grid = tuple(sorted(SEP_PROTON_PROBABILITIES))
     for grid_probability in probability_grid:
-        if math.isclose(probability, grid_probability, rel_tol=0.0, abs_tol=1e-12):
+        if probability == grid_probability:
             return grid_probability, grid_probability, 0.0
 
     for index in range(len(probability_grid) - 1):

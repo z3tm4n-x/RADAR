@@ -44,6 +44,12 @@ from radar.core.types import (
 )
 from radar.core.units import Unit
 from radar.data.integrity import validate_normative_resource_integrity
+from radar.solar_activity.gost import (
+    GOST_WOLF_FALLBACK,
+    GOST_WOLF_PROXY_METADATA,
+    GOST_WOLF_UNVERIFIED,
+    GostWolfSeries,
+)
 from radar.sep.event_count import SepEventCountPolicy, calculate_sep_expected_events
 from radar.sep.hze_spectrum import (
     OST_SEP_HZE_B9_RESOURCE,
@@ -84,6 +90,7 @@ SEP_ALLOWED_ENERGY_QUANTITIES = (
 )
 
 SECONDS_PER_YEAR = 365.25 * 24.0 * 60.0 * 60.0
+OST_SEP_Q_REASON = "OST Appendix B.2 requires exceedance probability q in [0.01, 0.5]"
 OST_SEP_PROTON_COEFFICIENT_MODEL = "ost_134_1044_2007"
 OST_SEP_PROTON_COEFFICIENT_RESOURCE = "sep_protons/ost_134_1044_2007_coefficients.csv"
 GOST_SEP_PROTON_COEFFICIENT_MODEL = "gost_r_25645_165_2025"
@@ -557,6 +564,7 @@ def _hze_scaling_step(
             ("relative_abundance", f"{ion.relative_abundance:.17g}"),
             ("gamma2_multiplier", f"{gamma2_multiplier:.17g}"),
             ("gamma2_multiplier_policy", gamma2_policy),
+            ("normative_release_blocker", "OST B.6 multiplier requires independent confirmation"),
         ),
     )
 
@@ -1408,7 +1416,16 @@ class OstSepModel:
             mean_flux_product,
             *hze_products,
         )
-        if self.metadata.model_family is SourceModelFamily.OST_134_1044_2007:
+        # Table columns extend beyond B.2. Keep the numbers for diagnostics,
+        # but do not grant OST eligibility to the proton or derived ion spectra.
+        ost = self.metadata.model_family is SourceModelFamily.OST_134_1044_2007
+        if not 0.01 <= model_input.exceedance_probability <= 0.5:
+            products = tuple(
+                replace(p, spectrum=mark_spectrum_incomplete(p.spectrum, OST_SEP_Q_REASON))
+                if ost or p.spectrum.particle is Particle.HZE else p
+                for p in products
+            )
+        if ost:
             products = _mark_products_incomplete(
                 products,
                 ost_sep_normative_ion_roster_reasons(hze_ion_records),
@@ -1426,13 +1443,13 @@ class OstSepModel:
 
 @dataclass(frozen=True)
 class GostSepModel(OstSepModel):
-    """GOST R 25645.165-2025 SEP proton source model using Wolf numbers 1.0.
+    """GOST R 25645.165-2025 SEP proton source model.
 
     OST and GOST use the same interpolation algorithm but different transferred
     datasets.  They are selected explicitly because at least one printed control
-    value differs (table B.2 in OST versus table 2 in GOST).  The GOST event-count
-    policy uses W1.0 Wolf numbers with coefficient 0.0130; the optional W2.0 policy
-    remains available through the lower-level event-count API.
+    value differs (table B.2 in OST versus table 2 in GOST). The registry
+    selects the event-count coefficient from the declared scale, never
+    by rescaling the annual OST cycle.
     """
 
     model: str = "gost_sep_model"
@@ -1441,6 +1458,54 @@ class GostSepModel(OstSepModel):
     coefficient_model: str = GOST_SEP_PROTON_COEFFICIENT_MODEL
     coefficient_resource: str = GOST_SEP_PROTON_COEFFICIENT_RESOURCE
     event_count_policy: SepEventCountPolicy = SepEventCountPolicy.GOST_R_25645_165_2025_W1_0
+    gost_wolf_series: GostWolfSeries | None = None
+    uses_ost_g1_proxy: bool = False
+
+    def calculate(self, model_input: SepModelInput) -> SepModelResult:
+        series = self.gost_wolf_series
+        if self.event_count_policy not in (
+            SepEventCountPolicy.GOST_R_25645_165_2025_W1_0,
+            SepEventCountPolicy.GOST_R_25645_165_2025_W2_0,
+        ):
+            raise ValueError("GOST SEP requires a GOST Wolf event-count policy.")
+        w2 = self.event_count_policy is SepEventCountPolicy.GOST_R_25645_165_2025_W2_0
+        if self.uses_ost_g1_proxy and (series is not None or w2):
+            raise ValueError("OST G.1 cannot stand in for an external or W2.0 series.")
+        if series is not None:
+            if (series.version == "2.0") != w2:
+                raise ValueError("GOST SEP Wolf version and event-count policy disagree.")
+            if series.mission_values(
+                model_input.mission.launch_year, model_input.lifetime_years,
+            ) != self.monthly_smoothed_wolf_numbers:
+                raise ValueError("GOST SEP monthly values disagree with the dated Wolf series.")
+            metadata = series.metadata
+            reason = GOST_WOLF_UNVERIFIED
+        elif self.uses_ost_g1_proxy:
+            metadata = GOST_WOLF_PROXY_METADATA
+            reason = GOST_WOLF_FALLBACK
+        else:
+            metadata = (
+                ("gost_wolf_version", "2.0" if w2 else "1.0"),
+                ("gost_wolf_source", "caller_monthly_values_without_calendar_provenance"),
+            )
+            reason = GOST_WOLF_UNVERIFIED
+        result = super().calculate(model_input)
+        step = TransformationStep(
+            name="gost_sep_wolf_input", version="1",
+            parameters=(*metadata, ("event_count_policy", self.event_count_policy.value)),
+        )
+        products = []
+        for product in result.products:
+            spectrum = mark_spectrum_incomplete(product.spectrum, reason)
+            reference = spectrum.model_reference
+            if series is not None and reference is not None:
+                reference = replace(reference, dataset_refs=(*reference.dataset_refs, series.dataset_ref))
+            spectrum = replace(
+                spectrum, model_reference=reference,
+                transformation_chain=(step, *spectrum.transformation_chain),
+            )
+            products.append(replace(product, spectrum=spectrum))
+        return replace(result, spectrum=products[0].spectrum, products=tuple(products))
 
     @property
     def metadata(self) -> SourceModelMetadata:

@@ -22,7 +22,9 @@ from radar.erb.irene import IreneErbModel
 from radar.erb.model import Ae8Ap8ErbModel, OstErbModel
 from radar.erb.trajectory import ErbTimeTrack
 from radar.gcr.model import GostGcrModel, OstGcrModel
+from radar.sep.event_count import SepEventCountPolicy
 from radar.sep.model import GostSepModel, OstSepModel
+from radar.solar_activity.gost import GostWolfSeries
 from radar.solar_activity.model import (
     MissionSolarActivity,
     build_calculation_solar_activity,
@@ -309,14 +311,15 @@ def _ost_sep_kwargs_from_config(
 def source_model_instances_for_config(
     config: CalculationConfig,
     *,
+    gost_wolf_series: GostWolfSeries | None = None,
     sep_energy_grid_mev: tuple[float, ...] | None = None,
     sep_hze_energy_grid_mev_per_nucleon: tuple[float, ...] | None = None,
     gcr_energy_grid_mev_per_nucleon: tuple[float, ...] | None = None,
 ) -> tuple[Any, Any, Any]:
     """Return SEP, GCR and ERB model instances configured from calculation input.
 
-    OST and GOST SEP proton source models share the same production energy
-    grid and W1.0 monthly Wolf number configuration at this layer.
+    Explicit monthly data apply only to GOST sources. Other components
+    keep their original OST calendar, including NEK and AKL.
     """
 
     sep_kwargs: dict[str, Any] | None = None
@@ -374,6 +377,25 @@ def source_model_instances_for_config(
             solar_activity=solar_activity,
         )
 
+    selection = config.source_model_selection
+    if selection.sep_model_family is SourceModelFamily.GOST_SEP and sep_kwargs is not None:
+        if gost_wolf_series is None:
+            sep_kwargs["uses_ost_g1_proxy"] = True
+        else:
+            sep_kwargs["gost_wolf_series"] = gost_wolf_series
+            sep_kwargs["monthly_smoothed_wolf_numbers"] = gost_wolf_series.mission_values(
+                config.mission.launch_year, config.mission.lifetime_years,
+            )
+            sep_kwargs["event_count_policy"] = (
+                SepEventCountPolicy.GOST_R_25645_165_2025_W2_0 if gost_wolf_series.version == "2.0"
+                else SepEventCountPolicy.GOST_R_25645_165_2025_W1_0
+            )
+    if gost_wolf_series is not None:
+        if selection.gcr_model_family is SourceModelFamily.GOST_GCR and gcr_kwargs is not None:
+            gcr_kwargs["gost_wolf_series"] = gost_wolf_series
+        elif sep_kwargs is None or selection.sep_model_family is not SourceModelFamily.GOST_SEP:
+            raise ValueError("GOST Wolf series supplied without a configured GOST source.")
+
     sep, gcr, erb = source_model_instances_for_selection(
         config.source_model_selection,
         sep_kwargs=sep_kwargs,
@@ -390,6 +412,7 @@ def source_model_instances_for_config(
 def source_model_instances_for_pipeline_config(
     config: CalculationConfig,
     *,
+    gost_wolf_series: GostWolfSeries | None = None,
     sep_energy_grid_mev: tuple[float, ...] | None = (DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV),
     sep_hze_energy_grid_mev_per_nucleon: tuple[float, ...] | None = (
         DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
@@ -402,6 +425,7 @@ def source_model_instances_for_pipeline_config(
 
     return source_model_instances_for_config(
         config,
+        gost_wolf_series=gost_wolf_series,
         sep_energy_grid_mev=sep_energy_grid_mev,
         sep_hze_energy_grid_mev_per_nucleon=sep_hze_energy_grid_mev_per_nucleon,
         gcr_energy_grid_mev_per_nucleon=gcr_energy_grid_mev_per_nucleon,
