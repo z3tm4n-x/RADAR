@@ -19,7 +19,7 @@ changed by this runner.
 Run a separate six-case matrix for each engineering model from the repository
 root. Use the same CATIMA bundle for both. AE8/AP8 requires local SpacePy/IRBEM;
 AE9/AP9 requires the local IRENE installation and `RADAR_IRENE_HOME`. See
-[offline setup](../../README.md). Each report needs a new path.
+[offline setup](../usage.md). Each report needs a new path.
 
 ```powershell
 .venv\Scripts\python.exe -m radar.validation.stage4_spectra `

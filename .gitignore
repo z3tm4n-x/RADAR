@@ -11,6 +11,7 @@ htmlcov/
 
 # Virtual environments
 .venv/
+.venv-wheel/
 venv/
 env/
 
@@ -29,6 +30,7 @@ Thumbs.db
 
 # Local data and outputs
 outputs/
+/output/
 exports/
 local_data/
 *.log
@@ -50,3 +52,4 @@ local_data/
 *.zip
 *.7z
 *.tar.gz
+*.whl

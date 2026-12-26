@@ -38,3 +38,5 @@ tests/fixtures/nist_estar_al_1_2.txt -text
 src/radar/data/normative/tendl/p-Al027.tendl.txt -text
 src/radar/data/normative/** -text
 docs/validation/*.json -text
+docs/validation/archive/*.json -text
+src/radar/data/pstar_silicon_1_2.txt -text

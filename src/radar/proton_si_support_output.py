@@ -16,7 +16,7 @@ from radar.output_tables import (
 )
 from radar.shielding.proton_si_let import ProtonSiLetTable
 from radar.shielding.resources import load_normative_proton_si_let_table
-from radar.validation.pstar_silicon import PSTAR_SILICON_SHA256, load_pstar_silicon
+from radar.data.pstar_silicon import PSTAR_SILICON_SHA256, load_pstar_silicon
 
 SUPPORT_TABLE_ID = "proton_si_dose_support"
 _COLUMNS = tuple(OutputTableColumn(*spec) for spec in (

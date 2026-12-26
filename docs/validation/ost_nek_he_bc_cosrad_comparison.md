@@ -25,7 +25,7 @@ COSRAD здесь является независимой расчётной р�
 Из корня репозитория:
 
 ```powershell
-.\.venv\Scripts\python.exe -m radar.gcr.nek_he_bc_validation --wolf 0 30 60 100
+.\.venv\Scripts\python.exe -m radar.validation.nek_he_bc_validation --wolf 0 30 60 100
 ```
 
 Отчёт содержит оба потока и их взаимные отношения. Поле
@@ -75,7 +75,7 @@ COSRAD здесь является независимой расчётной р�
 Запуск с данными сравнения:
 
 ```powershell
-.\.venv\Scripts\python.exe -m radar.gcr.nek_he_bc_validation `
+.\.venv\Scripts\python.exe -m radar.validation.nek_he_bc_validation `
   --wolf 0 30 60 100 `
   --cosrad-reference .\cosrad_nek_he_reference.json
 ```

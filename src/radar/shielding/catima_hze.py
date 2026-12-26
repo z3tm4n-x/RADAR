@@ -19,7 +19,7 @@ from radar.core.types import (
     SpectrumCompleteness, SpectrumLocation, SpectrumOrdinateBasis, SpectrumQuantity,
 )
 from radar.core.units import Unit
-from radar.validation.candidate_transport import (
+from radar.shielding.primary_transport import (
     PrimaryTransportLedger, _finite, _grid, _source_integral, _source_support,
 )
 

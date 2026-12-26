@@ -1,4 +1,4 @@
-"""Isolated comparison bench for the unresolved OST NEK helium ``b_c`` value.
+"""Offline comparison bench for the unresolved OST NEK helium ``b_c`` value.
 
 The bench deliberately evaluates only the low-energy cosmic-ray (NEK) helium
 component.  It does not call the main GCR, AKL or total-spectrum builders and

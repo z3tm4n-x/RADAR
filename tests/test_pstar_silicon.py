@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from radar.validation import pstar_silicon as pstar
+from radar.data import pstar_silicon as pstar
+from radar.validation import pstar_silicon as verification
 
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -18,7 +19,7 @@ _EXTRA = _REPO / "outputs/validation/pstar_silicon_014_22p5_live_20261202.html"
 
 
 def test_pinned_offline_fixture_and_grid() -> None:
-    ref = files("radar.validation").joinpath("reference", "pstar_silicon_1_2.txt").read_bytes()
+    ref = files("radar.data").joinpath("pstar_silicon_1_2.txt").read_bytes()
     assert hashlib.sha256(ref).hexdigest() == pstar.PSTAR_SILICON_SHA256
     table = pstar.load_pstar_silicon()
     assert len(table.energy_mev) == len(set(table.energy_mev)) == 133
@@ -67,7 +68,7 @@ def test_arbitrary_archive_not_a_reference(tmp_path: Path) -> None:
     path = tmp_path / "fake.tar.gz"
     path.write_bytes(b"synthetic stand-in must not acquire a NIST identity")
     with pytest.raises(ValueError, match="SHA-256"):
-        pstar.pstar_silicon_from_archive(path)
+        verification.pstar_silicon_from_archive(path)
 
 
 def test_derivative_pin_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,7 +79,7 @@ def test_derivative_pin_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.skipif(not _ARCHIVE.is_file(), reason="optional original NIST STAR archive")
 def test_native_reproduction() -> None:
-    assert pstar.pstar_silicon_from_archive(_ARCHIVE) == pstar.load_pstar_silicon()
+    assert verification.pstar_silicon_from_archive(_ARCHIVE) == pstar.load_pstar_silicon()
 
 
 @pytest.mark.skipif(
@@ -86,8 +87,8 @@ def test_native_reproduction() -> None:
     reason="optional original archive and two retained NIST web responses",
 )
 def test_every_native_value_has_an_independent_published_control(tmp_path: Path) -> None:
-    assert pstar.verify_online_controls(_ARCHIVE, _REGULAR, _EXTRA) == 133
+    assert verification.verify_online_controls(_ARCHIVE, _REGULAR, _EXTRA) == 133
     changed = tmp_path / "different.html"
     changed.write_bytes(_EXTRA.read_bytes().replace(b"1.841E+01", b"2.841E+01"))
     with pytest.raises(ValueError, match="Unrecognized"):
-        pstar.verify_online_controls(_ARCHIVE, _REGULAR, changed)
+        verification.verify_online_controls(_ARCHIVE, _REGULAR, changed)

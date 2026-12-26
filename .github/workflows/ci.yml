@@ -56,5 +56,5 @@ jobs:
         run: python -m pip install .
       - name: Check CLI outside the source import path
         run: python -I -X utf8 -m radar --help
-      - name: Compare packaged Stage 4 inputs with the checkout
-        run: python -I -X utf8 tests/test_source_grid_pins.py
+      - name: Verify release files, data integrity and project I/O for both belt models
+        run: python -I -X utf8 tests/test_installed_package.py

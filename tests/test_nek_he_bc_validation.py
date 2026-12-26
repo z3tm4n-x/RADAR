@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-import radar.gcr.nek_he_bc_validation as validation
+import radar.validation.nek_he_bc_validation as validation
 from radar.gcr.components import ost_nek_differential_flux_directional_cm2_s_sr_mev
 from radar.gcr import source_spectra
-from radar.gcr.nek_he_bc_validation import (
+from radar.validation.nek_he_bc_validation import (
     NEK_HE_BC_COMPARISON_ENERGIES_MEV_PER_NUCLEON,
     NEK_HE_COMPONENT_ID,
     NEK_HE_DIRECTIONAL_FLUX_UNITS,

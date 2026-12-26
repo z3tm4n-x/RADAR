@@ -699,7 +699,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "irene":
             from radar.erb.irene_mission import scenario_report
-            from radar.validation.report_io import write_new_json_report
+            from radar.report_io import write_new_json_report
 
             if args.output.exists():
                 raise ValueError("Укажите новый файл отчёта IRENE.")
