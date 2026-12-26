@@ -176,8 +176,10 @@ def _serial(response: Response, energies: list[float]) -> Iterable[Sample]:
 
 def job(
     rows: list[Row], d: float, *, preflight: bool, builder: Builder | None = None,
-    sampler: Sampler = _serial,
+    sampler: Sampler = _serial, depth_steps: int = 24,
 ) -> Row:
+    if type(depth_steps) is not int or depth_steps not in (24, 48):
+        raise ValueError("Expected 24 or 48 base depth intervals.")
     if not rows or any(row["mode"] not in ("peak", "cumulative") for row in rows):
         raise ValueError("A nonempty source roster with explicit timing modes is required.")
     if not isfinite(d) or d < 0:
@@ -209,7 +211,7 @@ def job(
         output_centers_mev=OUT,
         output_edges_mev=edges,
         thickness_g_cm2=d,
-        depth_steps=24,
+        depth_steps=depth_steps,
         survival_integration_steps=64,
         stopping_table=stop,
         kernel=k,
