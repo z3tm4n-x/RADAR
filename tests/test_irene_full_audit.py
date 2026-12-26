@@ -63,7 +63,8 @@ def case(tmp_path, offline):
     return tmp_path
 
 
-def test_utc_replay_uses_disjoint_probes_preserves_fluence_and_midpoint_archive(case, monkeypatch):
+@pytest.mark.parametrize("local", [False, True])
+def test_peak_replay_preserves_fluence_and_midpoint_archive(case, monkeypatch, local, tmp_path_factory):
     seen = []
 
     def native(positions, ap, ae, *, workers):
@@ -80,16 +81,32 @@ def test_utc_replay_uses_disjoint_probes_preserves_fluence_and_midpoint_archive(
     original = {p: p.read_bytes() for p in case.rglob("*.json")}
     monkeypatch.setattr(utc, "transport", replay.transport)
     monkeypatch.setattr(utc, "run_irene", native)
-    report = utc.check(case, "GEO")
-    assert len(seen) == 2 and not np.intersect1d(*seen).size
+    cache = tmp_path_factory.mktemp("peak-rows") if local else None
+    if local:
+        from radar.erb import irene
+
+        def fake_locations(folder, path, name, scale):
+            assert folder == case and path == cache and name == "GEO"
+            tracker = irene._PeakBrackets(1)
+            tracker.update(np.array([1., 3., 5.]) / scale, np.array([0]), np.array([1]))
+            return [tracker]
+
+        monkeypatch.setattr(utc, "collect", lambda *a: None)
+        monkeypatch.setattr(utc, "locations", fake_locations)
+    report = utc.check(case, "GEO", cache)
+    assert len(seen) == 2
+    if not local:
+        assert not np.intersect1d(*seen).size
     assert report["before"]["model"] == "irene_1.58.001_mean_mission_v1"
-    assert report["after"]["model"] == IreneMissionErbModel.version
+    expected = IreneMissionErbModel.version if local else IreneMissionErbModel.utc_version
+    assert report["after"]["model"] == expected
     assert report["before"]["failed_integrals"] == 6
     assert report["after"]["failed_integrals"] == 0
     assert report["after"]["unscored_joint_zeros"] == 12
     for run in report["runs"]:
-        assert run["utc_peaks"]["proton"]["rows"] == 3652
-        assert run["utc_peaks"]["electron"]["changed_channels"] == 0
+        peaks = run["mission_peaks" if local else "utc_peaks"]
+        assert peaks["proton"]["rows"] == 3652 + (14 if local else 0)
+        assert peaks["electron"]["changed_channels"] == 0
         assert run["status"] == "INCOMPLETE" and not run["normative_export_allowed"]
     assert original == {p: p.read_bytes() for p in case.rglob("*.json")}
     with pytest.raises(ValueError, match="Incomplete midpoint"):

@@ -207,6 +207,40 @@ def _positions_at_seconds(orbit: OrbitConfig, epoch_mjd: float, times: np.ndarra
     return np.column_stack((epoch_mjd + times / 86400, xyz))
 
 
+class _PeakBrackets:
+    """Keep the two neighbours of each winning midpoint, even across blocks."""
+
+    def __init__(self, channels: int) -> None:
+        self.triples = np.full((channels, 3), np.nan)
+        self.previous = 0.0
+
+    def update(
+        self, times: NDArray[np.float64], channels: NDArray[np.intp], rows: NDArray[np.intp]
+    ) -> None:
+        if (not len(times) or not np.isfinite(times).all() or times[0] <= self.previous
+                or np.any(np.diff(times) <= 0)):
+            raise ValueError("Invalid IRENE midpoint sequence.")
+        # A maximum on the last row of the previous block was missing its right neighbour.
+        pending = np.isfinite(self.triples[:, 1]) & np.isnan(self.triples[:, 2])
+        self.triples[pending, 2] = times[0]
+        padded = np.r_[self.previous, times, np.nan]
+        self.triples[channels] = padded[rows[:, None] + np.arange(3)]
+        self.previous = float(times[-1])
+
+    def instants(self, seconds: float) -> NDArray[np.float64]:
+        triples = self.triples[np.isfinite(self.triples[:, 1])]
+        if self.previous >= seconds:
+            raise ValueError("IRENE midpoint outside mission.")
+        left, center, right = triples.T
+        right = np.where(np.isnan(right), seconds, right)
+        # Separate spacing on the two sides. No extrapolation across launch or end.
+        offsets = np.arange(1, _PEAK_SUBDIVISIONS) / _PEAK_SUBDIVISIONS
+        times = np.concatenate([
+            center[:, None] + (side - center)[:, None] * offsets for side in (left, right)
+        ])
+        return np.unique(times)
+
+
 class _MissionIntegral:
     """Reduce validated omnidirectional rows without retaining a full mission in memory."""
 
@@ -217,6 +251,7 @@ class _MissionIntegral:
         self.grid = np.asarray(grid)
         self.fluence = np.zeros(len(grid))
         self.peak = np.zeros(len(grid))
+        self.brackets = _PeakBrackets(len(grid))
         self.rows = 0
         self.diagnostics: Counter[str] = Counter()
         self.flux_files = hashlib.sha256()
@@ -244,10 +279,20 @@ class _MissionIntegral:
         np.maximum(self.peak, expanded.max(axis=0), out=self.peak)
         return np.asarray(expanded.argmax(axis=0), dtype=np.intp)
 
-    def observe(self, data: IreneSamples, dt: NDArray[np.float64]) -> None:
+    def observe(
+        self, data: IreneSamples, dt: NDArray[np.float64], times: NDArray[np.float64] | None = None
+    ) -> None:
         expanded = self._expand(data, len(dt))
+        maximum = expanded.max(axis=0)
+        if times is not None:
+            if times.shape != dt.shape:
+                raise ValueError("Mismatched IRENE midpoint count.")
+            # Strict improvement and first argmax make ties independent of block boundaries.
+            channels = np.flatnonzero(maximum > self.peak)
+            rows = np.asarray(expanded.argmax(axis=0), dtype=np.intp)
+            self.brackets.update(times, channels, rows[channels])
         self.fluence += dt @ expanded
-        np.maximum(self.peak, expanded.max(axis=0), out=self.peak)
+        np.maximum(self.peak, maximum, out=self.peak)
         self.rows += len(dt)
         self.diagnostics.update(data.diagnostics())
         self.flux_files.update(bytes.fromhex(data.flux_sha256))
@@ -261,6 +306,14 @@ def _utc_peak_times(seconds: float, offset_s: float = 1.0) -> NDArray[np.float64
     dates = np.arange(86400.0, seconds + offset_s, 86400.0)
     times = (dates[:, None] + [-offset_s, offset_s]).ravel()
     return times[(times >= 0) & (times < seconds)]
+
+
+def _mission_peak_times(
+    seconds: float, brackets: list[_PeakBrackets], offset_s: float = 1.0,
+) -> NDArray[np.float64]:
+    """One common trajectory for both maps; all additional observations have zero weight."""
+    utc = _utc_peak_times(seconds, offset_s)
+    return np.unique(np.concatenate([utc, *(b.instants(seconds) for b in brackets)]))
 
 
 @dataclass(frozen=True)
@@ -424,9 +477,11 @@ class IreneErbModel:
                 )
                 sampling += (("irene_peak_scope", "per_energy_not_necessarily_simultaneous"),)
                 if mission and extra is not None:
-                    issues.append("UTC day changes also sampled; unresolved peaks are possible.")
+                    issues.append("Local and UTC day probes added; unresolved peaks are possible.")
                     sampling += (
-                        ("irene_peak_method", "mission_cell_midpoints_and_utc_day_brackets"),
+                        ("irene_peak_method", "mission_midpoints_local_and_utc_brackets"),
+                        ("irene_peak_candidates_per_channel", "1"),
+                        ("irene_peak_subdivisions", str(_PEAK_SUBDIVISIONS)),
                         ("irene_peak_utc_offset_s", "1.0"),
                         ("irene_peak_extra_samples", str(len(extra.flux))),
                         ("irene_peak_extra_weight_s", "0"),
@@ -482,7 +537,8 @@ class IreneMissionErbModel(IreneErbModel):
 
     block_rows: int = 10000
     midpoint_version = f"irene_{IRENE_VERSION}_mean_mission_v1"
-    version = f"irene_{IRENE_VERSION}_mean_mission_v2"
+    utc_version = f"irene_{IRENE_VERSION}_mean_mission_v2"
+    version = f"irene_{IRENE_VERSION}_mean_mission_v3"
 
     def __post_init__(self) -> None:
         if self.steps_per_orbit is not None:
@@ -531,7 +587,7 @@ class IreneMissionErbModel(IreneErbModel):
             durations.append(float(dt.sum()))
             pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
             for (_, _, _, acc), samples in zip(species, pair, strict=True):
-                acc.observe(samples, dt)
+                acc.observe(samples, dt, times)
         elapsed = fsum(durations)
         if not isclose(elapsed, seconds, abs_tol=1e-6, rel_tol=1e-12) or not isclose(
             right, seconds, abs_tol=tolerance, rel_tol=0.0
@@ -540,7 +596,7 @@ class IreneMissionErbModel(IreneErbModel):
 
         # Near a UTC day change the native Mean output can jump even on GEO.
         # Evaluate both sides independently of quadrature, never adding time.
-        times = _utc_peak_times(seconds)
+        times = _mission_peak_times(seconds, [acc.brackets for _, _, _, acc in species])
         probes = run_irene(
             _positions_at_seconds(config.orbit, epoch, times),
             AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home,
