@@ -8,7 +8,7 @@ This is the historical whole-output-bin MT3 policy, not the split-MT3 experiment
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 import hashlib
@@ -16,7 +16,7 @@ import json
 from math import fsum, isclose, isfinite
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as OUT
 from radar.shielding import proton_al_secondary as inner
@@ -51,7 +51,10 @@ def validate_curve(row: Row) -> None:
 
 
 def catalog() -> list[Row]:
-    import stage4_secondary_batch_inputs as archive
+    if TYPE_CHECKING or __package__:
+        from . import stage4_secondary_batch_inputs as archive
+    else:
+        import stage4_secondary_batch_inputs as archive
 
     levels = archive.levels()
     rows = []
@@ -160,7 +163,21 @@ Builder = Callable[
 ]
 
 
-def job(rows: list[Row], d: float, *, preflight: bool, builder: Builder | None = None) -> Row:
+Response = Callable[..., inner._SingleIncidentResponse]
+Sample = tuple[float, tuple[float, ...], bool]
+Sampler = Callable[[Response, list[float]], Iterable[Sample]]
+
+
+def _serial(response: Response, energies: list[float]) -> Iterable[Sample]:
+    for e in energies:
+        r = response(entrance_energy_mev=e)
+        yield e, r.counts, r.attenuation_missing
+
+
+def job(
+    rows: list[Row], d: float, *, preflight: bool, builder: Builder | None = None,
+    sampler: Sampler = _serial,
+) -> Row:
     if not rows or any(row["mode"] not in ("peak", "cumulative") for row in rows):
         raise ValueError("A nonempty source roster with explicit timing modes is required.")
     if not isfinite(d) or d < 0:
@@ -228,13 +245,14 @@ def job(rows: list[Row], d: float, *, preflight: bool, builder: Builder | None =
         }
     contrib: list[list[list[float]]] = [[[] for _ in OUT] for _ in rows]
     attenuation = [False] * len(rows)
-    for e in es:
-        r = response(entrance_energy_mev=e)
-        if len(r.counts) != len(OUT) or any(v < 0 or not isfinite(v) for v in r.counts):
+    for e, (sample_e, values, missing) in zip(es, sampler(response, es), strict=True):
+        if sample_e != e:
+            raise ValueError("Unexpected incident response energy or order.")
+        if len(values) != len(OUT) or any(v < 0 or not isfinite(v) for v in values):
             raise ValueError("Invalid per-incident response.")
         for index, w in weights[e]:
-            attenuation[index] |= r.attenuation_missing
-            for col, count in zip(contrib[index], r.counts, strict=True):
+            attenuation[index] |= missing
+            for col, count in zip(contrib[index], values, strict=True):
                 if count:
                     col.append(w * count)
     result = []

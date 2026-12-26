@@ -1,5 +1,6 @@
 """Verify sharing of GL4 response samples without extension of mixed source domains."""
 
+from functools import partial
 from importlib import import_module
 from math import fsum, inf, nextafter
 from pathlib import Path
@@ -10,7 +11,10 @@ import pytest
 from radar.core.spectra import Spectrum1D
 from radar.core.types import Particle, RadiationSource, SpectrumQuantity
 from radar.core.units import Unit
-from radar.shielding.proton_incident_panels import calculate_secondary_panel_spectra
+from radar.shielding.proton_incident_panels import (
+    IncidentPanelQuadrature,
+    calculate_secondary_panel_spectra,
+)
 from radar.shielding.resources import load_normative_shielding_tables
 
 
@@ -76,7 +80,10 @@ def test_unsupported_entrance_mass_remains_explicit(tool: ModuleType) -> None:
     assert book["incident_point_integral"] == pytest.approx(205.0)
 
 
-def test_real_81_bin_panel_wrapper_matches_shared_batch_on_same_partition(tool: ModuleType) -> None:
+@pytest.mark.parametrize("subdivisions", [1, 2])
+def test_real_81_bin_panel_wrapper_matches_shared_batch_on_same_partition(
+    tool: ModuleType, subdivisions: int
+) -> None:
     # Same finite endpoints allow a direct, separately implemented wrapper run.
     xs = ((40.1, 40.5, 40.8), (40.1, 40.7, 40.8))
     ys = ((1.0, 1.5, 1.1), (8.0, 7.0, 6.0))
@@ -100,12 +107,19 @@ def test_real_81_bin_panel_wrapper_matches_shared_batch_on_same_partition(tool: 
         kernel=tab.secondary_proton_kernel,
         thickness_g_cm2=0.1,
         output_energy_centers_mev=tool.OUT,
+        options=IncidentPanelQuadrature(subdivisions=subdivisions),
         depth_steps=24,
         survival_integration_steps=64,
     )
     rows = [{"x": s.x, "y": s.y, "mode": "cumulative"} for s in spec]
-    batch = tool.job(rows, 0.1, preflight=False, builder=tool.panel_weights)
+    builder = partial(tool.panel_weights, subdivisions=subdivisions)
+    batch = tool.job(rows, 0.1, preflight=False, builder=builder)
     assert batch["physical_response_calls"] == direct.diagnostics["response_evaluations"]
     for s, r in zip(direct.spectra, batch["rows"], strict=True):
         assert r["integral"] > 0
-        assert r["density_per_mev"] == pytest.approx(s.y, rel=1e-13, abs=0)
+        assert len(s.y) == 81
+        for expected, actual in zip(s.y, r["density_per_mev"], strict=True):
+            if expected == 0:
+                assert actual == 0
+            else:
+                assert nextafter(expected, -inf) <= actual <= nextafter(expected, inf)

@@ -13,21 +13,25 @@ from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from math import fsum, isclose
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as OUT
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.proton_al import ProtonAlRangeEnergyTable
-from radar.shielding.proton_incident_panels import _outside_reaction_support_at_every_depth
-from radar.validation.report_io import write_new_json_report
-from stage4_secondary_batch_operator import (
-    SHIELDS,
-    Row,
-    Weights,
-    catalog,
-    compare,
-    job,
-    validate_curve,
+from radar.shielding.proton_incident_panels import (
+    _outside_reaction_support_at_every_depth,
+    _refined_intervals,
 )
+from radar.validation.report_io import write_new_json_report
+
+if TYPE_CHECKING or __package__:
+    from .stage4_secondary_batch_operator import (
+        SHIELDS, Row, Weights, catalog, compare, job, validate_curve,
+    )
+else:
+    from stage4_secondary_batch_operator import (
+        SHIELDS, Row, Weights, catalog, compare, job, validate_curve,
+    )
 
 
 def ends(row: Row, a: float, b: float) -> tuple[float, float] | None:
@@ -46,8 +50,11 @@ def ends(row: Row, a: float, b: float) -> tuple[float, float] | None:
 
 
 def panel_weights(
-    rows: list[Row], d: float, stop: ProtonAlRangeEnergyTable, kernel: inner.SecondaryProtonKernel
+    rows: list[Row], d: float, stop: ProtonAlRangeEnergyTable, kernel: inner.SecondaryProtonKernel,
+    *, subdivisions: int = 1,
 ) -> tuple[Weights, list[Row]]:
+    if type(subdivisions) is not int or subdivisions not in (1, 2):
+        raise ValueError("Compare the original GL4 partition with one bisection only.")
     for row in rows:
         validate_curve(row)
     support = kernel.incident_energy_support
@@ -62,7 +69,11 @@ def panel_weights(
     raw: dict[tuple[float, int], list[float]] = defaultdict(list)
     areas: list[dict[str, list[float]]] = [defaultdict(list) for _ in rows]
     limited = [0] * len(rows)
-    for a, b in zip(boundaries, boundaries[1:]):
+    intervals, unsplittable = _refined_intervals(boundaries, subdivisions)
+    for a, b in intervals:
+        # Freeze the support decision on the parent. A conservative range
+        # proof on just one child must not change the integration domain.
+        parent = boundaries[bisect_right(boundaries, a) - 1]
         coord = tuple(
             (a + (0.5 * (1 + n)) * (b - a), 0.5 * (1 + n), 0.5 * w * (b - a))
             for n, w in zip(
@@ -73,7 +84,7 @@ def panel_weights(
             "outside_stopping_domain"
             if a < stop.energy_mev[0] or b > stop.energy_mev[-1]
             else "all_depths_outside_reaction_support"
-            if d > 0 and _outside_reaction_support_at_every_depth(a, d, stop, support.maximum_mev)
+            if d > 0 and _outside_reaction_support_at_every_depth(parent, d, stop, support.maximum_mev)
             else "represented"
         )
         for i, row in enumerate(rows):
@@ -91,6 +102,7 @@ def panel_weights(
                 raise ValueError("Reaction upper boundary missing from common GL4 partition.")
             if len({c[0] for c in coord}) < 4 or any(not a < c[0] < b for c in coord):
                 limited[i] += 1
+                areas[i]["limited"].append(area)
             for e, frac, w in coord:
                 if not a <= e <= b:
                     raise ValueError("Rounded response coordinate escaped panel.")
@@ -133,6 +145,10 @@ def panel_weights(
                 "outside_panel_range_domain": measured["outside_stopping_domain"],
                 "of_which_entrance_above_reaction_max": fsum(parts["above_maximum"]),
                 "response_resolution_limited_panels": limited[i],
+                "resolution_limited_incident_integral": fsum(parts["limited"]),
+                "subdivisions": subdivisions,
+                "unsplittable_intervals": unsplittable,
+                "integration_intervals": len(intervals),
                 "common_intervals": len(boundaries) - 1,
                 "common_boundaries_exactly_distinct": len(boundaries),
                 "native_support_mev": (r["x"][0], r["x"][-1]),
