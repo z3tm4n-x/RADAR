@@ -3,7 +3,9 @@
 import pytest
 
 from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig
-from radar.core.types import OrbitType
+from radar.core.types import AssessmentMode, DoseQuantity, OrbitType
+from radar.core.units import Unit
+from radar.geomagnetic.ost_mission import mission_access
 from radar.geomagnetic.ost_orbit import (
     OST_ORBIT_TIME_ORIGIN_MODEL_VERSION,
     sample_ost_orbit,
@@ -66,3 +68,53 @@ def test_config_builder_refuses_invalid_start_index(start_index: object) -> None
             rigidity_grid=RigidityGrid((0.001, 100.0)),
             start_sample_index=start_index,  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize("years", [1, 5])
+def test_default_config_uses_exact_lifetime_and_same_dimensionless_access_in_both_modes(years):
+    orbit = OrbitConfig.circular(35786, 0)
+    grid = RigidityGrid((0.05, 0.3, 10.))
+    peak, cumulative = (
+        build_ost_penetration_function_for_config(
+            CalculationConfig(MissionConfig(2026, years), orbit, kp=4, assessment_mode=mode,
+                              dose_quantity=quantity, dose_unit=unit),
+            rigidity_grid=grid, raan_deg=90.,
+        )
+        for mode, quantity, unit in (
+            (AssessmentMode.PEAK, DoseQuantity.DOSE_RATE, Unit.RAD_PER_SECOND),
+            (AssessmentMode.CUMULATIVE, DoseQuantity.ACCUMULATED_DOSE, Unit.RAD),
+        )
+    )
+    assert peak == cumulative
+    assert peak.model_version == "appendix_zh_mission_access_v3"
+    assert 0 < peak.values[0] < peak.values[1] < peak.values[2] < 1
+    assert peak.incomplete_reasons and any("Zh.9" in r for r in peak.incomplete_reasons)
+    assert any("Zh.6" in r for r in peak.incomplete_reasons)
+    assert not any("Finite orbit" in r for r in peak.incomplete_reasons)
+    data = dict(peak.parameters)
+    assert data["orbit_window_scope"] == "full_mission_fixed_source"
+    assert data["initial_raan_deg"] == "90" and data["requested_steps_per_orbit"] == "120"
+    assert data["orbit_sampling_capped"] == "false" and "minimum_sampling_days" not in data
+    dt, last = float(data["actual_step_s"]), float(data["orbit_last_cell_s"])
+    assert 0 < last < dt
+    assert dt * (int(data["orbit_sample_count"]) - 1) + last == years * 31557600
+    assert float(data["orbit_window_s"]) == float(data["orbit_end_time_s"]) == years * 31557600
+
+
+@pytest.mark.parametrize("opts", [
+    {"max_samples": 100}, {"start_sample_index": 1}, {"steps_per_orbit": 3},
+    {"sample_weights": (1.,)}, {"magnetic_local_times_hours": (0.,)},
+])
+def test_full_mission_never_truncates_or_discards_explicit_inputs(opts):
+    with pytest.raises(ValueError):
+        build_ost_penetration_function_for_config(
+            CalculationConfig(MissionConfig(2026, 5), OrbitConfig.circular(400., 51.6)),
+            rigidity_grid=RigidityGrid((0.2, 1.)), **opts,
+        )
+
+
+def test_cache_does_not_confuse_boolean_with_valid_numeric_argument():
+    orbit, grid = OrbitConfig.circular(400., 51.6), RigidityGrid((0.2, 1.))
+    mission_access(orbit, grid, duration_s=1., steps_per_orbit=4, kp=1)
+    with pytest.raises(ValueError):
+        mission_access(orbit, grid, duration_s=1., steps_per_orbit=4, kp=True)

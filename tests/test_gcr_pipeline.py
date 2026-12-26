@@ -562,13 +562,23 @@ def test_gcr_pipeline_geometric_qualification_blocks_each_selected_mode(
         for product in result.on_orbit_products
     )
     assert all(
-        any("representative of the mission" in reason
+        any("source-orbit correlation" in reason
             for reason in product.spectrum.incomplete_reasons)
         for product in result.on_orbit_products
     )
+    assert result.on_orbit_products
+    for product in result.on_orbit_products:
+        spectrum = product.spectrum
+        assert not any("representative of the mission" in r for r in spectrum.incomplete_reasons)
+        step = next(s for s in spectrum.transformation_chain if s.name == "geomagnetic_penetration")
+        params = dict(step.parameters)
+        assert step.version == "appendix_zh_mission_access_v3"
+        assert params["operator_orbit_window_scope"] == "full_mission_fixed_source"
+        assert float(params["operator_orbit_window_s"]) == config.mission.lifetime_years * 31557600
+        assert params["time_multiplier"] == "none"
     with pytest.raises(ValueError, match="shadow qualification unresolved"):
         result.production_release_products()
-    with pytest.raises(ValueError, match="representative of the mission"):
+    with pytest.raises(ValueError, match="source-orbit correlation"):
         result.production_release_products()
     assert all(any("local-time convention" in reason
                    for reason in product.spectrum.incomplete_reasons)

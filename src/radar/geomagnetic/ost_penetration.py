@@ -13,8 +13,13 @@ import hashlib
 import math
 
 from radar.core.constants import DEFAULT_KP, MAX_KP, MIN_KP
+from radar.core.display_units import seconds_for_mission_years
 from radar.core.project import CalculationConfig, OrbitConfig
 from radar.geomagnetic.ost import ost_cutoff_rigidity_gv, ost_earth_shadow_factor
+from radar.geomagnetic.ost_mission import (
+    MISSION_ACCESS_VERSION, MISSION_MLT_NODES, MISSION_STEPS_PER_ORBIT,
+    mission_access, mission_grid,
+)
 from radar.geomagnetic.ost_orbit import (
     OST_ORBIT_SAMPLING_MODEL_VERSION,
     OST_ORBIT_TIME_ORIGIN_MODEL_VERSION,
@@ -440,41 +445,84 @@ def build_ost_penetration_function_for_config(
     rigidity_grid: RigidityGrid,
     raan_deg: float = 0.0,
     start_sample_index: int = 0,
-    min_days: float = 16.0,
-    min_orbits: int = 10,
-    steps_per_orbit: int = 60,
-    max_samples: int = 400000,
+    min_days: float | None = None,
+    min_orbits: int | None = None,
+    steps_per_orbit: int | None = None,
+    max_samples: int | None = None,
     model: str = OST_GEOMAGNETIC_PENETRATION_MODEL,
     apply_disturbance: bool = True,
-    mlt_sample_count: int = 24,
+    mlt_sample_count: int = MISSION_MLT_NODES,
     sample_weights: tuple[float, ...] | None = None,
     magnetic_local_times_hours: tuple[float, ...] | None = None,
     local_time_history: LocalTimeHistory | None = None,
 ) -> PenetrationFunction:
     """Build OST geomagnetic penetration function from calculation config.
 
-    The production config-level builder uses the mission orbit and Kp index
-    from ``CalculationConfig``. Kp disturbance correction is enabled by default
-    because Appendix Zh defines the disturbed cutoff rigidity Rc* through Kp.
-    This builder remains a diagnostic mean-access operator. Its applicability
-    to a source statistic must be qualified by the calling pipeline; the
-    assessment mode does not silently turn it into a peak/max operator.
+    By default integrate access over the actual model lifetime. An explicit
+    minimum window selects the legacy finite-window diagnostic instead.
+    Neither branch integrates an external source statistic over time.
     """
 
-    return build_ost_penetration_function_for_orbit(
-        config.orbit,
-        rigidity_grid=rigidity_grid,
-        raan_deg=raan_deg,
-        start_sample_index=start_sample_index,
-        min_days=min_days,
-        min_orbits=min_orbits,
-        steps_per_orbit=steps_per_orbit,
-        max_samples=max_samples,
-        model=model,
-        kp=config.kp,
+    if min_days is not None or min_orbits is not None:
+        return build_ost_penetration_function_for_orbit(
+            config.orbit, rigidity_grid=rigidity_grid, raan_deg=raan_deg,
+            start_sample_index=start_sample_index,
+            min_days=16.0 if min_days is None else min_days,
+            min_orbits=10 if min_orbits is None else min_orbits,
+            steps_per_orbit=60 if steps_per_orbit is None else steps_per_orbit,
+            max_samples=400000 if max_samples is None else max_samples,
+            model=model, kp=config.kp, apply_disturbance=apply_disturbance,
+            mlt_sample_count=mlt_sample_count, sample_weights=sample_weights,
+            magnetic_local_times_hours=magnetic_local_times_hours,
+            local_time_history=local_time_history,
+        )
+    if (type(start_sample_index) is not int or start_sample_index != 0
+            or any(v is not None for v in (sample_weights, magnetic_local_times_hours, local_time_history))):
+        raise ValueError("A start offset, custom weights or time history requires an explicit finite window.")
+    density = MISSION_STEPS_PER_ORBIT if steps_per_orbit is None else steps_per_orbit
+    duration = seconds_for_mission_years(config.mission.lifetime_years)
+    step, count, last = mission_grid(config.orbit, duration, density)
+    if max_samples is not None and (type(max_samples) is not int or max_samples < count):
+        raise ValueError(f"Full mission requires {count} cells; cannot coarsen to the requested sample budget.")
+    values = mission_access(
+        config.orbit, rigidity_grid, duration_s=duration, steps_per_orbit=density,
+        raan_deg=raan_deg, kp=config.kp, mlt_sample_count=mlt_sample_count,
         apply_disturbance=apply_disturbance,
-        mlt_sample_count=mlt_sample_count,
-        sample_weights=sample_weights,
-        magnetic_local_times_hours=magnetic_local_times_hours,
-        local_time_history=local_time_history,
+    )
+    reasons: tuple[str, ...] = (
+        _SHADOW_QUALIFICATION_REASON,
+        "Fixed external statistic times mean access does not resolve source-orbit correlation.",
+    )
+    if apply_disturbance:
+        reasons += (_LOCAL_TIME_CONVENTION_REASON, _MLT_QUALIFICATION_REASON)
+    return PenetrationFunction(
+        rigidity_grid=rigidity_grid, values=values, model=model, kp=config.kp,
+        model_version=MISSION_ACCESS_VERSION, incomplete_reasons=reasons,
+        parameters=(
+            ("averaging", "weighted_mean_of_pointwise_access"),
+            ("cutoff_condition", "R>Rc_star"),
+            ("shadow_model", "opaque_sphere_geometric"),
+            ("mlt_policy", "uniform_ensemble" if apply_disturbance else "not_used_quiet"),
+            ("mlt_sample_count", str(mlt_sample_count if apply_disturbance else 0)),
+            ("local_time_normative_qualified", "false"),
+            ("sample_weight_policy", "elapsed_seconds"),
+            ("orbit_sample_count", str(count)),
+            ("requested_steps_per_orbit", str(density)),
+            ("actual_step_s", f"{step:.17g}"),
+            ("orbit_last_cell_s", f"{last:.17g}"),
+            ("orbit_window_s", f"{duration:.17g}"),
+            ("orbit_sampling_capped", "false"),
+            ("orbit_sampling_version", MISSION_ACCESS_VERSION),
+            ("orbit_time_origin_version", OST_ORBIT_TIME_ORIGIN_MODEL_VERSION),
+            ("orbit_start_sample_index", "0"),
+            ("orbit_start_time_s", "0"),
+            ("orbit_end_time_s", f"{duration:.17g}"),
+            ("orbit_time_reference", "elapsed_since_reference_perigee_not_UTC"),
+            ("orbit_quadrature", "left_cells_clipped_to_duration"),
+            ("orbit_window_scope", "full_mission_fixed_source"),
+            ("secular_drift_model", "ost_literal_D9_D10_with_1_minus_e"),
+            ("initial_raan_deg", f"{raan_deg:.17g}"),
+            ("initial_node_reference", "relative_to_Greenwich_at_reference_perigee"),
+            ("initial_Greenwich_angle", "implicit_zero_not_reconstructed_from_launch_year"),
+        ),
     )

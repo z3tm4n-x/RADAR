@@ -16,10 +16,8 @@ from radar.core.result import CalculationResult, ComponentStatus, ModelInfo
 from radar.core.source_products import validate_products_match_spectra_and_source
 from radar.core.types import Particle, RadiationSource
 from radar.data.integrity import validate_normative_resource_integrity
-from radar.geomagnetic.ost_penetration import (
-    OST_GEOMAGNETIC_PENETRATION_MODEL_VERSION,
-    build_ost_penetration_function_for_config,
-)
+from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
+from radar.geomagnetic.ost_penetration import build_ost_penetration_function_for_config
 from radar.geomagnetic.penetration import PenetrationFunction
 from radar.geomagnetic.rigidity import RigidityGrid
 from radar.geomagnetic.spectrum import apply_hze_penetration, apply_proton_penetration
@@ -43,7 +41,7 @@ SEP_SOURCE_PRODUCTS_PIPELINE_COMPONENT = "sep_source_products_pipeline"
 SEP_SOURCE_MODEL_COMPONENT = "sep_source_model"
 SEP_GEOMAGNETIC_PENETRATION_COMPONENT = "sep_geomagnetic_penetration"
 UNVERSIONED_MODEL = "unversioned"
-SEP_GEOMAGNETIC_PENETRATION_MODEL_VERSION = OST_GEOMAGNETIC_PENETRATION_MODEL_VERSION
+SEP_GEOMAGNETIC_PENETRATION_MODEL_VERSION = MISSION_ACCESS_VERSION
 SEP_GEOMAGNETIC_PENETRATION_DOCUMENT = "OST 134-1044-2007 Appendix Zh"
 
 

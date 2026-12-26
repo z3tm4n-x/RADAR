@@ -49,7 +49,11 @@ def test_preflight_is_fixed_and_counts_missing_pairs_without_computing_sources()
     assert plan["source_nodes"] == {"1": {"gcr": 81, "sep_hze": 165, "sep_proton": 83},
                                      "2": {"gcr": 161, "sep_hze": 329, "sep_proton": 165}}
     assert plan["orbit_policy"]["kp"] == 3 and not plan["stopping_grid_refined"]
-    assert [row["sample_count_per_build"] for row in plan["orbits"]] == [14959, 963, 1936]
+    assert [row["sample_count_per_build"] for row in plan["orbits"]] == [3414647, 219805, 441758]
+    for row in plan["orbits"]:
+        assert 0 < row["last_cell_s"] < row["actual_step_s"]
+        end = (row["sample_count_per_build"] - 1) * row["actual_step_s"] + row["last_cell_s"]
+        assert end == row["window_s"] == 157788000
     with pytest.raises(ValueError, match="budget"):
         runner.preflight(max_level=4)
     assert runner.preflight(max_level=4, max_transport_cases=13000)["levels"] == [1, 2, 4]

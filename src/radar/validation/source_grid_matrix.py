@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 import hashlib
 import json
-from math import ceil, fsum, isfinite, pi, sqrt, ulp
+from math import fsum, isfinite, sqrt, ulp
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from radar.core.constants import (
     DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
     DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV,
 )
+from radar.core.display_units import seconds_for_mission_years
 from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig
 from radar.core.types import AssessmentMode, Particle, RadiationSource, SpectrumQuantity
@@ -32,8 +33,9 @@ from radar.gcr.event_grid import (
     MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS,
 )
 from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
-from radar.geomagnetic.ost import EARTH_RADIUS_KM
-from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2
+from radar.geomagnetic.ost_mission import (
+    MISSION_ACCESS_VERSION, MISSION_MLT_NODES, MISSION_STEPS_PER_ORBIT, mission_grid,
+)
 from radar.model_registry import source_model_instances_for_pipeline_config
 from radar.pipelines.catima_hze import CATIMA_ELECTRONIC_LET_PROVENANCE
 from radar.pipelines.gcr import _apply_normative_source_domain_contract
@@ -109,16 +111,11 @@ def preflight(
         raise ValueError(f"Requested {count} HZE cases exceed budget {max_transport_cases}.")
     orbit_rows = []
     for scenario in scenarios:
-        a = .5 * ((EARTH_RADIUS_KM + scenario.orbit.apogee_altitude_km)
-                  + (EARTH_RADIUS_KM + scenario.orbit.perigee_altitude_km))
-        # Match production arithmetic, including its whole-cell upward rounding.
-        period = 2*pi / sqrt(OST_GRAVITATIONAL_PARAMETER_KM3_S2 / a**3)
-        samples = max(600, ceil(16*86400 / (period/60)))
-        if samples > 400000:
-            raise ValueError("Production orbit sample budget would be exceeded.")
+        duration = seconds_for_mission_years(5)
+        step, samples, last = mission_grid(scenario.orbit, duration, MISSION_STEPS_PER_ORBIT)
         orbit_rows.append({"scenario": scenario.name, "sample_count_per_build": samples,
-                           "orbit_mlt_states_per_build": samples*24,
-                           "actual_step_s": period/60, "window_s": samples*(period/60),
+                           "orbit_mlt_states_per_build": samples*MISSION_MLT_NODES,
+                           "actual_step_s": step, "window_s": duration, "last_cell_s": last,
                            "source_builds_per_level": 2})
     plan: dict[str, Any] = {"levels": list(levels), "scenario_names": [s.name for s in scenarios],
             "requested_hze_case_count": count, "max_transport_cases": max_transport_cases,
@@ -134,8 +131,8 @@ def preflight(
                     ("sep_hze_mev_per_source_a", DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON),
                     ("sep_proton_mev", DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV))},
             "orbits": orbit_rows,
-            "orbit_policy": {"min_days": 16., "min_orbits": 10, "steps_per_orbit": 60,
-                             "max_samples": 400000, "mlt_sample_count": 24, "raan_deg": 0.,
+            "orbit_policy": {"scope": "full_mission_fixed_source", "steps_per_orbit": MISSION_STEPS_PER_ORBIT,
+                             "mlt_sample_count": MISSION_MLT_NODES, "raan_deg": 0.,
                              "start_sample_index": 0, "kp": 3, "apply_disturbance": True},
             "assessment_modes": ["peak", "cumulative"],
             "stopping_points_per_decade": 100, "stopping_grid_refined": False}
@@ -399,14 +396,19 @@ def _event_node_inventory(products: tuple[SpectrumProduct, ...], level: int) -> 
 
 
 def _expected_orbit_parameters(row: dict[str, Any]) -> dict[str, str]:
-    return {"requested_steps_per_orbit": "60", "minimum_sampling_days": "16",
-            "minimum_orbits": "10", "mlt_sample_count": "24", "initial_raan_deg": "0",
-            "orbit_start_sample_index": "0", "orbit_sample_limit": "400000",
+    return {"requested_steps_per_orbit": str(MISSION_STEPS_PER_ORBIT),
+            "mlt_sample_count": str(MISSION_MLT_NODES), "initial_raan_deg": "0",
+            "orbit_start_sample_index": "0", "orbit_window_scope": "full_mission_fixed_source",
+            "orbit_start_time_s": "0", "orbit_end_time_s": f"{row['window_s']:.17g}",
+            "averaging": "weighted_mean_of_pointwise_access", "local_time_normative_qualified": "false",
+            "orbit_sampling_version": MISSION_ACCESS_VERSION, "shadow_model": "opaque_sphere_geometric",
+            "orbit_quadrature": "left_cells_clipped_to_duration",
+            "orbit_last_cell_s": f"{row['last_cell_s']:.17g}",
             "orbit_sample_count": str(row["sample_count_per_build"]),
             "actual_step_s": f"{row['actual_step_s']:.17g}",
             "orbit_window_s": f"{row['window_s']:.17g}",
             "orbit_sampling_capped": "false", "mlt_policy": "uniform_ensemble",
-            "sample_weight_policy": "equal_samples", "cutoff_condition": "R>Rc_star"}
+            "sample_weight_policy": "elapsed_seconds", "cutoff_condition": "R>Rc_star"}
 
 
 def _assert_orbit_policy(
@@ -697,7 +699,7 @@ def run_source_grid_matrix(
             "orbit_policy_held_fixed": True, "time_multiplier": "none",
             "limits": ["No physical-accuracy or stopping-model qualification.",
                        "No proton-shielding/secondary or ERB convergence claim.",
-                       "Finite-window mean access is not a qualified mission mean or instantaneous peak.",
+                       "Fixed-source mission mean access does not reconstruct instantaneous peaks.",
                        "Selected integral checks are not a bound for every narrow LET bin.",
                        "Missing pairs and below-anchor residuals remain INCOMPLETE."]}
 

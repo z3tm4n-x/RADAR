@@ -34,13 +34,16 @@ from radar.gcr.event_grid import (
     MAX_EVENT_GRID_NODES_PER_ION, grid_sha256,
 )
 from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
+from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
+from radar.geomagnetic.ost_penetration import OST_GEOMAGNETIC_PENETRATION_MODEL
 from radar.solar_activity.model import OST_G1_ANNUAL_STEP_MONTHLY_POLICY
-from radar.validation.source_grid_matrix import refine_grid
+from radar.validation.source_grid_matrix import _expected_orbit_parameters, preflight, refine_grid
 
 SOURCE_REPORT_SCHEMA = "radar.stage4.source-grid-matrix.v1"
 MAX_COMPRESSED_BYTES = 64 * 1024 * 1024
 MAX_DECODED_BYTES = 512 * 1024 * 1024
 LEVELS = (1, 2, 4)
+_GEO_DURATION_S = 157788000.0
 _FALSE_FLAGS = (
     "normative_export_allowed", "physical_accuracy_verified", "stage4_complete",
     "production_defaults_changed", "proton_transport_convergence_verified",
@@ -200,7 +203,7 @@ def _read_report(path: Path, expected_sha256: str, compressed: int, decoded: int
     return report
 
 
-def _geo_levels(report: dict[str, Any]) -> list[dict[str, Any]]:
+def _geo_levels(report: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str]]:
     if (report.get("schema_version") != SOURCE_REPORT_SCHEMA
             or report.get("gcr_lag_boundary_grid") is not True
             or report.get("gcr_lag_grid_policy") != EVENT_GRID_POLICY
@@ -214,6 +217,13 @@ def _geo_levels(report: dict[str, Any]) -> list[dict[str, Any]]:
     geo = [row for row in scenarios if row.get("scenario") == "GEO"]
     if len(geo) != 1:
         raise ValueError("Exactly one GEO scenario is required.")
+    # A pinned file can still be an older experiment. The orbit plan is
+    # independent of its other scenarios and of the source-grid refinement.
+    expected = preflight(("GEO",))
+    plan = report["preflight"]
+    if (plan["orbit_policy"] != expected["orbit_policy"]
+            or [row for row in plan["orbits"] if row["scenario"] == "GEO"] != expected["orbits"]):
+        raise ValueError("Saved GEO orbit preflight differs from the current mission grid.")
     config = geo[0]["config"]
     if (config["methodology"]["profile"] != "ost_134_1044_2007"
             or config["methodology"]["solar_activity_monthly_policy"] != OST_G1_ANNUAL_STEP_MONTHLY_POLICY
@@ -231,10 +241,12 @@ def _geo_levels(report: dict[str, Any]) -> list[dict[str, Any]]:
             or any(not isinstance(row, dict) or type(row.get("level")) is not int for row in levels)
             or tuple(row["level"] for row in levels) != LEVELS):
         raise ValueError("Exactly the ordered source levels 1, 2 and 4 are required.")
-    return levels
+    return levels, _expected_orbit_parameters(expected["orbits"][0])
 
 
-def _check_source(spectrum: Spectrum1D, mode: AssessmentMode) -> None:
+def _check_source(
+    spectrum: Spectrum1D, mode: AssessmentMode, operator: dict[str, Any], expected: dict[str, str],
+) -> None:
     peak = mode is AssessmentMode.PEAK
     if (spectrum.source is not RadiationSource.GCR or spectrum.particle is not Particle.PROTON
             or spectrum.species != ParticleSpecies("H", 1, 1)
@@ -248,7 +260,7 @@ def _check_source(spectrum: Spectrum1D, mode: AssessmentMode) -> None:
             or spectrum.quantity is not (SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX if peak
                                          else SpectrumQuantity.DIFFERENTIAL_FLUENCE)
             or spectrum.temporal_basis is not (TemporalBasis.SOURCE_MAXIMUM if peak else TemporalBasis.MISSION_TOTAL)
-            or spectrum.mission_duration_s != (None if peak else 157788000.0)
+            or spectrum.mission_duration_s != (None if peak else _GEO_DURATION_S)
             or spectrum.completeness is not SpectrumCompleteness.INCOMPLETE
             or not spectrum.incomplete_reasons
             or spectrum.model_reference is None
@@ -268,14 +280,23 @@ def _check_source(spectrum: Spectrum1D, mode: AssessmentMode) -> None:
     source_parameters = dict(source.parameters)
     mission_parameters = dict(mission.parameters)
     orbit_parameters = dict(orbit.parameters)
+    # Both the level operator and the spectrum trace must describe the same
+    # full-mission access, even if a legacy report has a valid file pin.
+    parameters = {k.removeprefix("operator_"): v for k, v in orbit.parameters
+                  if k.startswith("operator_")}
+    if (orbit.version != MISSION_ACCESS_VERSION or operator["model_version"] != orbit.version
+            or operator["kp"] != 3 or operator["model"] != OST_GEOMAGNETIC_PENETRATION_MODEL
+            or operator["model"] != orbit_parameters["penetration_model"]
+            or operator["parameters"] != [[k, v] for k, v in parameters.items()]
+            or {"minimum_sampling_days", "minimum_orbits"}.intersection(parameters)
+            or any(parameters.get(k) != v for k, v in expected.items())):
+        raise ValueError("Saved GEO access does not match the full-mission orbit operator.")
     if (source_parameters.get("source_tabulated_mass_parameter") != "1"
             or source_parameters.get("component") != "total"
             or mission_parameters.get("time_bin_count") != "60"
             or mission_parameters.get("aggregation") != ("maximum_flux" if peak else "mission_fluence")
             or any(orbit_parameters.get(k) != v for k, v in {
                 "kp": "3", "particle": "proton", "time_multiplier": "none",
-                "operator_minimum_sampling_days": "16", "operator_requested_steps_per_orbit": "60",
-                "operator_mlt_sample_count": "24", "operator_mlt_policy": "uniform_ensemble",
                 "source_statistic_application": ("source_maximum_not_instantaneous_orbit_maximum"
                                                  if peak else "mission_fluence_no_time_rescaling"),
             }.items())):
@@ -326,7 +347,8 @@ def load_proton_grid_sources(
 
     ``baseline_sources`` optionally requires exact full-spectrum matches at
     level 1 in both modes. Report paths are supplied by callers, never inferred.
-    Pinned historical versions can be replayed as such. Set
+    Pinned historical GCR source versions can be replayed only with the
+    current full-mission access policy, never with a 16-day orbit window. Set
     ``require_current_source_version`` to reject a different source model version;
     a version match alone is not evidence that the whole calculation is current.
     Common source ordinates are required to nest exactly (the checked GEO data
@@ -336,7 +358,7 @@ def load_proton_grid_sources(
         raise ValueError("The source version check must be boolean.")
     report = _read_report(path, expected_sha256, max_compressed_bytes, max_decoded_bytes)
     try:
-        levels = _geo_levels(report)
+        levels, expected_access = _geo_levels(report)
         sources: dict[tuple[int, AssessmentMode], Spectrum1D] = {}
         trace: dict[tuple[int, AssessmentMode], dict[str, str]] = {}
         for row in levels:
@@ -361,7 +383,7 @@ def load_proton_grid_sources(
                 if product["kind"] != expected_kind.value or type(product["label"]) is not str:
                     raise ValueError("Saved source product kind must match its actual mode.")
                 spectrum = spectrum_from_json(product["spectrum"])
-                _check_source(spectrum, mode)
+                _check_source(spectrum, mode, row["orbit_operators"]["gcr"], expected_access)
                 index = (row["level"], mode)
                 sources[index] = spectrum
                 trace[index] = _guard_info(spectrum, row["level"])
@@ -412,6 +434,7 @@ def load_proton_grid_sources(
         "report_sha256": expected_sha256, "schema_version": SOURCE_REPORT_SCHEMA,
         "saved_gcr_source_version": saved_version, "installed_gcr_source_version": OST_GCR_SOURCE_VERSION,
         "gcr_source_version_matches_installed": saved_version == OST_GCR_SOURCE_VERSION,
+        "orbit_operator_version": MISSION_ACCESS_VERSION, "orbit_window_s": _GEO_DURATION_S,
         "scenario": "GEO", "levels": LEVELS,
         "source_node_counts": tuple((level, mode.value, len(sources[(level, mode)].x))
                                     for level in LEVELS for mode in AssessmentMode),

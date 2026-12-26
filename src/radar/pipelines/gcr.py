@@ -43,7 +43,7 @@ from radar.gcr.model import (
     validate_gcr_energy_spectrum,
 )
 from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
-from radar.geomagnetic.ost_penetration import OST_GEOMAGNETIC_PENETRATION_MODEL_VERSION
+from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
 from radar.gcr.pipeline_shielding import (
     GCR_SHIELDING_LET_PRODUCT_KIND_ORDER,
     GcrShieldingLetPipelineProducts,
@@ -67,7 +67,7 @@ GCR_GEOMAGNETIC_PENETRATION_COMPONENT = "gcr_geomagnetic_penetration"
 GCR_SHIELDING_COMPONENT = "gcr_shielding"
 GCR_LET_COMPONENT = "gcr_let"
 GCR_OUTPUT_TABLES_COMPONENT = "gcr_output_tables"
-GCR_GEOMAGNETIC_PENETRATION_MODEL_VERSION = OST_GEOMAGNETIC_PENETRATION_MODEL_VERSION
+GCR_GEOMAGNETIC_PENETRATION_MODEL_VERSION = MISSION_ACCESS_VERSION
 GCR_GEOMAGNETIC_PENETRATION_DOCUMENT = "OST 134-1044-2007 Appendix Zh"
 GCR_SHIELDING_MODEL = "gcr_al_shielding"
 GCR_SHIELDING_MODEL_VERSION = "al_spherical_csda_secondary_v1"

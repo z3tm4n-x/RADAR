@@ -132,7 +132,7 @@ def test_ordinary_cells_preserve_historical_arithmetic_exactly(
 def test_real_annual_guard_source_to_small_orbit_regenerates_finite_integrals(
     symbol: str,
 ) -> None:
-    # A bounded smoke test, deliberately not the 16-day production orbit or a
+    # A bounded smoke test, deliberately not the full production mission or a
     # physical/convergence qualification. The unchanged missing-roster and
     # truncated-domain reasons must survive every product transformation.
     config = build_stage4_reference_config(STAGE4_REFERENCE_SCENARIOS[1], AssessmentMode.PEAK)

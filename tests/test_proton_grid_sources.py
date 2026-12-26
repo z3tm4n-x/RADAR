@@ -18,10 +18,12 @@ from radar.core.spectra import ModelReference, ParticleSpecies, Spectrum1D, Tran
 from radar.core.types import AssessmentMode, RadiationProductKind, SpectrumCompleteness, SpectrumLocation
 from radar.gcr.event_grid import EVENT_GRID_POLICY, EVENT_GRID_TRACE_NAME, grid_sha256
 from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
+from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
+from radar.geomagnetic.ost_penetration import OST_GEOMAGNETIC_PENETRATION_MODEL
 from radar.validation.proton_grid_sources import (
     SOURCE_REPORT_SCHEMA, load_proton_grid_sources, spectrum_from_json,
 )
-from radar.validation.source_grid_matrix import refine_grid
+from radar.validation.source_grid_matrix import _expected_orbit_parameters, preflight, refine_grid
 from test_gcr_pipeline import _typed_mode_gcr_spectrum
 
 
@@ -36,6 +38,8 @@ def _jsonable(value: Any) -> Any:
 
 def _fixture() -> tuple[dict[str, Any], dict[AssessmentMode, Spectrum1D]]:
     """Synthetic densities and explicit fake provenance exercise serialization only."""
+    plan = preflight(("GEO",), max_level=4, gcr_lag_boundary_grid=True)
+    access = _expected_orbit_parameters(plan["orbits"][0])
     guards = (1.1, nextafter(1.1, inf))
     levels = []
     baseline = {}
@@ -75,10 +79,10 @@ def _fixture() -> tuple[dict[str, Any], dict[AssessmentMode, Spectrum1D]]:
                     TransformationStep("mission_products", "3", (
                         ("time_bin_count", "60"), ("aggregation", kind.value),
                     )),
-                    TransformationStep("geomagnetic_penetration", "test", (
+                    TransformationStep("geomagnetic_penetration", MISSION_ACCESS_VERSION, (
+                        ("penetration_model", OST_GEOMAGNETIC_PENETRATION_MODEL),
                         ("kp", "3"), ("particle", "proton"), ("time_multiplier", "none"),
-                        ("operator_minimum_sampling_days", "16"), ("operator_requested_steps_per_orbit", "60"),
-                        ("operator_mlt_sample_count", "24"), ("operator_mlt_policy", "uniform_ensemble"),
+                        *((f"operator_{k}", v) for k, v in access.items()),
                         ("source_statistic_application", "source_maximum_not_instantaneous_orbit_maximum"
                          if peak else "mission_fluence_no_time_rescaling"),
                     )),
@@ -88,7 +92,10 @@ def _fixture() -> tuple[dict[str, Any], dict[AssessmentMode, Spectrum1D]]:
             products.append({"key": f"gcr:{mode.value}:1", "product": _jsonable(asdict(product))})
             if level == 1:
                 baseline[mode] = spectrum
-        levels.append({"level": level, "on_orbit_sources": products})
+        levels.append({"level": level, "on_orbit_sources": products, "orbit_operators": {"gcr": {
+            "kp": 3, "model": OST_GEOMAGNETIC_PENETRATION_MODEL, "model_version": MISSION_ACCESS_VERSION,
+            "parameters": [[k, v] for k, v in access.items()],
+        }}})
     config = {
         "methodology": {"profile": "ost_134_1044_2007",
                         "solar_activity_monthly_policy": "ost_g1_annual_step_12_months"},
@@ -100,6 +107,7 @@ def _fixture() -> tuple[dict[str, Any], dict[AssessmentMode, Spectrum1D]]:
         "schema_version": SOURCE_REPORT_SCHEMA, "gcr_lag_boundary_grid": True,
         "gcr_lag_grid_policy": EVENT_GRID_POLICY, "status": "INCOMPLETE",
         "source_measure": "piecewise_linear_point_density_on_declared_finite_interval",
+        "preflight": plan,
         "scenarios": [{"scenario": "GEO", "config": config, "levels": levels}],
         **{flag: False for flag in (
             "normative_export_allowed", "physical_accuracy_verified", "stage4_complete",
@@ -135,6 +143,8 @@ def test_six_sources_load_losslessly_without_running_models(tmp_path: Path, monk
     assert result.metadata["saved_gcr_source_version"] == "test"
     assert result.metadata["installed_gcr_source_version"] == OST_GCR_SOURCE_VERSION
     assert result.metadata["gcr_source_version_matches_installed"] is False
+    assert result.metadata["orbit_operator_version"] == MISSION_ACCESS_VERSION
+    assert result.metadata["orbit_window_s"] == 157788000.0
     for level_index, level in enumerate((1, 2, 4)):
         for mode_index, mode in enumerate(AssessmentMode):
             raw = report["scenarios"][0]["levels"][level_index]["on_orbit_sources"][mode_index]["product"]["spectrum"]
@@ -173,6 +183,57 @@ def test_archived_source_versions_remain_replayable_but_are_not_current(tmp_path
     _raw_source(report)["transformation_chain"][0]["version"] = "inconsistent"
     path, pin = _write(tmp_path, report)
     with pytest.raises(ValueError, match="source trace and model reference"):
+        load_proton_grid_sources(path, pin)
+
+
+@pytest.mark.parametrize("key, value", (
+    ("orbit_window_s", "1382400"), ("orbit_window_scope", "finite_window_not_qualified_mission_mean"),
+    ("minimum_sampling_days", "16"), ("minimum_orbits", "10"),
+    ("orbit_quadrature", "equal_time_left_cells"), ("sample_weight_policy", "equal_samples"),
+    ("requested_steps_per_orbit", "60"), ("orbit_sample_count", "963"),
+    ("actual_step_s", "1435.7"), ("orbit_last_cell_s", "0"),
+    ("orbit_start_time_s", "1"), ("orbit_end_time_s", "1382400"),
+    ("orbit_sampling_version", "bounded_orbit_cells_v1"), ("shadow_model", "none"),
+    ("averaging", "average_disturbance"), ("local_time_normative_qualified", "true"),
+    ("orbit_start_sample_index", "1"), ("orbit_sampling_capped", "true"),
+    ("mlt_sample_count", "1"), ("mlt_policy", "explicit_per_sample"),
+    ("initial_raan_deg", "90"), ("cutoff_condition", "R>=Rc_star"),
+))
+def test_pinned_consistent_but_wrong_access_in_all_six_products_is_rejected(
+    tmp_path: Path, key: str, value: str,
+) -> None:
+    report, _ = _fixture()
+    for level in report["scenarios"][0]["levels"]:
+        operator = level["orbit_operators"]["gcr"]
+        operator["parameters"] = list({**dict(operator["parameters"]), key: value}.items())
+        for item in level["on_orbit_sources"]:
+            orbit = item["product"]["spectrum"]["transformation_chain"][-1]
+            params = {**dict(orbit["parameters"]), f"operator_{key}": value}
+            orbit["parameters"] = list(params.items())
+    path, pin = _write(tmp_path, report)
+    with pytest.raises(ValueError, match="full-mission orbit operator"):
+        load_proton_grid_sources(path, pin)
+
+
+@pytest.mark.parametrize("mutation", ("plan", "window", "version", "operator", "missing"))
+def test_preflight_and_level_operator_must_agree_with_products(tmp_path: Path, mutation: str) -> None:
+    report, _ = _fixture()
+    level = report["scenarios"][0]["levels"][-1]
+    operator = level["orbit_operators"]["gcr"]
+    if mutation == "plan":
+        report["preflight"]["orbit_policy"]["min_days"] = 16
+    elif mutation == "window":
+        report["preflight"]["orbits"][0]["window_s"] = 1382400
+    elif mutation == "version":
+        operator["model_version"] = "appendix_zh_pointwise_access_v2"
+        for item in level["on_orbit_sources"]:
+            item["product"]["spectrum"]["transformation_chain"][-1]["version"] = operator["model_version"]
+    elif mutation == "operator":
+        operator["parameters"].append(["minimum_sampling_days", "16"])
+    else:
+        del level["orbit_operators"]
+    path, pin = _write(tmp_path, report)
+    with pytest.raises(ValueError, match="preflight|orbit operator|Malformed"):
         load_proton_grid_sources(path, pin)
 
 
