@@ -83,6 +83,11 @@ def _trace_qualifier(metadata: Mapping[str, str]) -> str:
         return " (только вклад участков с данными по Е.3)"
     if "irene_operator" in metadata:
         note = {
+            "mission_time_weighted_mean": "среднее Mean по времени за весь САС",
+            "mission_sampled_mean_map_envelope": (
+                "поканальные максимумы Mean по сетке за весь САС, не одновременный спектр"
+            ),
+            "mission_flux_time_integral": "интеграл Mean по времени за весь САС",
             "sampled_mean_map_envelope": "огибающая Mean за первые 10 витков, не экстремум за САС",
             "stationary_window_mean_times_mission_seconds": (
                 "экстраполяция первых 10 витков на САС, представительность не подтверждена"
@@ -286,7 +291,8 @@ def erb_proton_let_output_table(
                   "input_component": "erb_proton_total_energy_behind_al"},
     )
     support = _orbit_support(result.total)
-    if "appendix_e_support" in support or "radbelt_map_support" in support:
+    if ("appendix_e_support" in support or "radbelt_map_support" in support
+            or support.get("irene_window") == "full_mission"):
         return replace(table, title=table.title + _trace_qualifier(support))
     return table
 

@@ -345,6 +345,7 @@ class CalculationConfig:
     assessment_mode: AssessmentMode = AssessmentMode.CUMULATIVE
     ost_erb_longitude_deg: float | None = None
     ost_erb_steps_per_orbit: int | None = None
+    irene_full_mission: bool = False
 
     @property
     def source_model_selection(self) -> SourceModelSelectionConfig:
@@ -357,6 +358,11 @@ class CalculationConfig:
             msg = "Assessment mode must be peak or cumulative."
             raise ValueError(msg)
 
+        if type(self.irene_full_mission) is not bool:
+            raise ValueError("irene_full_mission must be a boolean.")
+        if (self.irene_full_mission
+                and self.source_model_selection.erb_model_family is not SourceModelFamily.IRENE_AE9_AP9):
+            raise ValueError("--irene-full-mission требует модель ЕРПЗ AE9/AP9.")
         if self.ost_erb_longitude_deg is not None:
             if self.source_model_selection.erb_model_family is not SourceModelFamily.OST_134_1044_2007:
                 raise ValueError("The E.1 track requires the OST ERB model.")

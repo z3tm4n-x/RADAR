@@ -229,6 +229,8 @@ def calculation_protocol_entries(
            _entry("ЕРПЗ ОСТ", "Е.1: отрезков на виток",
                   config.ost_erb_steps_per_orbit or "по формуле Е.1"))
           if config.ost_erb_longitude_deg is not None else ()),
+        *((_entry("ЕРПЗ IRENE", "Охват времени Mean", "весь САС, включая неполный виток"),)
+          if config.irene_full_mission else ()),
         _entry("Параметры расчёта", "Kp", config.kp),
         _entry(
             "Параметры расчёта",

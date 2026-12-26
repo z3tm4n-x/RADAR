@@ -1,0 +1,124 @@
+"""Offline tests for the full-duration Mean operator, not the ten-turn preview."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from radar.core.profiles import DEFAULT_ENGINEERING_PROFILE
+from radar.core.project import CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig
+from radar.core.types import AssessmentMode, DoseQuantity, SpectrumCompleteness
+from radar.core.units import Unit
+from radar.erb import ErbModelInput, irene, irene_mission
+from radar.erb.constants import ERB_SECONDS_PER_YEAR
+from radar.erb.irene_io import IreneSamples
+from radar.erb.output_tables import erb_product_output_tables
+
+
+def _config():
+    return CalculationConfig(
+        mission=MissionConfig(2026, 1),
+        orbit=OrbitConfig.circular(35786, 0),
+        methodology=MethodologyConfig(profile=DEFAULT_ENGINEERING_PROFILE),
+        irene_full_mission=True,
+    )
+
+
+def _sample(y):
+    # Missing Lm at a single pitch angle must not veto an omnidirectional row.
+    return IreneSamples(y, np.full(len(y), -1e31), np.ones(len(y), bool), "a" * 64, "b" * 64)
+
+
+def test_full_duration_is_explicit_and_never_uses_preview_sampling(monkeypatch):
+    monkeypatch.setattr(irene, "run_irene", lambda *a, **k: pytest.fail("unexpected launch"))
+    with pytest.raises(ValueError, match="ten-orbit"):
+        irene.IreneErbModel().calculate(ErbModelInput(_config()))
+    with pytest.raises(ValueError, match="explicit"):
+        irene.IreneMissionErbModel().calculate(
+            ErbModelInput(replace(_config(), irene_full_mission=False))
+        )
+    with pytest.raises(ValueError, match="time cells"):
+        irene.IreneMissionErbModel(steps_per_orbit=10)
+    for bad in (-1, 0, True, 400001):
+        with pytest.raises(ValueError, match="block size"):
+            irene.IreneMissionErbModel(block_rows=bad)
+
+
+@pytest.mark.parametrize("mode", list(AssessmentMode))
+def test_mission_cells_weight_the_tail_and_interpolate_before_peak(monkeypatch, mode):
+    cfg = _config()
+    if mode is AssessmentMode.PEAK:
+        cfg = replace(
+            cfg,
+            assessment_mode=mode,
+            dose_quantity=DoseQuantity.DOSE_RATE,
+            dose_unit=Unit.RAD_PER_SECOND,
+        )
+    calls = []
+
+    def run(p, ap, ae, *, home):
+        assert ap == irene.AP9_KNOTS_MEV and ae == irene.AE9_KNOTS_MEV
+        assert home is None
+        calls.append(p[:, 0])
+        # A linear function of mission time is integrated exactly by midpoint
+        # cells, including the last fractional cell. Construct conflicting
+        # spectral maxima at the first two AP9 knots on opposite ends of time.
+        t = (p[:, 0] - 61041.0) * 86400 / ERB_SECONDS_PER_YEAR
+        yp = np.zeros((len(t), len(ap)))
+        yp[:, 0], yp[:, 1] = 1 - t, t
+        ye = np.repeat((3 * t)[:, None], len(ae), axis=1)
+        return _sample(yp), _sample(ye)
+
+    monkeypatch.setattr(irene, "run_irene", run)
+    result = irene.IreneMissionErbModel(block_rows=3000).calculate(ErbModelInput(cfg))
+    times = (np.concatenate(calls) - 61041.0) * 86400 / ERB_SECONDS_PER_YEAR
+    meta = dict(result.method_metadata)
+    assert len(calls) == int(meta["irene_blocks"]) == 4
+    assert len(times) == int(meta["irene_total_samples"]) == 9525
+    assert np.all(np.diff(times) > 0) and 0 < times[0] < times[-1] < 1
+    assert meta["irene_window"] == "full_mission"
+    assert float(meta["irene_tail_seconds"]) == pytest.approx(29361.79228364, abs=1e-5)
+    assert float(meta["irene_quadrature_weight_sum_s"]) == pytest.approx(
+        ERB_SECONDS_PER_YEAR, abs=1e-6
+    )
+    assert int(meta["AP9_irene_lm_fill_90"]) == len(times)
+    assert all(s.completeness is SpectrumCompleteness.INCOMPLETE for s in result.spectra)
+    mp, pp, fp, me, pe, fe = result.spectra
+    frac = (pp.x[1] - 0.1) / 0.1
+    assert 0 < frac < 1
+    assert pp.y[1] == pytest.approx(max((1 - times) * (1 - frac) + times * frac))
+    assert pp.y[1] < min(pp.y[0], pp.y[pp.x.index(0.2)])
+    assert mp.y[1] == pytest.approx(0.5, abs=1e-12)
+    assert fp.y[1] == pytest.approx(0.5 * ERB_SECONDS_PER_YEAR, rel=1e-12)
+    np.testing.assert_allclose(me.y, 1.5, rtol=1e-12)
+    np.testing.assert_allclose(fe.y, 1.5 * ERB_SECONDS_PER_YEAR, rtol=1e-12)
+    np.testing.assert_allclose(pe.y, 3 * times[-1], rtol=1e-12)
+    assert pe.mission_duration_s is pp.mission_duration_s is None
+    assert fp.mission_duration_s == fe.mission_duration_s == ERB_SECONDS_PER_YEAR
+    assert fp.y_unit is fe.y_unit is Unit.DIFFERENTIAL_FLUENCE
+    assert pe.y_unit is pp.y_unit is Unit.DIFFERENTIAL_FLUX
+    for table in erb_product_output_tables(result.products):
+        assert "весь САС" in table.title and "10 витков" not in table.title
+
+
+@pytest.mark.parametrize("fault", ["gap", "overlap", "no_tail", "invalid_weight", "flux"])
+def test_missing_or_invalid_mission_rows_abort_without_rescaling(monkeypatch, fault):
+    def cells(orbit, epoch, seconds, *, block_rows):
+        for i in range(2):
+            if i and fault == "no_tail":
+                break
+            t = (i + 0.5) * seconds / 2
+            if i:
+                t += {"gap": 1.0, "overlap": -1.0}.get(fault, 0.0)
+            p = np.array([[epoch + t / 86400, 1.0, 2.0, 3.0]])
+            dt = np.array([seconds / 2 if fault != "invalid_weight" else 0.0])
+            yield irene_mission.MissionBlock(p, dt)
+
+    def run(p, ap, ae, *, home):
+        n = 0 if fault == "flux" else 1
+        return _sample(np.ones((n, len(ap)))), _sample(np.ones((1, len(ae))))
+
+    monkeypatch.setattr(irene_mission, "mission_blocks", cells)
+    monkeypatch.setattr(irene, "run_irene", run)
+    with pytest.raises(ValueError, match="IRENE"):
+        irene.IreneMissionErbModel().calculate(ErbModelInput(_config()))

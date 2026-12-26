@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
-from math import ceil, cos, pi, radians, sin, sqrt
+import hashlib
+from math import ceil, cos, floor, fsum, isclose, pi, radians, sin, sqrt
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 
 from radar.core.profiles import IRENE_DOCUMENT, SourceModelFamily, SourceModelMetadata
 from radar.core.products import SpectrumProduct
@@ -204,6 +207,43 @@ def _positions_at_seconds(orbit: OrbitConfig, epoch_mjd: float, times: np.ndarra
     return np.column_stack((epoch_mjd + times / 86400, xyz))
 
 
+class _MissionIntegral:
+    """Reduce validated omnidirectional rows without retaining a full mission in memory."""
+
+    def __init__(self, knots: tuple[float, ...], grid: tuple[float, ...]) -> None:
+        if grid[0] < knots[0] or grid[-1] > knots[-1]:
+            raise ValueError("IRENE mission grid outside database knots.")
+        self.knots = np.asarray(knots)
+        self.grid = np.asarray(grid)
+        self.fluence = np.zeros(len(grid))
+        self.peak = np.zeros(len(grid))
+        self.rows = 0
+        self.diagnostics: Counter[str] = Counter()
+        self.flux_files = hashlib.sha256()
+        self.adiabat_files = hashlib.sha256()
+
+    def observe(self, data: IreneSamples, dt: NDArray[np.float64]) -> None:
+        y = data.flux
+        if (
+            y.shape != (len(dt), len(self.knots))
+            or data.lm90.shape != dt.shape
+            or data.missing_pair90.shape != dt.shape
+            or not np.isfinite(y).all()
+            or np.any(y < 0)
+            or np.any(y >= 1e30)
+        ):
+            raise ValueError("Invalid or missing full-mission IRENE rows.")
+        # Database segments are linear in energy. Interpolate each simultaneous
+        # row first: between knots, interpolating the envelope can overstate it.
+        expanded = np.array([np.interp(self.grid, self.knots, row) for row in y])
+        self.fluence += dt @ expanded
+        np.maximum(self.peak, expanded.max(axis=0), out=self.peak)
+        self.rows += len(dt)
+        self.diagnostics.update(data.diagnostics())
+        self.flux_files.update(bytes.fromhex(data.flux_sha256))
+        self.adiabat_files.update(bytes.fromhex(data.adiabat_sha256))
+
+
 @dataclass(frozen=True)
 class IreneErbModel:
     """Engineering preview. A map maximum is not a stochastic mission extreme."""
@@ -227,6 +267,8 @@ class IreneErbModel:
 
     def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
         config = model_input.config
+        if config.irene_full_mission:
+            raise ValueError("Full mission requested; refusing the IRENE ten-orbit preview.")
         epoch = (date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days
         steps = self.steps_per_orbit
         if steps is None:
@@ -291,25 +333,36 @@ class IreneErbModel:
         particle: Particle,
         name: str,
         grid: tuple[float, ...],
-        data: IreneSamples,
+        data: IreneSamples | _MissionIntegral,
         seconds: float,
         parameters: tuple[tuple[str, str], ...],
         extra: IreneSamples | None = None,
     ) -> list[SpectrumProduct]:
-        n = len(data.flux)
         # The CLI supplied an omnidirectional value at every time. AdiabatOut
         # at a single pitch angle cannot mask those values or change time weights.
-        mean = data.flux.mean(axis=0)
-        peak = data.flux.max(axis=0)
-        if extra is not None:
-            peak = np.maximum(peak, extra.flux.max(axis=0))
-        reasons = [
-            "IRENE Mean: first ten orbits only; mission representativeness not established. "
-            "Not an OST ERB product."
-        ]
-        if not data.positive_lm90.all():
+        mission = isinstance(data, _MissionIntegral)
+        if isinstance(data, _MissionIntegral):
+            n, positive = data.rows, data.diagnostics["lm_positive_90"]
+            fluence, peak = data.fluence, data.peak
+            mean = fluence / seconds
+            reasons = [
+                "IRENE Mean: full mission on the modelled orbit; time resolution and "
+                "physical accuracy not certified. Not an OST ERB product."
+            ]
+        else:
+            n, positive = len(data.flux), int(data.positive_lm90.sum())
+            mean = data.flux.mean(axis=0)
+            fluence = mean * seconds
+            peak = data.flux.max(axis=0)
+            if extra is not None:
+                peak = np.maximum(peak, extra.flux.max(axis=0))
+            reasons = [
+                "IRENE Mean: first ten orbits only; mission representativeness not established. "
+                "Not an OST ERB product."
+            ]
+        if positive != n:
             reasons.append(
-                f"{name}: positive diagnostic Lm at 90 deg for {data.positive_lm90.sum()}/{n} "
+                f"{name}: positive diagnostic Lm at 90 deg for {positive}/{n} "
                 "samples; no flux rows dropped. Physical coverage not verified."
             )
         outputs = []
@@ -320,7 +373,9 @@ class IreneErbModel:
                 Unit.DIFFERENTIAL_FLUX,
                 "mean_flux",
                 mean,
-                "native_omnidirectional_mean_all_samples",
+                "mission_time_weighted_mean"
+                if mission
+                else "native_omnidirectional_mean_all_samples",
             ),
             (
                 RadiationProductKind.MAXIMUM_FLUX,
@@ -328,15 +383,17 @@ class IreneErbModel:
                 Unit.DIFFERENTIAL_FLUX,
                 "maximum_flux",
                 peak,
-                "sampled_mean_map_envelope",
+                "mission_sampled_mean_map_envelope" if mission else "sampled_mean_map_envelope",
             ),
             (
                 RadiationProductKind.MISSION_FLUENCE,
                 SpectrumQuantity.DIFFERENTIAL_FLUENCE,
                 Unit.DIFFERENTIAL_FLUENCE,
                 "mission_fluence",
-                mean * seconds,
-                "stationary_window_mean_times_mission_seconds",
+                fluence,
+                "mission_flux_time_integral"
+                if mission
+                else "stationary_window_mean_times_mission_seconds",
             ),
         ):
             issues = list(reasons)
@@ -347,7 +404,10 @@ class IreneErbModel:
                     "not a Monte Carlo mission extreme."
                 )
                 sampling += (("irene_peak_scope", "per_energy_not_necessarily_simultaneous"),)
-                if extra is not None:
+                if mission:
+                    issues.append("Discrete mission midpoints only; unresolved peaks are possible.")
+                    sampling += (("irene_peak_method", "mission_cell_midpoints_only"),)
+                elif extra is not None:
                     sampling += (
                         ("irene_peak_method", "strongest_local_maxima_brackets"),
                         ("irene_peak_candidates_per_channel", str(_PEAK_CANDIDATES)),
@@ -356,7 +416,7 @@ class IreneErbModel:
                         ("irene_peak_flux_sha256", extra.flux_sha256),
                         ("irene_peak_adiabat_sha256", extra.adiabat_sha256),
                     )
-            elif kind is RadiationProductKind.MISSION_FLUENCE:
+            elif kind is RadiationProductKind.MISSION_FLUENCE and not mission:
                 issues.append("Stationary window extrapolation, not a full mission simulation.")
             spectrum = _erb_spectrum(
                 energies_mev=grid,
@@ -384,3 +444,109 @@ class IreneErbModel:
                 _erb_product(kind=kind, spectrum=spectrum, label=f"IRENE {name} Mean {suffix}")
             )
         return outputs
+
+
+@dataclass(frozen=True)
+class IreneMissionErbModel(IreneErbModel):
+    """Mean maps over every modelled revolution, not a Monte Carlo extreme."""
+
+    block_rows: int = 10000
+    version = f"irene_{IRENE_VERSION}_mean_mission_v1"
+
+    def __post_init__(self) -> None:
+        if self.steps_per_orbit is not None:
+            raise ValueError("The IRENE mission operator uses radius-dependent time cells.")
+        if type(self.block_rows) is not int or not 1 <= self.block_rows <= 400000:
+            raise ValueError("Invalid mission block size.")
+
+    def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
+        config = model_input.config
+        if not config.irene_full_mission:
+            raise ValueError("The IRENE full mission requires an explicit project selection.")
+
+        # Keep the optional mission module off the ten-orbit preview path.
+        from radar.erb.irene_mission import mission_blocks
+
+        epoch = (date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days
+        seconds = model_input.lifetime_years * ERB_SECONDS_PER_YEAR
+        period = _period(config.orbit)
+        complete = floor(seconds / period)
+        species = (
+            (Particle.PROTON, "AP9", AP9_MEV, _MissionIntegral(AP9_KNOTS_MEV, AP9_MEV)),
+            (Particle.ELECTRON, "AE9", AE9_MEV, _MissionIntegral(AE9_KNOTS_MEV, AE9_MEV)),
+        )
+        durations = []
+        right = 0.0
+        # GEO times are MJD doubles; tolerate only their conversion noise.
+        tolerance = max(1e-5, abs(float(np.spacing(epoch + seconds / 86400))) * 86400 * 4)
+        for block in mission_blocks(config.orbit, epoch, seconds, block_rows=self.block_rows):
+            p, dt = block.positions, block.seconds
+            if (
+                dt.ndim != 1
+                or not len(dt)
+                or p.shape != (len(dt), 4)
+                or not np.isfinite(p).all()
+                or not np.isfinite(dt).all()
+                or np.any(dt <= 0)
+                or np.any(np.diff(p[:, 0]) <= 0)
+            ):
+                raise ValueError("Invalid IRENE mission midpoints or weights.")
+            # A matching total alone cannot detect an overlap compensating for a gap.
+            times = (p[:, 0] - epoch) * 86400
+            ends = times + dt / 2
+            if not np.allclose(times - dt / 2, np.r_[right, ends[:-1]], atol=tolerance, rtol=0):
+                raise ValueError("Gap or overlap in full-mission IRENE cells.")
+            right = float(ends[-1])
+            durations.append(float(dt.sum()))
+            pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
+            for (_, _, _, acc), samples in zip(species, pair, strict=True):
+                acc.observe(samples, dt)
+        elapsed = fsum(durations)
+        if not isclose(elapsed, seconds, abs_tol=1e-6, rel_tol=1e-12) or not isclose(
+            right, seconds, abs_tol=tolerance, rel_tol=0.0
+        ):
+            raise ValueError("IRENE mission weights do not cover the requested lifetime.")
+
+        common = (
+            ("irene_version", IRENE_VERSION),
+            ("irene_flux", "Mean/1PtDiff"),
+            ("irene_energy_grid", "database_knots_and_comparison_grid"),
+            ("irene_energy_sampling", "native_knots_linear_per_row_before_reduction"),
+            ("source_energy_interpolation", "piecewise_linear"),
+            ("irene_coordinates", "MJD_UTC_GEO_km"),
+            ("irene_epoch_mjd", str(epoch)),
+            ("irene_track", "radius_dependent_cell_midpoints_node_0_deg"),
+            ("irene_orbit_assumptions", "secular_motion_no_station_keeping"),
+            ("irene_window", "full_mission"),
+            ("irene_window_seconds", str(seconds)),
+            ("irene_complete_turns", str(complete)),
+            ("irene_tail_seconds", str(seconds - complete * period)),
+            ("irene_quadrature_weight_sum_s", str(elapsed)),
+            ("irene_total_samples", str(species[0][3].rows)),
+            ("irene_blocks", str(len(durations))),
+            ("irene_block_rows", str(self.block_rows)),
+            ("irene_time_convergence", "not_certified"),
+            ("irene_solar_cycle", "not_applied"),
+            ("irene_kp", "not_applied"),
+        )
+        metadata = list(common)
+        products: list[SpectrumProduct] = []
+        for particle, name, grid, acc in species:
+            support = (
+                ("irene_flux_samples", str(acc.rows)),
+                *((f"irene_{key}", str(value)) for key, value in acc.diagnostics.items()),
+                ("irene_sha256_of_flux_file_digests", acc.flux_files.hexdigest()),
+                ("irene_sha256_of_adiabat_file_digests", acc.adiabat_files.hexdigest()),
+                _transport_parameter(particle),
+            )
+            metadata.extend((f"{name}_{key}", val) for key, val in support)
+            products.extend(self._products(particle, name, grid, acc, seconds, common + support))
+        return ErbModelResult(
+            spectra=tuple(p.spectrum for p in products),
+            lifetime_years=model_input.lifetime_years,
+            kp=model_input.kp,
+            model=self.model,
+            document=self.document,
+            products=tuple(products),
+            method_metadata=tuple(metadata),
+        )

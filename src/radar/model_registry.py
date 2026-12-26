@@ -374,12 +374,17 @@ def source_model_instances_for_config(
             solar_activity=solar_activity,
         )
 
-    return source_model_instances_for_selection(
+    sep, gcr, erb = source_model_instances_for_selection(
         config.source_model_selection,
         sep_kwargs=sep_kwargs,
         gcr_kwargs=gcr_kwargs,
         erb_kwargs=erb_kwargs,
     )
+    if config.irene_full_mission:
+        from radar.erb.irene import IreneMissionErbModel
+
+        erb = IreneMissionErbModel()
+    return sep, gcr, erb
 
 
 def source_model_instances_for_pipeline_config(

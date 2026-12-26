@@ -115,6 +115,45 @@ def test_current_models_share_transport_but_only_ae8_uses_the_four_maps():
     assert "экспериментальный" in erb_model_title(SourceModelFamily.AE8_AP8)
 
 
+@pytest.mark.parametrize("mode", ["peak", "cumulative"])
+def test_full_mission_is_explicit_and_survives_reload(tmp_path, capsys, mode):
+    from radar.core.project_snapshot import calculation_config_from_snapshot, calculation_config_snapshot
+    from radar.erb import IreneMissionErbModel
+    from radar.project_file import project_file_from_dict
+    import json
+
+    p = tmp_path / "mission.json"
+    assert main(["init", str(p), *MISSION, "--erb-model", "AE9/AP9",
+                 "--irene-full-mission", "--assessment-mode", mode]) == 0
+    cfg = read_project_file(p).calculation_config
+    assert cfg.irene_full_mission
+    assert isinstance(build_pipeline_source_models(cfg).erb_model, IreneMissionErbModel)
+    assert "весь САС" in calculation_protocol_text(cfg)
+    assert main(["show", str(p)]) == 0
+    out = capsys.readouterr().out
+    assert "весь САС" in out and "10 витков" not in out
+    assert ("поканальные максимумы" in out) == (mode == "peak")
+    raw = json.loads(p.read_bytes())
+    del raw["calculation_config"]["irene_full_mission"]
+    with pytest.raises(ValueError, match="protocol"):
+        project_file_from_dict(raw)
+    snapshot = calculation_config_snapshot(cfg)
+    for bad in (1, "false", None):
+        with pytest.raises(ValueError, match="boolean"):
+            calculation_config_from_snapshot({**snapshot, "irene_full_mission": bad})
+    del snapshot["irene_full_mission"]
+    legacy = calculation_config_from_snapshot(snapshot)
+    assert calculation_config_snapshot(legacy) == snapshot
+    assert type(build_pipeline_source_models(legacy).erb_model) is IreneErbModel
+
+
+def test_full_mission_cannot_change_ap8_or_ost(tmp_path):
+    for key, choice in (("--erb-model", "AE8/AP8"), ("--profile", "ost")):
+        p = tmp_path / "wrong.json"
+        assert main(["init", str(p), *MISSION, key, choice, "--irene-full-mission"]) == 1
+        assert not p.exists()
+
+
 @pytest.mark.parametrize("scenario,grid", [
     ("LEO", (192, 144)), ("GEO", (48, 36)), ("HEO", (192, 144)),
 ])

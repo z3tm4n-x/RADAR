@@ -138,11 +138,23 @@ python -m radar show leo-result.radar.json
 Уже сохранённый профиль при запуске не меняется. Если локальный комплект
 не прошёл проверку, расчёт прекращается. Для `--erb-model AE8/AP8` IRENE не нужна.
 
-**Пока только инженерная оценка, INCOMPLETE.** В `radar run` для ЕРПЗ используются первые
-10 витков. В режиме `peak` выдаётся огибающая карт Mean по энергиям, а не
-прогноз экстремума за САС. В режиме `cumulative` среднее умножается на САС;
-[проверка разных участков полёта](docs/validation/irene_engineering.md#mission-window)
-показала, что такая экстраполяция чувствительна к выбору витков.
+**Охват времени IRENE Mean выбирается при создании проекта.** Вариант
+выше — быстрый обзор по первым 10 виткам. Для `cumulative` их среднее
+умножается на САС. [Эта экстраполяция чувствительна к выбору витков](docs/validation/irene_engineering.md#mission-window).
+
+Для [расчёта по всем виткам за САС](docs/validation/irene_engineering.md#mean-full-mission)
+добавьте к `init` флаг `--irene-full-mission`:
+
+```powershell
+python -m radar init geo-full.radar.json --erb-model AE9/AP9 --irene-full-mission --orbit circular --altitude-km 35786 --inclination-deg 0 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
+python -m radar run geo-full.radar.json --output geo-full-result.radar.json
+```
+
+Флюенс считается по длительности каждого интервала, включая последний
+неполный виток. Это дольше: пятилетняя НОО может потребовать часов.
+Манёвры и удержание долготы не моделируются. В обоих вариантах `peak` —
+поканальные максимумы карт Mean на выбранном участке, а не прогноз
+экстремального события. Оба расчёта инженерные (`INCOMPLETE`).
 
 Для [сценариев IRENE на весь срок](docs/validation/irene_engineering.md#mission-scenarios)
 используйте отдельную команду. Она читает проект AE9/AP9 и пишет

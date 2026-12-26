@@ -140,6 +140,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "--profile", action="append", choices=tuple(_LEGACY_PROFILES), help=argparse.SUPPRESS,
     )
     init_parser.add_argument(
+        "--irene-full-mission", action="store_true",
+        help="AE9/AP9: считать Mean по всем виткам САС (долго); без флага — обзор первых 10 витков",
+    )
+    init_parser.add_argument(
         "--assessment-mode",
         choices=tuple(mode.value for mode in AssessmentMode),
         default=AssessmentMode.CUMULATIVE.value,
@@ -375,6 +379,7 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         kp=args.kp,
         ost_erb_longitude_deg=args.ost_erb_longitude_deg,
         ost_erb_steps_per_orbit=args.ost_erb_steps_per_orbit,
+        irene_full_mission=args.irene_full_mission,
         assessment_mode=assessment_mode,
         dose_quantity=dose_quantity,
         dose_unit=dose_unit,
@@ -389,6 +394,7 @@ def _run_init_command(args: argparse.Namespace) -> int:
 
     print(f"Файл проекта RADAR создан: {args.output}")
     print(f"ЕРПЗ: {erb_model_title(config.source_model_selection.erb_model_family)}")
+    _print_irene_window(config)
     print(f"Версия схемы: {project_file.schema_version}")
     print(f"Дата создания: {project_file.created_at}")
     return 0
@@ -437,8 +443,7 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     print("Протоны: CATIMA (Al и Si), без нормативного допуска.")
     if project_file.hze_transport is not None:
         print(f"ТЗЧ: {project_file.hze_transport.name} (Al и Si), без нормативного допуска.")
-    if project_file.calculation_config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
-        print("ЕРПЗ: Mean за первые 10 витков. Для сценария на весь САС: radar irene.")
+    _print_irene_window(project_file.calculation_config)
     print(f"Версия схемы: {project_file.schema_version}")
     print(f"Дата создания: {project_file.created_at}")
     return 0
@@ -465,6 +470,24 @@ def _print_ost_erb_coverage(project_file: ProjectFile) -> None:
                   f"частичные {counts[1]}, без данных {counts[2]}.")
         if md["appendix_e_support"] != "covered":
             print(f"ЕРПЗ ОСТ, {particle}: INCOMPLETE. Пропуски не означают нулевой поток.")
+
+
+def _print_irene_window(config: CalculationConfig) -> None:
+    if config.methodology.profile is not DEFAULT_ENGINEERING_PROFILE:
+        return
+    if config.irene_full_mission:
+        if config.assessment_mode is AssessmentMode.PEAK:
+            print("Пик ЕРПЗ: поканальные максимумы Mean по сетке за весь САС, не прогноз экстремума.")
+            print("Максимумы разных энергий могут приходиться на разные моменты.")
+        else:
+            print("Флюенс ЕРПЗ: интеграл Mean по времени за весь САС, включая неполный виток.")
+        print("Расчётная орбита без манёвров и удержания долготы.")
+    elif config.assessment_mode is AssessmentMode.PEAK:
+        print("Пик ЕРПЗ: огибающая Mean за первые 10 витков, не экстремум за САС.")
+        print("Максимумы разных энергий могут приходиться на разные моменты.")
+    else:
+        print("Флюенс ЕРПЗ: среднее за первые 10 витков умножено на САС.")
+        print("Представительность первых витков для всей миссии не подтверждена.")
 
 
 def _print_project_summary(project_file: ProjectFile) -> None:
@@ -505,13 +528,7 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     if config.methodology.profile is MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN:
         if config.assessment_mode is AssessmentMode.PEAK:
             print("Пик ЕРПЗ: огибающая AP8MIN и AE8MAX, не одновременный спектр.")
-    elif config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
-        if config.assessment_mode is AssessmentMode.PEAK:
-            print("Пик ЕРПЗ: огибающая Mean за первые 10 витков, не экстремум за САС.")
-            print("Максимумы разных энергий могут приходиться на разные моменты.")
-        else:
-            print("Флюенс ЕРПЗ: среднее за первые 10 витков умножено на САС.")
-            print("Представительность первых витков для всей миссии не подтверждена.")
+    _print_irene_window(config)
     transport = project_file.hze_transport
     if transport is not None:
         print(f"Перенос ТЗЧ: {transport.name}, SHA256: {transport.dataset_sha256}")

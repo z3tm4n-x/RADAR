@@ -112,6 +112,7 @@ def calculation_config_snapshot(config: CalculationConfig) -> dict[str, object]:
             config.source_model_selection,
         ),
         "kp": config.kp,
+        **({"irene_full_mission": True} if config.irene_full_mission else {}),
         **({"ost_erb_longitude_deg": config.ost_erb_longitude_deg}
            if config.ost_erb_longitude_deg is not None else {}),
         **({"ost_erb_steps_per_orbit": config.ost_erb_steps_per_orbit}
@@ -429,6 +430,8 @@ def calculation_config_from_snapshot(data: Mapping[str, object]) -> CalculationC
             _required_mapping(data, "methodology"),
         ),
         kp=_required_int(data, "kp"),
+        irene_full_mission=(_required_bool(data, "irene_full_mission")
+                            if "irene_full_mission" in data else False),
         ost_erb_longitude_deg=(_required_float(data, "ost_erb_longitude_deg")
                                if "ost_erb_longitude_deg" in data else None),
         ost_erb_steps_per_orbit=(_required_int(data, "ost_erb_steps_per_orbit")
