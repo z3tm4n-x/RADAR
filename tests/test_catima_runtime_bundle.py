@@ -229,13 +229,71 @@ def test_builder_preserves_full_base_and_both_guard_materials(
     first = generator.build_bundle(raw, _backend())
     second = generator.build_bundle(raw, _backend())
     assert first == second
-    assert len(calls) == 2 * 336
-    assert len(set(calls)) == 336
+    assert len(calls) == 2 * (len(bundle["rows"]) + 336)
+    assert len(set(calls)) == len(bundle["rows"]) + 168
     assert first["rows"] == bundle["rows"]
     assert first["mass_diagnostics"] == bundle["mass_diagnostics"]
     assert first["right_limits"] == bundle["right_limits"]
     assert all("range_g_cm2" not in row for row in first["rows"] + first["right_limits"])
     data.validate_bundle_content(first)
+    raw["datasets"][data.SOURCE_POLICY]["rows"][1]["stopping_nuclear_mev_cm2_g"] = 2.
+    with pytest.raises(ValueError, match="Native CATIMA mismatch"):
+        generator.build_bundle(raw, _backend())
+
+
+def test_replay_payload_keeps_all_but_the_live_generator(
+    generator: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = {"points_per_decade": 100, "source_manifest_files_sha256": {"a": "x"},
+           "rows": [1., 2.], "generator_sha256": {"wrapper.py": "a" * 64}}
+    expected = hashlib.sha256(
+        b'{"points_per_decade":100,"rows":[1.0,2.0],"source_manifest_files_sha256":{"a":"x"}}\n'
+    ).hexdigest()
+    monkeypatch.setitem(generator.CONTENT_SHA256, 100, expected)
+    assert generator._verify_content(raw) == expected
+    assert generator._verify_content({**raw, "generator_sha256": {"new.py": "b" * 64}}) == expected
+    for changed in ({"rows": [1, 2.]}, {"source_manifest_files_sha256": {"a": "y"}}):
+        with pytest.raises(ValueError, match="runtime content"):
+            generator._verify_content({**raw, **changed})
+
+
+def test_mass_replay_allows_only_reviewed_code_and_identical_inventory(
+    generator: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path, reviewed = next(iter(generator.REVIEWED_SOURCE_SHA256.items()))
+    archive = tmp_path / "outputs" / "stopping_mass_manifest_20261031.json"
+    archive.parent.mkdir()
+    old = {path: "a" * 64, "data.csv": "b" * 64}
+    saved = {
+        "candidate_expected_sha256": "c" * 64,
+        "candidate_path": "old/location/candidate.json",
+        "projectiles": data.current_projectiles(), "declared_zero_sources": [84],
+        "source_files_sha256_before": old, "source_files_sha256_after": old,
+    }
+    digest = _write(archive, saved)
+    raw = {"manifest_sha256": digest, "manifest": saved}
+    live = {**old, path: reviewed}
+    active = {**saved, "candidate_path": "new/location/candidate.json",
+              "source_files_sha256_before": live, "source_files_sha256_after": live}
+    monkeypatch.setattr(generator, "ROOT", tmp_path)
+    monkeypatch.setattr(data, "MANIFEST_SHA256", digest)
+    monkeypatch.setattr(generator.manifest_builder, "build_manifest", lambda *a, **k: active)
+    assert generator._verify_manifest(raw) == saved
+    for key in (path, "data.csv"):
+        with monkeypatch.context() as context:
+            context.setitem(live, key, "d" * 64)
+            with pytest.raises(ValueError, match="Unreviewed"):
+                generator._verify_manifest(raw)
+    for field in ("projectiles", "declared_zero_sources"):
+        with monkeypatch.context() as context:
+            context.setitem(active, field, [])
+            with pytest.raises(ValueError, match="current OST mass inventory"):
+                generator._verify_manifest(raw)
+    with pytest.raises(ValueError, match="embedded mass manifest"):
+        generator._verify_manifest({**raw, "manifest": active})
+    archive.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        generator._verify_manifest(raw)
 
 
 def test_sample_uses_same_nonradiative_subtraction_without_fake_range(

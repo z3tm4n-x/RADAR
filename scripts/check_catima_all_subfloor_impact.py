@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import json
 from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from functools import partial
 from itertools import product
 from math import fsum, isclose
@@ -17,12 +18,22 @@ from check_catima_al_floor import (
     BUNDLE_SHA, DEFAULT_INPUT, MATRIX_SHA, MISSING_GCR, MODES, ORBITS, SHIELDS, SOURCES, THRESHOLDS,
     _balance, _quantity, summarize_row,
 )
-from check_catima_he_floor_impact import DEFAULT_BUNDLE
-from radar.core.types import SpectrumOrdinateBasis
+from check_catima_he_floor_impact import (
+    DEFAULT_BUNDLE, DEFAULT_MODEL as HE_MODEL, MODEL_SHA as HE_MODEL_SHA,
+    _conditional_model, subfloor_band,
+)
+from radar.core.types import AssessmentMode, SpectrumOrdinateBasis
+from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
 from radar.shielding.catima_dataset import load_catima_hze_dataset
 from radar.shielding.catima_hze import _validate_source
 from radar.validation.candidate_transport import _source_integral
-from radar.validation.proton_grid_sources import spectrum_from_json
+from radar.validation.proton_grid_sources import (
+    MAX_COMPRESSED_BYTES, MAX_DECODED_BYTES, _read_report, spectrum_from_json,
+)
+from radar.validation.source_grid_matrix import (
+    SCHEMA, _assert_orbit_policy, _pins, _scenarios, preflight,
+)
+from radar.validation.stage4_spectra import build_stage4_reference_config
 
 DEFAULT_MODEL = Path("outputs/validation/stage4_catima_all_subfloor_models_20261202a.json")
 DEFAULT_HE = Path("outputs/validation/stage4_catima_he_floor_impact_20261202a.json")
@@ -88,7 +99,41 @@ def missing(c: Mapping[str, Any], zero: bool) -> None:
         raise ValueError("Missing ion cannot be dropped or replaced by zero.")
 
 
-def run(matrix: Path, bundle: Path, model: Path, he_report: Path) -> dict[str, Any]:
+def check_mission(data: dict[str, Any]) -> None:
+    """For a new calculation require the actual full-mission traces, never the old 16-day ones."""
+    guards = data.get("gcr_lag_boundary_grid", False)
+    if (data["schema_version"] != SCHEMA or data["status"] != "INCOMPLETE"
+            or data["bundle_sha256"] != BUNDLE_SHA or data["time_multiplier"] != "none"
+            or data["normative_export_allowed"] is not False
+            or data["let_thresholds_mev_cm2_mg"] != list(THRESHOLDS)
+            or tuple(s["scenario"] for s in data["scenarios"]) != ORBITS):
+        raise ValueError("Expected the three unqualified Stage 4 mission scenarios.")
+    plan = preflight(ORBITS, max_level=4, max_transport_cases=data["preflight"]["max_transport_cases"],
+                     gcr_lag_boundary_grid=guards)
+    if plan != data["preflight"]:
+        raise ValueError("Wrong mission or source preflight.")
+    if data["implementation_and_input_sha256"] != _pins():
+        raise ValueError("Recompute the matrix with the current code and normative inputs.")
+    for orbit, row, scenario in zip(data["scenarios"], plan["orbits"], _scenarios(ORBITS), strict=True):
+        expected = build_stage4_reference_config(scenario, AssessmentMode.PEAK)
+        if orbit["config"] != json.loads(json.dumps(asdict(expected))):
+            raise ValueError("Wrong mission, orbit or methodology profile.")
+        previous = None
+        if [level["level"] for level in orbit["levels"]] != plan["levels"]:
+            raise ValueError("Missing or repeated source refinement.")
+        for level in orbit["levels"]:
+            trace = level["orbit_operators"]
+            _assert_orbit_policy(trace, row, previous)
+            if any(t["model_version"] != MISSION_ACCESS_VERSION for t in trace.values()):
+                raise ValueError("Expected mission access v3.")
+            previous = trace
+            for case in level["hze_cases"]:
+                if not case["missing_pair"] and case.get("metadata_verified") is not True:
+                    raise ValueError("Unverified transport metadata.")
+
+
+def run(matrix: Path, bundle: Path, model: Path, he_report: Path, *,
+        mission_sha256: str | None = None) -> dict[str, Any]:
     definitions = pinned(model, MODEL_SHA)
     if (definitions["schema"] != "radar.catima.all.subfloor_models.v1" or
             definitions["absolute_physical_range_bound_verified"] is not False or
@@ -104,13 +149,20 @@ def run(matrix: Path, bundle: Path, model: Path, he_report: Path) -> dict[str, A
     for z, table in tables.items():
         if ions[z]["mass_parameter_u"] != table.mass_parameter_u or table.al_energy[0] != .01:
             raise ValueError("Mismatch in literal mass parameter or 0.01 MeV/A floor.")
-    old = pinned(he_report, HE_SHA)
-    he = {(r["orbit"], r["source"], r["mode"], r["shield_g_cm2"]): r for r in old["rows"]}
-    data = pinned(matrix, MATRIX_SHA, compressed=True)
-    if (data["bundle_sha256"] != BUNDLE_SHA or data["time_multiplier"] != "none" or
-            data["normative_export_allowed"] is not False or data["gcr_lag_boundary_grid"] is not True
-            or data["preflight"]["levels"] != [1, 2, 4]):
-        raise ValueError("Unexpected archived OST matrix.")
+    if mission_sha256 is None:
+        old = pinned(he_report, HE_SHA)
+        he = {(r["orbit"], r["source"], r["mode"], r["shield_g_cm2"]): r for r in old["rows"]}
+        r0 = old["r0_upper_g_cm2"]
+        data = pinned(matrix, MATRIX_SHA, compressed=True)
+        if (data["bundle_sha256"] != BUNDLE_SHA or data["time_multiplier"] != "none" or
+                data["normative_export_allowed"] is not False or data["gcr_lag_boundary_grid"] is not True
+                or data["preflight"]["levels"] != [1, 2, 4]):
+            raise ValueError("Unexpected archived OST matrix.")
+    else:
+        data = _read_report(matrix, mission_sha256, MAX_COMPRESSED_BYTES, MAX_DECODED_BYTES)
+        check_mission(data)
+        r0 = _conditional_model(HE_MODEL)["al_rounded_upper_g_cm2"]
+        he = {}
     individual: list[dict[str, Any]] = []
     aggregates: list[dict[str, Any]] = []
     inv_cache: dict[tuple[int, float], float] = {}
@@ -180,10 +232,17 @@ def run(matrix: Path, bundle: Path, model: Path, he_report: Path) -> dict[str, A
                     if largest > u and not isclose(largest, u, rel_tol=2e-13):
                         raise ValueError("Exiting band exceeds entire unresolved incident measure.")
                     if z == 2:
-                        h = he[orbit, src, mode, d]
-                        _balance(u, h["he_unresolved"])
-                        _balance(apply_band(d, old["r0_upper_g_cm2"]), h["conditional_subfloor_exit_upper"])
-                        if largest > h["conditional_subfloor_exit_upper"] * (1+2e-13) or additions["1"][-1]:
+                        if mission_sha256 is None:
+                            h = he[orbit, src, mode, d]
+                            he_u, he_upper = h["he_unresolved"], h["conditional_subfloor_exit_upper"]
+                        else:
+                            # The He material bound is invariant; its incident spectrum is not.
+                            he_u, _, he_upper = subfloor_band(
+                                d, r0, *support, tables[z].energy_at_range, integ,
+                            )
+                        _balance(u, he_u)
+                        _balance(apply_band(d, r0), he_upper)
+                        if largest > he_upper * (1+2e-13) or additions["1"][-1]:
                             raise ValueError("Refinement contradicts independent He bounds.")
                     individual.append({**base, "missing_pair": False, "source_integral": incident,
                                        "supported_exit": v["supported_exit_integral"], "unresolved": u,
@@ -212,8 +271,10 @@ def run(matrix: Path, bundle: Path, model: Path, he_report: Path) -> dict[str, A
     keys = {(r["orbit"],r["source"],r["mode"],r["shield_g_cm2"]) for r in aggregates}
     if len(aggregates) != len(keys) or keys != set(product(ORBITS, SOURCES, MODES, SHIELDS)):
         raise ValueError("Incomplete matrix.")
-    return {"schema": "radar.catima.all.subfloor_impact.v1", "matrix_sha256": MATRIX_SHA,
-            "bundle_sha256": BUNDLE_SHA, "models_sha256": MODEL_SHA, "previous_he_sha256": HE_SHA,
+    reference = ({"previous_he_sha256": HE_SHA} if mission_sha256 is None else
+                 {"he_material_model_sha256": HE_MODEL_SHA, "he_recomputed_on_mission": True})
+    return {"schema": "radar.catima.all.subfloor_impact.v1", "matrix_sha256": mission_sha256 or MATRIX_SHA,
+            "bundle_sha256": BUNDLE_SHA, "models_sha256": MODEL_SHA, **reference,
             "scope": "Conditional CATIMA stopping to rest for finite on-orbit primary GCR and SEP only;"
                      " zero threshold = total subfloor exit, other thresholds = electronic LET in Si (MeV cm2/mg)."
                      " Triples = lower, estimate, upper. Bounds from same ion are nested, not additive."
@@ -225,12 +286,15 @@ def run(matrix: Path, bundle: Path, model: Path, he_report: Path) -> dict[str, A
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--matrix", type=Path, default=DEFAULT_INPUT)
+    p.add_argument("--mission-sha256", help="Use a pinned full-mission v3 matrix and recompute He.")
     p.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     p.add_argument("--model-report", type=Path, default=DEFAULT_MODEL)
     p.add_argument("--he-report", type=Path, default=DEFAULT_HE)
     p.add_argument("--output", type=Path, required=True, help="New compact JSON, never overwrites.")
     a = p.parse_args()
-    report = run(a.matrix, a.bundle, a.model_report, a.he_report)
+    if a.mission_sha256 is not None and a.he_report != DEFAULT_HE:
+        p.error("Archived He spectra cannot be used with a new mission matrix.")
+    report = run(a.matrix, a.bundle, a.model_report, a.he_report, mission_sha256=a.mission_sha256)
     with a.output.open("x", encoding="utf-8", newline="\n") as out:
         json.dump(report, out, sort_keys=True, separators=(",", ":"), allow_nan=False)
         out.write("\n")

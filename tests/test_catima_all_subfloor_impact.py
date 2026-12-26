@@ -1,6 +1,8 @@
 """Batch subfloor audit: transfer tests do not require proprietary or retained inputs."""
 
 import importlib
+from dataclasses import asdict
+import json
 from math import nextafter
 from pathlib import Path
 from types import ModuleType
@@ -84,3 +86,37 @@ def test_authentication_before_decode(tool: ModuleType, tmp_path: Path) -> None:
     archive.write_bytes(b"not valid JSON or gzip")
     with pytest.raises(ValueError, match="SHA-256"):
         tool.pinned(archive, tool.MATRIX_SHA, compressed=True)
+
+
+@pytest.mark.parametrize("guards", [False, True])
+def test_new_mission_rejects_old_window_and_missing_evidence(
+    tool: ModuleType, guards: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from radar.validation.source_grid_matrix import _expected_orbit_parameters
+
+    monkeypatch.setattr(tool, "_pins", lambda: {"inputs": "test"})
+    plan = tool.preflight(tool.ORBITS, max_level=4, max_transport_cases=13000,
+                          gcr_lag_boundary_grid=guards)
+    orbits = []
+    for row, scenario in zip(plan["orbits"], tool._scenarios(tool.ORBITS), strict=True):
+        config = tool.build_stage4_reference_config(scenario, tool.AssessmentMode.PEAK)
+        trace = dict(kp=3, model="test", model_version=tool.MISSION_ACCESS_VERSION,
+                     parameters=_expected_orbit_parameters(row), incomplete_reasons=["test"])
+        levels = [dict(level=i, orbit_operators=dict(gcr=trace, sep=trace),
+                       hze_cases=[dict(missing_pair=False, metadata_verified=True)]) for i in (1, 2, 4)]
+        orbits.append(dict(scenario=scenario.name, config=json.loads(json.dumps(asdict(config))), levels=levels))
+    data = dict(gcr_lag_boundary_grid=guards, schema_version=tool.SCHEMA, status="INCOMPLETE",
+                bundle_sha256=tool.BUNDLE_SHA, time_multiplier="none", normative_export_allowed=False,
+                let_thresholds_mev_cm2_mg=list(tool.THRESHOLDS), scenarios=orbits,
+                implementation_and_input_sha256=tool._pins(), preflight=plan)
+    tool.check_mission(data)
+    with pytest.raises(ValueError, match="current code"):
+        tool.check_mission(dict(data, implementation_and_input_sha256={}))
+    last = orbits[-1]["levels"][-1]
+    last["hze_cases"][0]["metadata_verified"] = False
+    with pytest.raises(ValueError, match="metadata"):
+        tool.check_mission(data)
+    last["hze_cases"][0]["metadata_verified"] = True
+    last["orbit_operators"]["sep"]["parameters"]["orbit_window_s"] = "1382400"
+    with pytest.raises(ValueError, match="orbit sampling"):
+        tool.check_mission(data)

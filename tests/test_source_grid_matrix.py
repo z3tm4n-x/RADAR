@@ -89,9 +89,12 @@ def test_distinct_zero_cases_and_strict_threshold() -> None:
     assert runner.compare_value(0., 0., 1.)["zero_status"] == "both_zero"
     assert runner.compare_value(0., 1., 10.)["zero_status"] == "zero_to_positive"
     assert runner.compare_value(1., 0., 10.)["absolute_relative_to_previous_positive"] == 1.
-    assert runner.compare_value(100., 101., 1000.)["strictly_below_one_percent"] is False
+    assert runner.compare_value(100., 101., 1000.)["strictly_below_one_percent"] is True
+    for pair in ((101., 100.), (99., 100.), (0., 1.), (1., 0.)):
+        assert runner.compare_value(*pair, 1000.)["strictly_below_one_percent"] is False
     value = runner.compare_value(2., 3., 100.)
     assert value["absolute_relative_to_previous_positive"] == .5
+    assert value["absolute_relative_to_refined_positive"] == 1/3
     assert value["absolute_relative_to_previous_input"] == .01
 
 
@@ -112,6 +115,9 @@ def test_rare_tail_and_total_have_separate_summaries() -> None:
     newly_positive = runner._summary([{"metrics": {"x": runner.compare_value(0., 1., 100.),
                                                     "y": runner.compare_value(100., 100., 100.)}}])
     assert not newly_positive["all_comparable_nonzero_metrics_pass"]
+    vanished = runner._summary([{"metrics": {"x": runner.compare_value(1., 0., 100.),
+                                           "y": runner.compare_value(100., 100., 100.)}}])
+    assert not vanished["all_comparable_nonzero_metrics_pass"]
 
 
 def test_external_exactness_and_orbital_ulp_boundary() -> None:
@@ -137,6 +143,7 @@ def test_actual_primary_and_let_metrics_keep_zero_identity_and_missing_case(peak
     product = _product(peak=peak, x=(1., 4., 16.), y=(1., 2., 3.))
     result = runner._hze_metrics(product, options().dataset, 0.)
     assert result["zero_energy_identity"] is True
+    assert result["metadata_verified"] is True
     assert not result["missing_pair"] and result["status"] == "INCOMPLETE"
     assert result["values"]["represented_integral"] == runner._integral(product)
     assert set(f"let_ge_{t:g}" for t in runner.LET_THRESHOLDS) <= result["values"].keys()

@@ -32,6 +32,12 @@ _LET_UNITS = (
     Unit.DIFFERENTIAL_LET_FLUX,
 )
 
+_LET_ROLES = {
+    Particle.HZE: (LetSpectrumRole.HZE_SPECIES, LetSpectrumRole.HZE_DIRECT_ION),
+    Particle.PROTON: (LetSpectrumRole.PROTON_DIAGNOSTIC,),
+    Particle.MIXED_ION: (LetSpectrumRole.MIXED_DIAGNOSTIC,),
+}
+
 
 def _log_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
     if len(centers) < 2:
@@ -59,6 +65,9 @@ def _log_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
 
 
 def _validate_let_spectrum(spectrum: Spectrum1D) -> None:
+    if spectrum.let_role is not None and spectrum.let_role not in _LET_ROLES.get(spectrum.particle, ()):
+        raise ValueError("Input LET role is inconsistent with its particle type.")
+
     if spectrum.x_unit is not Unit.LET:
         msg = "LET spectrum x unit must be Unit.LET."
         raise ValueError(msg)
@@ -161,7 +170,7 @@ def combine_let_spectra(
     model: str | None = None,
     let_role: LetSpectrumRole | None = None,
 ) -> Spectrum1D:
-    """Return a combined LET spectrum on a common LET grid."""
+    """Combine on a common grid. Explicit labels must match the contributing particles."""
 
     spectra_tuple = _as_tuple(spectra)
     first = spectra_tuple[0]
@@ -193,6 +202,16 @@ def combine_let_spectra(
             if getattr(spectrum, field_name) != getattr(first, field_name):
                 msg = f"Combined LET spectra must have the same {field_name}."
                 raise ValueError(msg)
+
+    # Explicit labels are assertions, not a way to include diagnostic
+    # protons in the direct-ion spectrum used for heavy-ion effects.
+    inferred = (first.particle if all(s.particle is first.particle for s in spectra_tuple)
+                else Particle.MIXED_ION)
+    if particle is not None and particle is not inferred:
+        raise ValueError("Combined LET particle type does not match the contributing particles.")
+    particle = inferred
+    if let_role is not None and let_role not in _LET_ROLES.get(particle, ()):
+        raise ValueError("Combined LET role does not match the contributing particles.")
 
     output_centers = let_centers or first.x
     # Native pushforwards already share exact explicit edges, possibly starting
@@ -228,18 +247,8 @@ def combine_let_spectra(
             completeness = SpectrumCompleteness.INCOMPLETE
             incomplete_reasons.extend(spectrum.incomplete_reasons)
 
-    input_particles = {spectrum.particle for spectrum in spectra_tuple}
-    if particle is None:
-        particle = (
-            next(iter(input_particles))
-            if len(input_particles) == 1
-            else Particle.MIXED_ION
-        )
-
     if let_role is None:
-        if particle is Particle.HZE and all(
-            spectrum.particle is Particle.HZE for spectrum in spectra_tuple
-        ):
+        if particle is Particle.HZE:
             let_role = (
                 LetSpectrumRole.HZE_DIRECT_ION
                 if len(spectra_tuple) > 1

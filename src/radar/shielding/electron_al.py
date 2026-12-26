@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 from math import exp, isfinite, log
+from numbers import Real
 from pathlib import Path
 from typing import Mapping
 
@@ -194,7 +195,11 @@ def shield_electron_spectrum_primary_through_al(
     model: str | None = None,
     reconstruct_bins: bool = False,
 ) -> Spectrum1D:
-    """Return primary electron spectrum behind straight-ahead CSDA aluminium shielding."""
+    """Return primary electron spectrum behind straight-ahead CSDA aluminium shielding.
+
+    An explicit output grid applies only at positive thickness. As for protons,
+    validate it even at zero, then preserve the original nodes and bin contract.
+    """
 
     if not isfinite(thickness_g_cm2):
         msg = "Al shielding thickness must be finite."
@@ -208,16 +213,20 @@ def shield_electron_spectrum_primary_through_al(
 
     if output_energy_mev is None:
         output_energy = spectrum.x
+        edges = spectrum.bin_edges
     else:
         output_energy = output_energy_mev
-
-    _validate_output_energy_grid(output_energy)
+        edges = _explicit_output_edges(output_energy)
 
     output_model = model
     if output_model is None:
         output_model = f"{spectrum.model}+{ELECTRON_AL_PRIMARY_CSDA_MODEL}"
 
-    if thickness_g_cm2 == 0.0 and output_energy == spectrum.x:
+    if thickness_g_cm2 == 0.0:
+        grid_policy = (
+            (("output_grid_policy", "zero_shield_preserves_source_grid"),)
+            if output_energy_mev is not None else ()
+        )
         return derive_spectrum(
             spectrum,
             y=spectrum.y,
@@ -233,6 +242,7 @@ def shield_electron_spectrum_primary_through_al(
                 parameters=(
                     ("geometry", "centered_spherical_shell"),
                     ("thickness_g_cm2", f"{thickness_g_cm2:.17g}"),
+                    *grid_policy,
                 ),
             ),
         )
@@ -248,8 +258,8 @@ def shield_electron_spectrum_primary_through_al(
         )
         raise ValueError(msg)
 
-    edges = (spectrum.bin_edges if spectrum.bin_edges is not None and output_energy_mev is None
-             else log_bin_edges_from_centers(output_energy))
+    if edges is None:
+        edges = log_bin_edges_from_centers(output_energy)
     source_domain = spectrum.bin_edges or spectrum.x
     widths = tuple(right - left for left, right in zip(edges, edges[1:]))
 
@@ -417,19 +427,25 @@ def _validate_spectrum(spectrum: Spectrum1D) -> None:
         msg = "Electron Al shielding spectrum must contain at least two energy points."
         raise ValueError(msg)
 
+    if spectrum.x[0] <= 0.0:
+        raise ValueError("Electron Al shielding source energies must be positive.")
 
-def _validate_output_energy_grid(output_energy_mev: tuple[float, ...]) -> None:
-    if len(output_energy_mev) < 2:
-        msg = "Output electron energy grid must contain at least two points."
-        raise ValueError(msg)
 
-    if any(energy <= 0.0 for energy in output_energy_mev):
-        msg = "Output electron energy grid must be positive."
-        raise ValueError(msg)
-
-    if any(right <= left for left, right in zip(output_energy_mev, output_energy_mev[1:])):
-        msg = "Output electron energy grid must be strictly increasing."
-        raise ValueError(msg)
+def _explicit_output_edges(centers: tuple[float, ...]) -> tuple[float, ...]:
+    """Reject invalid or unrepresentable requested bins before the zero-Al shortcut."""
+    if not isinstance(centers, tuple):
+        raise ValueError("Output electron energy grid must be an immutable tuple.")
+    try:
+        if any(isinstance(c, bool) or not isinstance(c, Real) or not isfinite(c) for c in centers):
+            raise ValueError("Output electron energy grid must contain finite real numbers.")
+        edges = log_bin_edges_from_centers(centers)
+    except OverflowError as error:
+        raise ValueError("Output electron energy grid requires finite log-bin edges.") from error
+    if any(not isfinite(e) for e in edges) or any(
+        not left < c < right for left, c, right in zip(edges, centers, edges[1:])
+    ):
+        raise ValueError("Output electron energy centers must lie strictly inside finite bin edges.")
+    return edges
 
 
 def _validate_equal_length(

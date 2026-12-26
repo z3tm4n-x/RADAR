@@ -24,7 +24,10 @@ from radar.core.constants import (
 from radar.core.display_units import seconds_for_mission_years
 from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig
-from radar.core.types import AssessmentMode, Particle, RadiationSource, SpectrumQuantity
+from radar.core.spectra import ShieldingDescriptor
+from radar.core.types import (
+    AssessmentMode, LetSpectrumRole, Particle, RadiationSource, SpectrumLocation, SpectrumQuantity,
+)
 from radar.gcr.model import GcrModelInput, OstGcrModel
 from radar.gcr.event_grid import (
     EVENT_GRID_POLICY, EVENT_GRID_TRACE_NAME, MAX_EVENT_GRID_CANDIDATES,
@@ -442,15 +445,17 @@ def compare_value(old: float, new: float, previous_input: float) -> dict[str, An
     if any(not isfinite(v) or v < 0 for v in (old, new, previous_input)):
         raise ValueError("Convergence values and denominator must be finite and nonnegative.")
     absolute = abs(new-old)
-    relative = absolute / old if old > 0 else None
+    relative = absolute / new if new > 0 else None
     status = ("positive_to_zero" if old > 0 and new == 0 else
               "zero_to_positive" if old == 0 and new > 0 else
               "both_zero" if old == new == 0 else "positive_reference")
     return {"previous_value": old, "refined_value": new, "signed_difference": new-old,
-            "absolute_relative_to_previous_positive": relative,
+            "absolute_relative_to_previous_positive": absolute / old if old > 0 else None,
+            "absolute_relative_to_refined_positive": relative,
             "absolute_relative_to_previous_input": absolute/previous_input if previous_input > 0 else None,
             "zero_status": status,
-            "strictly_below_one_percent": relative < .01 if relative is not None else None}
+            "strictly_below_one_percent": (None if old == new == 0 else
+                                           relative is not None and relative < .01)}
 
 
 def _hze_metrics(product: SpectrumProduct, dataset: CatimaHzeDataset, shield: float) -> dict[str, Any]:
@@ -474,13 +479,27 @@ def _hze_metrics(product: SpectrumProduct, dataset: CatimaHzeDataset, shield: fl
     metrics.update(mapped_let_integral=let.ledger.mapped_integral,
                    outside_si_domain_integral=let.ledger.outside_si_domain_integral)
     metrics.update({f"let_ge_{t:g}": fsum(counts[i+1:]) for i, t in enumerate(LET_THRESHOLDS)})
-    if shield == 0 and (transport.spectrum.x != s.x or transport.spectrum.y != s.y
-                        or transport.spectrum.bin_edges != s.bin_edges):
-        raise ValueError("Zero-shield energy identity failed.")
+    if shield == 0:
+        identity = ("x", "y", "bin_edges", "ordinate_basis", "x_unit", "y_unit", "axis_kind", "quantity")
+        if any(getattr(transport.spectrum, k) != getattr(s, k) for k in identity):
+            raise ValueError("Zero-shield energy identity failed.")
+    for spectrum in (transport.spectrum, let.spectrum):
+        fixed = ("source", "particle", "species", "angular_basis", "temporal_basis",
+                 "assessment_mode", "mission_duration_s")
+        if (spectrum.location is not SpectrumLocation.BEHIND_SHIELD
+                or spectrum.shielding != ShieldingDescriptor("Al", shield)
+                or any(getattr(spectrum, k) != getattr(s, k) for k in fixed)
+                or not set(s.incomplete_reasons).issubset(spectrum.incomplete_reasons)):
+            raise ValueError("CATIMA transport metadata or source limitations changed.")
+    if (s.particle is not Particle.HZE or let.spectrum.let_role is not LetSpectrumRole.HZE_SPECIES
+            or let.ledger.below_let_window_integral or let.ledger.above_let_window_integral
+            or abs(fsum(counts) - let.ledger.mapped_integral) > 1e-12 * let.ledger.mapped_integral):
+        raise ValueError("Full-window HZE LET histogram does not preserve the mapped measure.")
     return {"status": "INCOMPLETE", "missing_pair": False, "values": metrics,
             "energy_balance_residual": transport.ledger.balance_residual,
             "let_balance_residual": let.ledger.balance_residual,
             "zero_energy_identity": True if shield == 0 else None,
+            "metadata_verified": True,
             "source_mass_parameter_u": _mass(s), "dataset_ref": table.dataset_ref,
             "reasons": list(dict.fromkeys((*transport.spectrum.incomplete_reasons,
                                            *let.spectrum.incomplete_reasons)))}
@@ -546,16 +565,17 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         for quantity, metric in row["metrics"].items():
             transitions[metric["zero_status"]] += 1
-            value = metric["absolute_relative_to_previous_positive"]
+            value = metric["absolute_relative_to_refined_positive"]
             if value is not None:
                 defined.append(value)
-                if worst is None or value > worst["absolute_relative_to_previous_positive"]:
+                if worst is None or value > worst["absolute_relative_to_refined_positive"]:
                     worst = {**{k: v for k, v in row.items() if k != "metrics"},
                              "quantity": quantity, **metric}
     return {"defined_metric_count": len(defined), "at_or_above_one_percent": sum(v >= .01 for v in defined),
-            "zero_status_counts": dict(transitions), "worst_previous_positive": worst,
+            "zero_status_counts": dict(transitions), "worst_refined_positive": worst,
             "all_defined_metrics_strictly_below_one_percent": bool(defined) and all(v < .01 for v in defined),
             "all_comparable_nonzero_metrics_pass": (bool(defined) and all(v < .01 for v in defined)
+                                                     and transitions["positive_to_zero"] == 0
                                                      and transitions["zero_to_positive"] == 0),
             "missing_case_count": sum(r["metrics"] is None for r in rows),
             "normative_export_allowed": False}
@@ -689,6 +709,7 @@ def run_source_grid_matrix(
             "bundle_sha256": expected_sha256, "stopping_points_per_decade": 100,
             "implementation_and_input_sha256": before,
             "external_source_states": external, "scenarios": scenarios,
+            "comparison_metric": "abs(previous-refined)/refined; both zero unscored, one zero fails",
             "hze_comparison_summary": _summary(all_comparisons),
             "hze_metric_group_summaries": _group_summaries(all_comparisons),
             "let_thresholds_mev_cm2_mg": list(LET_THRESHOLDS),

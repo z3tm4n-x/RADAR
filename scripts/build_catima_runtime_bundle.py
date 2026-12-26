@@ -1,9 +1,8 @@
 """Package an authenticated full-roster CATIMA base with one-sided threshold data.
 
-Run only under the retained CPython 3.12/native wheel. The 100/200-per-decade
-base is reused, not regenerated or joined to SRIM. Only 168 exact-threshold
-rechecks and 168 right-limit samples are new native evaluations. Existing raw
-reports and their historical hashes remain unchanged.
+Run under the retained CPython 3.12/native wheel. Replay every stopping
+component against the pinned base and both sides of the radiative threshold.
+Existing raw reports and their historical hashes remain unchanged.
 """
 from __future__ import annotations
 
@@ -20,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import build_stopping_mass_manifest as manifest_builder  # noqa: E402
 import generate_catima_candidate as native  # noqa: E402
 import validate_parameterized_stopping as prior  # noqa: E402
 from radar.shielding import catima_dataset as data  # noqa: E402
@@ -31,6 +31,19 @@ IMPLEMENTATION_PATHS = (
     "scripts/generate_parameterized_stopping.py", "scripts/validate_parameterized_stopping.py",
     "src/radar/shielding/catima_dataset.py", "src/radar/shielding/catima_hze.py",
 )
+# SHA256 of each 2026-12-01 runtime bundle serialized without generator_sha256.
+# The current verifier must identify itself, not claim to be the old code.
+CONTENT_SHA256 = {
+    100: "8e5758827227070b38ae923738075d39fcfb51056b66cf458b78c43e731d32e3",
+    200: "6aef487f72cd77426d0e7c515e6afd657de409ef09ecf1056e09f153581a3e0a",
+}
+# Reviewed source updates since the mass campaign, in addition to the files
+# pinned by its manifest. This is not a blanket exemption for Python files.
+REVIEWED_SOURCE_SHA256 = {
+    "src/radar/gcr/parameters.py": "873176295cf32337d051ae6f77cab6d72c0b1df30b80fca7c58e080dd78ff8da",
+    "src/radar/sep/hze_spectrum.py": "b404090b09f581725398587ecbf91fd3d218f8665e76b80a1629d101a9531196",
+    "src/radar/data/integrity.py": "5147b4c3fdeff50b3c071db2802df867b9f5b790560193ff7db0724754e5834c",
+}
 
 
 def sha256(path: Path) -> str:
@@ -38,7 +51,57 @@ def sha256(path: Path) -> str:
 
 
 def _implementation_hashes() -> dict[str, str]:
-    return {path: sha256(ROOT / path) for path in IMPLEMENTATION_PATHS}
+    return {**manifest_builder._source_hashes(),
+            **{path: sha256(ROOT / path) for path in IMPLEMENTATION_PATHS}}
+
+
+def _serialize(report: dict[str, Any]) -> bytes:
+    return (json.dumps(report, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                       separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _verify_content(report: dict[str, Any]) -> str:
+    payload = _serialize({k: v for k, v in report.items() if k != "generator_sha256"})
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != CONTENT_SHA256[report["points_per_decade"]]:
+        raise ValueError("CATIMA runtime content differs from the frozen reference.")
+    return digest
+
+
+def _verify_manifest(raw: dict[str, Any]) -> dict[str, Any]:
+    """Authenticate the archived experiment; rebuild the *current* OST mass inventory."""
+    # Never follow absolute workstation paths recorded in historical files.
+    archive = ROOT / "outputs" / "stopping_mass_manifest_20261031.json"
+    candidate = ROOT / "outputs" / "ion_stopping_candidate_r3_200_20261031.json"
+    payload = archive.read_bytes()
+    if (raw["manifest_sha256"] != data.MANIFEST_SHA256
+            or hashlib.sha256(payload).hexdigest() != data.MANIFEST_SHA256):
+        raise ValueError("Retained mass manifest SHA256 mismatch.")
+    saved: dict[str, Any] = json.loads(
+        payload, object_pairs_hook=data.unique_object, parse_constant=data.reject_constant,
+    )
+    data._exact(raw["manifest"], saved, "embedded mass manifest")
+    current = manifest_builder.build_manifest(
+        candidate, expected_candidate_sha256=saved["candidate_expected_sha256"],
+    )
+    # Only location and the before/after hashes of source files are historical.
+    # Compare every other field, including zero species, A/Q, flags and pilot IDs.
+    for fields in (saved, current):
+        pins = fields["source_files_sha256_before"]
+        data._hash_map(pins)
+        data._exact(fields["source_files_sha256_after"], pins, "stable source inventory")
+    archived = saved["source_files_sha256_before"]
+    live = current["source_files_sha256_before"]
+    if archived.keys() != live.keys():
+        raise ValueError("Mass inventory source file set changed.")
+    for path, digest in live.items():
+        if digest not in (archived[path], REVIEWED_SOURCE_SHA256.get(path)):
+            raise ValueError(f"Unreviewed mass inventory source: {path}")
+    historical = {"candidate_path", "source_files_sha256_before", "source_files_sha256_after"}
+    data._exact({k: v for k, v in current.items() if k not in historical},
+                {k: v for k, v in saved.items() if k not in historical}, "current OST mass inventory")
+    data._exact(saved["projectiles"], data.current_projectiles(), "base/current roster")
+    return saved
 
 
 def read_base(path: Path, *, points_per_decade: int) -> dict[str, Any]:
@@ -63,11 +126,7 @@ def read_base(path: Path, *, points_per_decade: int) -> dict[str, Any]:
     data._exact(raw["range_origin_energy_mev_per_nucleon"], .001, "historical range origin")
     data._exact(raw["source_pins"], data.SOURCE_PINS, "raw source pins")
     data._exact(raw["backend_info_literal"], "CATIMA version = 1.7\n", "raw literal backend")
-    # This reconstructs source masses/membership and validates the manifest's
-    # own selected source files. It does NOT compare all historical production
-    # hashes to current source; ordinary code evolution is not data corruption.
-    _, manifest = prior._manifest(raw)
-    data._exact(manifest["projectiles"], data.current_projectiles(), "base/current roster")
+    manifest = _verify_manifest(raw)
     datasets = prior._object(raw["datasets"], set(prior._POLICIES), "raw datasets")
     dataset = prior._object(datasets[data.SOURCE_POLICY], prior._DATASET_FIELDS, "source dataset")
     data._exact(dataset["mass_policy"], data.SOURCE_POLICY, "source mass policy")
@@ -141,7 +200,10 @@ def build_bundle(raw: dict[str, Any], backend: Any) -> dict[str, Any]:
                 if (historical.z != ion["z"] or historical.mass_parameter_u != ion["mass_parameter_u"]
                         or historical.material_z != material_z or historical.energy_mev_per_nucleon != energy):
                     raise ValueError("Changed retained source/material/grid identity.")
-                row = CatimaStoppingRow(**{key: value[key] for key in data.ROW_FIELDS})
+                row = _sample(backend, ion=ion, material=materials[material_z], material_z=material_z,
+                              energy=energy, config=config, nonrad_config=nonrad)
+                if row != CatimaStoppingRow(**{key: value[key] for key in data.ROW_FIELDS}):
+                    raise ValueError(f"Native CATIMA mismatch at Z={row.z}, target={material_z}, E={energy}.")
                 rows.append(asdict(row))
                 if energy == data.THRESHOLD:
                     threshold[ion["z"], material_z] = row
@@ -198,18 +260,18 @@ def main(argv: list[str] | None = None) -> int:
     backend = native.load_backend()
     report = build_bundle(raw, backend)
     data.validate_bundle_content(report)
+    _verify_manifest(raw)
     if (source_before != native.verify_sources() or implementation_before != _implementation_hashes()
+            or report["generator_sha256"] != implementation_before
             or sha256(base) != data.BASE_SHA256[args.points_per_decade]):
         raise ValueError("Generator/source/base changed during sampling; no bundle written.")
-    # Recheck source/mass manifest after sampling without comparing historical
-    # application code to current code or touching the retained source report.
-    prior._manifest(raw)
-    payload = (json.dumps(report, ensure_ascii=False, allow_nan=False, sort_keys=True,
-                          separators=(",", ":")) + "\n").encode("utf-8")
+    content_sha256 = _verify_content(report)
+    payload = _serialize(report)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("xb") as stream:
         stream.write(payload)
     print(json.dumps({"output": str(args.output), "sha256": hashlib.sha256(payload).hexdigest(),
+                      "content_sha256": content_sha256,
                       "ions": len(report["projectiles"]), "rows": len(report["rows"]),
                       "generation_checks": report["generation_checks"], "normative_export_allowed": False}))
     return 0
