@@ -258,7 +258,7 @@ def _gost_gamma_alpha(z: int) -> tuple[float, float]:
     if 3 <= z <= 5:
         return 3.06, 4.00
 
-    return 2.70, 4.00
+    return 2.70, 3.60
 
 
 def get_gost_gcr_ion_parameters() -> dict[str, GcrIonParameters]:

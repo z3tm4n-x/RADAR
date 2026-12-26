@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import isfinite
+from math import isfinite, nextafter
 from typing import Final
 
+from radar.core.constants import GCR_PRODUCTION_LAST_CENTER_MEV_PER_NUCLEON
 from radar.core.profiles import GOST_GCR_DOCUMENT, OST_134_1044_2007_DOCUMENT
 from radar.core.spectra import ModelReference, ParticleSpecies, Spectrum1D, TransformationStep
 from radar.core.types import (
@@ -21,6 +23,9 @@ from radar.core.types import (
 )
 from radar.core.units import Unit
 from radar.gcr.components import (
+    GOST_MAIN_MAX_MEV_PER_NUCLEON,
+    GOST_MAIN_MIN_MEV_PER_NUCLEON,
+    GOST_REST_ENERGY_GEV,
     GostGcrSolarState,
     OstGcrSolarState,
     gost_main_gcr_differential_flux_directional_m2_s_sr_gev,
@@ -56,11 +61,15 @@ GCR_AKL_COMPONENT: Final[str] = "akl"
 GCR_TOTAL_COMPONENT: Final[str] = "total"
 
 OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v4"
-GOST_GCR_SOURCE_VERSION: Final[str] = "gost_gcr_draft_main_plus_ost_appendix_v_v2"
+GOST_GCR_SOURCE_VERSION: Final[str] = "gost_r_25645_150_2025_main_plus_ost_appendix_v_v3"
 GCR_WOLF_DATASET_REF: Final[str] = "ost_134_1044_2007/table_g_1_wolf_numbers.csv"
-GOST_GCR_DRAFT_INCOMPLETE_REASON: Final[str] = (
-    "GOST GCR source parameters were transcribed from a supplied draft whose "
-    "publication status has not been established"
+GOST_GCR_HYBRID_INCOMPLETE_REASON: Final[str] = (
+    "Experimental GOST R 25645.150-2025 main spectrum with OST NEK/AKL; "
+    "the combined model and solar inputs are not qualified"
+)
+GOST_GCR_PARTIAL_LOW_ENERGY_REASON: Final[str] = (
+    "Below 10 MeV/nucleon the GOST main component is undefined; "
+    "the source total there contains only OST NEK and AKL"
 )
 OST_NEK_HE_BC_INCOMPLETE_REASON: Final[str] = (
     "OST NEK helium b_c is pending an isolated COSRAD comparison; the printed "
@@ -151,8 +160,13 @@ class GcrIonSourceSpectra:
                 msg = "GCR source spectrum quantity must be differential flux."
                 raise ValueError(msg)
 
-            if spectrum.x != expected_grid:
-                msg = "GCR source spectrum components must share the same energy grid."
+            grid = expected_grid
+            if spectrum is self.main and self.total.model == _component_model_name(
+                model=GOST_GCR_SOURCE_SPECTRA_MODEL, symbol=self.symbol, component=GCR_TOTAL_COMPONENT,
+            ):
+                grid = expected_grid[bisect_left(expected_grid, GOST_MAIN_MIN_MEV_PER_NUCLEON):]
+            if spectrum.x != grid:
+                msg = "GCR source spectrum components must share the same energy grid on their domain."
                 raise ValueError(msg)
 
 
@@ -384,6 +398,23 @@ def _select_ion_parameters(
     return tuple(selected)
 
 
+def _gost_source_grid(grid: tuple[float, ...]) -> tuple[float, ...]:
+    """Resolve the GOST lower discontinuity without a fictitious interpolation ramp."""
+
+    lower, upper = GOST_MAIN_MIN_MEV_PER_NUCLEON, GOST_MAIN_MAX_MEV_PER_NUCLEON
+    if grid[-1] < lower or grid[-1] > upper:
+        raise ValueError("GOST main GCR needs a final energy in [10, 100000] MeV/nucleon.")
+    if grid[0] < lower:
+        # A partial sum on the left and a full sum on the right, with no
+        # representable energy between them. Never use these as output bin centres.
+        grid = tuple(sorted({*grid, nextafter(lower, 0.0), lower}))
+    if GCR_PRODUCTION_LAST_CENTER_MEV_PER_NUCLEON <= grid[-1] < upper:
+        # The production integral extends to 100 GeV/A. Evaluate its endpoint
+        # instead of continuing the last centre's fitted slope up to the edge.
+        grid = (*grid, upper)
+    return grid
+
+
 def _gost_main_values(
     *,
     energy_grid_mev_per_nucleon: tuple[float, ...],
@@ -555,10 +586,15 @@ def _build_ion_source_spectra(
     incomplete_reasons: tuple[str, ...],
 ) -> GcrIonSourceSpectra:
     particle = _particle_for_z(parameters.z)
-    total_values = _total_values(
+    main_start = (
+        bisect_left(energy_grid_mev_per_nucleon, GOST_MAIN_MIN_MEV_PER_NUCLEON)
+        if model == GOST_GCR_SOURCE_SPECTRA_MODEL else 0
+    )
+    partial = tuple(nek_values[i] + akl_values[i] for i in range(main_start))
+    total_values = partial + _total_values(
         main_values=main_values,
-        nek_values=nek_values,
-        akl_values=akl_values,
+        nek_values=nek_values[main_start:],
+        akl_values=akl_values[main_start:],
     )
     akl_reasons, akl_metadata = _akl_method_provenance(
         parameters=akl_parameters,
@@ -572,14 +608,19 @@ def _build_ion_source_spectra(
             ("ost_v1_main_conversion_to_omni_cm2_per_mev", "4*pi*1e-7"),
         )
         if model == OST_GCR_SOURCE_SPECTRA_MODEL
-        else ()
+        else (
+            ("gost_main_document", "GOST R 25645.150-2025, 5.9-5.15"),
+            ("gost_main_rest_energy_gev", str(GOST_REST_ENERGY_GEV)),
+            ("gost_main_alpha", str(parameters.alpha)),
+            ("gost_main_energy_mev_per_nucleon", "[10,100000]"),
+        )
     )
 
     return GcrIonSourceSpectra(
         symbol=parameters.symbol,
         z=parameters.z,
         main=_make_spectrum(
-            energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
+            energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon[main_start:],
             values=main_values,
             particle=particle,
             parameters=parameters,
@@ -637,7 +678,10 @@ def _build_ion_source_spectra(
             version=version,
             document_refs=document_refs,
             completeness=akl_completeness,
-            incomplete_reasons=combined_akl_reasons,
+            incomplete_reasons=(
+                (*combined_akl_reasons, GOST_GCR_PARTIAL_LOW_ENERGY_REASON)
+                if main_start else combined_akl_reasons
+            ),
             additional_transformation_parameters=(*main_metadata, *akl_metadata),
             model=_component_model_name(
                 model=model,
@@ -668,6 +712,9 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
     """
 
     _validate_energy_grid(energy_grid_mev_per_nucleon)
+    energy_grid_mev_per_nucleon = _gost_source_grid(energy_grid_mev_per_nucleon)
+    start = bisect_left(energy_grid_mev_per_nucleon, GOST_MAIN_MIN_MEV_PER_NUCLEON)
+    main_grid = energy_grid_mev_per_nucleon[start:]
     _validate_non_negative_finite(
         value=nek_wolf_number,
         name="GCR NEK Wolf number",
@@ -685,7 +732,7 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
         symbols=symbols,
     ):
         main_values = _gost_main_values(
-            energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
+            energy_grid_mev_per_nucleon=main_grid,
             parameters=parameters,
             solar_state=solar_state,
         )
@@ -712,7 +759,7 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
                 version=version,
                 document_refs=document_refs,
                 completeness=SpectrumCompleteness.INCOMPLETE,
-                incomplete_reasons=(GOST_GCR_DRAFT_INCOMPLETE_REASON,),
+                incomplete_reasons=(GOST_GCR_HYBRID_INCOMPLETE_REASON,),
             )
         )
 
@@ -802,7 +849,8 @@ __all__ = [
     "GCR_SOURCE_SPECTRA_UNITS_NOTE",
     "GCR_TOTAL_COMPONENT",
     "GCR_WOLF_DATASET_REF",
-    "GOST_GCR_DRAFT_INCOMPLETE_REASON",
+    "GOST_GCR_HYBRID_INCOMPLETE_REASON",
+    "GOST_GCR_PARTIAL_LOW_ENERGY_REASON",
     "OST_NEK_HE_BC_INCOMPLETE_REASON",
     "OST_AKL_CONVENTIONS_INCOMPLETE_REASON",
     "OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON",

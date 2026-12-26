@@ -1,5 +1,11 @@
 # GCR source and shielding energy-domain contract
 
+**Scope (2026-12-26):** The production-grid rules below refer to OST.
+For [GOST R 25645.150-2025 main v3](standards_review.md#gost-gcr-v3)
+the source interval is 10–100,000 MeV/nucleon, including both endpoints.
+Below 10 only the partial OST NEK/AKL sum is available. The limit does
+not apply to exit energies in aluminium.
+
 **Version note (2026-12-02):** Numerical percentages below predate the
 [OST main GCR normalization fix](ost_main_gcr_normalization.md#открытая-проверка-нижней-границы).
 With source v4 the lower-bound extension is not below 1% for the external

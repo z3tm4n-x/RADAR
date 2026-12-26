@@ -37,6 +37,7 @@ from radar.gcr.model import (
     GcrModelInput,
     GcrModelProtocol,
     GcrModelResult,
+    GostGcrModel,
     OstGcrModel,
     gcr_source_energy_domain_reasons,
     validate_gcr_energy_spectrum,
@@ -153,7 +154,7 @@ def _apply_normative_source_domain_contract(
 
     reasons_by_index: dict[int, list[str]] = {}
     for index, product in enumerate(result.products):
-        reasons = list(gcr_source_energy_domain_reasons(product.spectrum))
+        reasons = list(gcr_source_energy_domain_reasons(product.spectrum, model_family=model_family))
         if reasons:
             reasons_by_index[index] = reasons
 
@@ -518,7 +519,7 @@ def calculate_gcr_pipeline(
     hze_transport: HzeTransportOptions | None = None,
     proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> GcrPipelineResult:
-    """Calculate GCR spectra; event-aware OST uses its declared base grid for proton output bins.
+    """Keep source discontinuity brackets out of the proton output bins.
 
     Explicit caller centres take precedence. This changes only positive-shield
     proton output representation, never source samples or zero-shield identity.
@@ -526,7 +527,10 @@ def calculate_gcr_pipeline(
     """
 
     proton_output_grid = proton_output_energy_centers_mev
-    if proton_output_grid is None and isinstance(gcr_model, OstGcrModel) and gcr_model.lag_boundary_grid:
+    if proton_output_grid is None and (
+        isinstance(gcr_model, GostGcrModel)
+        or (isinstance(gcr_model, OstGcrModel) and gcr_model.lag_boundary_grid)
+    ):
         proton_output_grid = gcr_model.energy_grid_mev_per_nucleon
     validate_proton_output_energy_centers(proton_output_grid)
     output_grid_kwargs: _GcrProtonGridKwargs = {}

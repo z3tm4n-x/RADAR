@@ -5,6 +5,8 @@ git snapshots with the fixed inputs below. For OST main the reference is
 56f078d53a4605bd22b1ffeac5ac7c8ab2599760 (before the area-unit regression);
 for the components this fix must not change it is
 aabdde625f35f0cf14a2c35eb11d32f0176f31a8 (before this fix).
+The GOST main controls use Tables 1–2 and sections 5.9–5.15 of
+GOST R 25645.150-2025 (E0 = 0.938 GeV, alpha(C) = 3.60), not the old snapshots.
 The H/OST values were also checked by a separate 55-digit Decimal
 evaluation of Appendix V.1 with the historical m^-2 -> cm^-2 conversion.
 These values check software history and units, not absolute physical accuracy.
@@ -64,16 +66,16 @@ _MAIN = {
         4.370795478326467e-8,
     ),
     ("gost", "H"): (
-        6.072597186643914e-5,
-        1.132425909940919e-3,
-        1.384839418682922e-3,
-        2.557393166470194e-5,
+        6.074281032412336e-5,
+        1.132875320168958e-3,
+        1.3852471896549474e-3,
+        2.5575597967051978e-5,
     ),
     ("gost", "C"): (
-        2.486874314938960e-7,
-        3.372569119284351e-6,
-        2.801802293571335e-6,
-        4.358828307596982e-8,
+        5.388261298107438e-7,
+        4.737130202197496e-6,
+        2.956446866394076e-6,
+        4.365554431663412e-8,
     ),
 }
 _NEK = {

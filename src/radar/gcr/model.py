@@ -31,6 +31,8 @@ from radar.core.types import (
 )
 from radar.core.units import Unit
 from radar.gcr.components import (
+    GOST_MAIN_MAX_MEV_PER_NUCLEON,
+    GOST_MAIN_MIN_MEV_PER_NUCLEON,
     GostGcrSolarState,
     GostWolfVersion,
     OstGcrSolarState,
@@ -40,6 +42,7 @@ from radar.gcr.kinematics import gcr_rigidity_gv_from_mev_per_nucleon
 from radar.gcr.parameters import GCR_ELEMENT_SYMBOLS, GcrIonParameters
 from radar.gcr.products import GcrFluxTimeBin, calculate_gcr_mission_products
 from radar.gcr.source_spectra import (
+    GOST_GCR_SOURCE_SPECTRA_MODEL,
     GOST_GCR_SOURCE_VERSION,
     OST_GCR_SOURCE_VERSION,
     GcrIonSourceSpectra,
@@ -80,14 +83,24 @@ def _energy_mev_per_nucleon(value: float, unit: Unit) -> float:
     return value
 
 
-def gcr_source_energy_domain_reasons(spectrum: Spectrum1D) -> tuple[str, ...]:
-    """Return explicit reasons why a source grid cannot support OST production."""
+def gcr_source_energy_domain_reasons(
+    spectrum: Spectrum1D, *, model_family: SourceModelFamily = SourceModelFamily.OST_134_1044_2007,
+) -> tuple[str, ...]:
+    """Check the selected source's energy coverage, not the outgoing energy in Al."""
 
     lower_bound = _energy_mev_per_nucleon(spectrum.x[0], spectrum.x_unit)
     upper_bound = _energy_mev_per_nucleon(spectrum.x[-1], spectrum.x_unit)
     species = spectrum.species
     symbol = "unspecified" if species is None else species.symbol
     reasons: list[str] = []
+
+    if model_family is SourceModelFamily.GOST_GCR:
+        if lower_bound > GOST_MAIN_MIN_MEV_PER_NUCLEON or upper_bound != GOST_MAIN_MAX_MEV_PER_NUCLEON:
+            reasons.append(
+                f"{GCR_SOURCE_DOMAIN_REASON_PREFIX}: {symbol} GOST main requires "
+                f"10 to 100000 MeV/nucleon, got {lower_bound:.17g} to {upper_bound:.17g}"
+            )
+        return tuple(reasons)
 
     if lower_bound > GCR_PRODUCTION_FIRST_CENTER_MEV_PER_NUCLEON:
         reasons.append(
@@ -121,6 +134,18 @@ def _apply_source_energy_domain_contract(
 ) -> GcrSourceSpectra:
     ions: list[GcrIonSourceSpectra] = []
     for ion in source_spectra.ions:
+        if source_spectra.model == GOST_GCR_SOURCE_SPECTRA_MODEL:
+            reasons = gcr_source_energy_domain_reasons(
+                ion.main, model_family=SourceModelFamily.GOST_GCR,
+            )
+            if reasons:
+                ion = replace(
+                    ion,
+                    main=mark_spectrum_incomplete(ion.main, *reasons),
+                    total=mark_spectrum_incomplete(ion.total, *reasons),
+                )
+            ions.append(ion)
+            continue
         reasons = gcr_source_energy_domain_reasons(ion.total)
         if not reasons:
             ions.append(ion)
@@ -898,7 +923,7 @@ class OstGcrModel:
 
 @dataclass(frozen=True)
 class GostGcrModel:
-    """Normative GOST GCR model outside the magnetosphere.
+    """Experimental GOST/OST GCR model outside the magnetosphere.
 
     The main GCR component uses the GOST formula. The low-energy NEK and AKL
     components use OST Appendix V.

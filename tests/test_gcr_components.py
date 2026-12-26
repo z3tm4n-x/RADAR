@@ -48,13 +48,9 @@ def test_gost_main_gcr_formula_matches_manual_calculation() -> None:
     parameters = get_gost_gcr_ion_parameters()["H"]
     state = GostGcrSolarState(wolf_number=70.0, wolf_version="1.0")
     energy_gev = 1.0
-    energy_mev = 1000.0
-
-    rigidity = gcr_rigidity_gv_from_mev_per_nucleon(
-        kinetic_energy_mev_per_nucleon=energy_mev,
-        mass_to_charge=parameters.mass_to_charge,
-    )
-    beta = gcr_beta_from_mev_per_nucleon(energy_mev)
+    momentum = (energy_gev * (energy_gev + 2 * 0.938)) ** 0.5
+    rigidity = momentum * parameters.mass_to_charge
+    beta = momentum / (energy_gev + 0.938)
     rho = GOST_MODULATION_BASE_GV + 70.0 * GOST_WOLF_1_MODULATION_SLOPE_GV
     phi0 = parameters.c * beta**parameters.alpha * rigidity ** (-parameters.gamma)
     modulation = (rigidity / (rigidity + rho)) ** GOST_MODULATION_EXPONENT

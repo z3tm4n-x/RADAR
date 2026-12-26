@@ -388,6 +388,33 @@ def test_gcr_pipeline_rejects_model_family_mismatched_profile() -> None:
             gcr_model=_gcr_model(),
         )
 
+@pytest.mark.parametrize("mode", (AssessmentMode.PEAK, AssessmentMode.CUMULATIVE))
+def test_gost_main_boundary_is_not_an_exit_cutoff(mode: AssessmentMode) -> None:
+    from radar.gcr.model import GostGcrModel
+    from radar.gcr.source_spectra import GOST_GCR_PARTIAL_LOW_ENERGY_REASON
+
+    peak = mode is AssessmentMode.PEAK
+    cfg = CalculationConfig(
+        mission=MissionConfig(launch_year=2026, lifetime_years=1),
+        orbit=OrbitConfig.circular(altitude_km=35_786.0, inclination_deg=0.0),
+        shielding=ShieldingConfig(thicknesses_g_cm2=(0.1,)),
+        methodology=MethodologyConfig(profile=MethodologyProfile.OST_WITH_GOST_GCR),
+        assessment_mode=mode,
+        dose_quantity=DoseQuantity.DOSE_RATE if peak else DoseQuantity.ACCUMULATED_DOSE,
+        dose_unit=Unit.RAD_PER_SECOND if peak else Unit.RAD,
+    )
+    model = GostGcrModel(symbols=("H", "He", "C"))
+    result = calculate_gcr_pipeline(config=cfg, gcr_model=model)
+    assert len(result.shielded_products) == 3
+    for product in (*result.source_products, *result.on_orbit_products, *result.shielded_products):
+        assert GOST_GCR_PARTIAL_LOW_ENERGY_REASON in product.spectrum.incomplete_reasons
+    for product in result.shielded_products:
+        spectrum = product.spectrum
+        if spectrum.particle is Particle.PROTON:
+            assert spectrum.x == model.energy_grid_mev_per_nucleon
+        assert any(y > 0 for x, y in zip(spectrum.x, spectrum.y, strict=True) if x < 10)
+
+
 def test_gcr_pipeline_accepts_gost_gcr_model_for_gost_profile() -> None:
     from radar.core.types import RadiationProductKind
     from radar.gcr.model import GostGcrModel

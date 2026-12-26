@@ -29,6 +29,8 @@ from radar.gcr.parameters import (
     get_ost_nek_parameter,
 )
 from radar.gcr.source_spectra import (
+    GOST_GCR_HYBRID_INCOMPLETE_REASON,
+    GOST_GCR_PARTIAL_LOW_ENERGY_REASON,
     GCR_SOURCE_SPECTRA_UNITS_NOTE,
     GOST_GCR_SOURCE_SPECTRA_MODEL,
     OST_AKL_CONVENTIONS_INCOMPLETE_REASON,
@@ -125,8 +127,39 @@ def test_gost_gcr_source_spectra_build_total_proton_from_main_and_nek() -> None:
     )
 
 
+@pytest.mark.parametrize("grid", [(5.0, 20.0), (5.0, 10.0, 20.0)])
+def test_gost_low_energy_is_partial_without_interpolation_of_main(grid: tuple[float, ...]) -> None:
+    from math import nextafter
+
+    from radar.core.spectrum_ops import integrate_differential_spectrum_finite_upper_bound
+
+    result = calculate_gost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=grid, solar_state=_gost_state(),
+        nek_wolf_number=70.0, akl_years_from_cycle_start=2.0, symbols=("H", "He", "C"),
+    )
+    for ion in result.ions:
+        assert ion.main.x == (10.0, 20.0)
+        assert ion.nek.x == ion.akl.x == ion.total.x == (5.0, nextafter(10.0, 0.0), 10.0, 20.0)
+        assert ion.total.completeness is SpectrumCompleteness.INCOMPLETE
+        assert GOST_GCR_PARTIAL_LOW_ENERGY_REASON in ion.total.incomplete_reasons
+        for component in (ion.main, ion.nek, ion.akl):
+            assert GOST_GCR_PARTIAL_LOW_ENERGY_REASON not in component.incomplete_reasons
+        below = tuple(n + a for n, a in zip(ion.nek.y[:2], ion.akl.y[:2], strict=True))
+        assert ion.total.y[:2] == below
+        assert below[0] > 0
+        assert ion.total.y[2] == ion.main.y[0] + ion.nek.y[2] + ion.akl.y[2]
+        # A single node at 10 would leak the main term across the preceding interval.
+        integral = integrate_differential_spectrum_finite_upper_bound(
+            energies=ion.total.x, differential_values=ion.total.y, upper_energy_bound=20.0,
+        )
+        partial = integrate_differential_spectrum_finite_upper_bound(
+            energies=ion.total.x[:2], differential_values=below, upper_energy_bound=ion.total.x[1],
+        )
+        assert integral[0] - integral[2] == pytest.approx(partial[0], rel=1e-12, abs=0)
+
+
 def test_gost_gcr_source_spectra_include_akl_for_supported_hze_ions() -> None:
-    energy_grid = (5.0, 20.0)
+    energy_grid = (10.0, 20.0)
     nek_wolf = 70.0
     akl_time = 2.0
     result = calculate_gost_gcr_source_spectra_outside_magnetosphere(
@@ -396,8 +429,7 @@ def test_no_akl_contribution_has_no_akl_assumption_blocker(time: float) -> None:
             )
 
 
-def test_experimental_gost_retains_draft_reason_and_localizes_akl_reasons() -> None:
-    from radar.gcr.source_spectra import GOST_GCR_DRAFT_INCOMPLETE_REASON
+def test_experimental_gost_retains_hybrid_reason_and_localizes_akl_reasons() -> None:
 
     result = calculate_gost_gcr_source_spectra_outside_magnetosphere(
         energy_grid_mev_per_nucleon=(10.0,),
@@ -408,7 +440,7 @@ def test_experimental_gost_retains_draft_reason_and_localizes_akl_reasons() -> N
     )
     for ion in result.ions:
         for spectrum in ion.all_spectra:
-            assert GOST_GCR_DRAFT_INCOMPLETE_REASON in spectrum.incomplete_reasons
+            assert GOST_GCR_HYBRID_INCOMPLETE_REASON in spectrum.incomplete_reasons
             has_akl = ion.symbol != "H" and spectrum in (ion.akl, ion.total)
             assert (OST_AKL_CONVENTIONS_INCOMPLETE_REASON in spectrum.incomplete_reasons) == has_akl
             assert (OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON in spectrum.incomplete_reasons) == has_akl

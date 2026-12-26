@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import exp, isfinite
+from math import exp, isfinite, sqrt
 from typing import Final, Literal, cast
 
 from radar.gcr.kinematics import (
@@ -16,6 +16,10 @@ from radar.gcr.parameters import AklParameters, GcrIonParameters, NekParameters
 
 GostWolfVersion = Literal["1.0", "2.0"]
 
+# GOST R 25645.150-2025, section 5.14: do not substitute the shared proton mass.
+GOST_REST_ENERGY_GEV: Final[float] = 0.938
+GOST_MAIN_MIN_MEV_PER_NUCLEON: Final[float] = 10.0
+GOST_MAIN_MAX_MEV_PER_NUCLEON: Final[float] = 100_000.0
 GOST_MODULATION_BASE_GV: Final[float] = 0.379
 GOST_WOLF_1_MODULATION_SLOPE_GV: Final[float] = 6.2e-3
 GOST_WOLF_2_MODULATION_SLOPE_GV: Final[float] = 4.4e-3
@@ -199,13 +203,16 @@ def gost_main_gcr_differential_flux_directional_m2_s_sr_gev(
         m^-2 s^-1 sr^-1 (GeV/nucleon)^-1
     """
 
+    energy = kinetic_energy_gev_per_nucleon
+    _validate_positive_finite(value=energy, name="GOST main GCR energy")
+    if not GOST_MAIN_MIN_MEV_PER_NUCLEON / 1000 <= energy <= GOST_MAIN_MAX_MEV_PER_NUCLEON / 1000:
+        raise ValueError("GOST main GCR requires 0.01 to 100 GeV/nucleon inclusive.")
     if parameters.c == 0.0:
         return 0.0
 
-    rigidity_gv, beta = _rigidity_beta_from_gev(
-        kinetic_energy_gev_per_nucleon=kinetic_energy_gev_per_nucleon,
-        mass_to_charge=parameters.mass_to_charge,
-    )
+    momentum = sqrt(energy * (energy + 2.0 * GOST_REST_ENERGY_GEV))
+    rigidity_gv = momentum * parameters.mass_to_charge
+    beta = momentum / (energy + GOST_REST_ENERGY_GEV)
     rho_gv = gost_modulation_potential_gv(solar_state)
 
     phi0 = parameters.c * beta**parameters.alpha * rigidity_gv ** (-parameters.gamma)
@@ -449,6 +456,9 @@ def ost_akl_differential_flux_directional_cm2_s_sr_mev(
 
 
 __all__ = [
+    "GOST_MAIN_MAX_MEV_PER_NUCLEON",
+    "GOST_MAIN_MIN_MEV_PER_NUCLEON",
+    "GOST_REST_ENERGY_GEV",
     "GOST_MODULATION_BASE_GV",
     "GOST_MODULATION_EXPONENT",
     "GOST_WOLF_1_MODULATION_SLOPE_GV",

@@ -66,13 +66,13 @@ def _fail_expensive(*args: object, **kwargs: object) -> NoReturn:
         ("event", OTHER_GRID, OTHER_GRID),
         ("ost", None, None),
         ("ost", OTHER_GRID, OTHER_GRID),
-        ("gost", None, None),
+        ("gost", None, BASE_GRID),
         ("gost", OTHER_GRID, OTHER_GRID),
         ("static", None, None),
         ("static", OTHER_GRID, OTHER_GRID),
     ),
 )
-def test_pipeline_grid_selection_is_explicit_or_actual_event_ost_only(
+def test_pipeline_grid_selection_is_explicit_or_actual_discontinuity_model(
     monkeypatch: pytest.MonkeyPatch,
     model_kind: str,
     explicit: tuple[float, ...] | None,
@@ -80,7 +80,7 @@ def test_pipeline_grid_selection_is_explicit_or_actual_event_ost_only(
     native_hze: bool,
     mode: AssessmentMode,
 ) -> None:
-    """Metadata does not opt static/GOST/default models into event-grid routing."""
+    """Metadata does not opt static or ordinary OST models into source-grid routing."""
     kind = (RadiationProductKind.MAXIMUM_FLUX if mode is AssessmentMode.PEAK
             else RadiationProductKind.MISSION_FLUENCE)
     source = replace(

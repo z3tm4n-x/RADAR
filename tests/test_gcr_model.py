@@ -17,6 +17,7 @@ from radar.gcr.components import GostGcrSolarState, OstGcrSolarState, ost_gcr_de
 from radar.gcr.kinematics import gcr_rigidity_gv_from_mev_per_nucleon
 from radar.gcr.model import (
     GCR_MODEL_SECONDS_PER_YEAR,
+    GCR_SOURCE_DOMAIN_REASON_PREFIX,
     OST_GCR_NORMATIVE_ION_ROSTER_REASON_PREFIX,
     GcrModelInput,
     GcrModelProtocol,
@@ -646,6 +647,30 @@ def test_calendar_gcr_products_use_monthly_bins_and_true_time_integral() -> None
 
     assert result.products[5].kind is RadiationProductKind.MISSION_FLUENCE
     assert result.products[5].spectrum.quantity is SpectrumQuantity.INTEGRAL_FLUENCE
+
+
+@pytest.mark.parametrize("grid", [(1.0, 9.99), (1.0, 100_001.0)])
+def test_gost_model_rejects_missing_or_exceeded_main_domain(grid: tuple[float, ...]) -> None:
+    with pytest.raises(ValueError, match="GOST main GCR"):
+        GostGcrModel(energy_grid_mev_per_nucleon=grid, symbols=("H",))
+
+
+def test_gost_main_coverage_is_independent_of_ost_and_low_energy_components() -> None:
+    def missing_coverage(s: Spectrum1D) -> bool:
+        return any(r.startswith(GCR_SOURCE_DOMAIN_REASON_PREFIX) for r in s.incomplete_reasons)
+
+    default = GostGcrModel(symbols=("C",)).calculate_source_spectra().ion("C")
+    assert default.main.x[0] == 10.0 and default.main.x[-1] == 100_000.0
+    assert default.total.x[0] == default.akl.x[0] == default.nek.x[0] == 1.0
+    assert not missing_coverage(default.main)
+    for grid in ((10.0, 100_000.0), (11.0, 100_000.0), (10.0, 1000.0)):
+        model = GostGcrModel(energy_grid_mev_per_nucleon=grid, symbols=("C",))
+        ion = model.calculate_source_spectra().ion("C")
+        incomplete = grid != (10.0, 100_000.0)
+        assert missing_coverage(ion.main) == missing_coverage(ion.total) == incomplete
+        assert not missing_coverage(ion.nek) and not missing_coverage(ion.akl)
+        assert ion.main.x == grid
+        assert ion.total.completeness is SpectrumCompleteness.INCOMPLETE
 
 
 def test_normative_gcr_models_reject_bad_source_spectrum_configuration() -> None:
