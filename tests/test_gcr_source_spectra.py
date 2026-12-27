@@ -13,7 +13,7 @@ from radar.gcr.components import (
     GostGcrSolarState,
     OstGcrSolarState,
     gost_main_gcr_differential_flux_directional_m2_s_sr_gev,
-    ost_akl_differential_flux_directional_cm2_s_sr_mev,
+    ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
     ost_main_gcr_differential_flux_directional_cm2_s_sr_mev,
     ost_nek_differential_flux_directional_cm2_s_sr_mev,
 )
@@ -196,12 +196,10 @@ def test_gost_gcr_source_spectra_include_akl_for_supported_hze_ions() -> None:
                 wolf_number=nek_wolf,
             )
         )
-        akl = low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
-            ost_akl_differential_flux_directional_cm2_s_sr_mev(
-                kinetic_energy_mev_per_nucleon=energy_mev,
-                parameters=akl_parameters,
-                years_from_cycle_start=akl_time,
-            )
+        akl = ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+            kinetic_energy_mev_per_nucleon=energy_mev,
+            parameters=akl_parameters,
+            years_from_cycle_start=akl_time,
         )
         expected_akl.append(akl)
         expected_total.append(main + nek + akl)
@@ -247,12 +245,10 @@ def test_ost_gcr_source_spectra_build_total_from_ost_main_and_low_energy_compone
                 wolf_number=nek_wolf,
             )
         )
-        akl = low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
-            ost_akl_differential_flux_directional_cm2_s_sr_mev(
-                kinetic_energy_mev_per_nucleon=energy_mev,
-                parameters=akl_parameters,
-                years_from_cycle_start=akl_time,
-            )
+        akl = ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+            kinetic_energy_mev_per_nucleon=energy_mev,
+            parameters=akl_parameters,
+            years_from_cycle_start=akl_time,
         )
         expected_total.append(main + nek + akl)
 
@@ -380,12 +376,16 @@ def test_akl_assumptions_mark_only_akl_and_total_for_contributing_ions(
         assert OST_AKL_CONVENTIONS_INCOMPLETE_REASON in spectrum.incomplete_reasons
         assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in spectrum.incomplete_reasons
         metadata = dict(spectrum.transformation_chain[0].parameters)
-        assert metadata["ost_akl_conventions_status"] == "pending_source_or_reference_comparison"
+        assert metadata["ost_akl_conventions_status"] == "engineering_interpretation"
         assert metadata["ost_akl_printed_flux_units"] == "cm^-2 s^-1 MeV^-1"
         assert metadata["ost_akl_assumed_input_flux_units"] == (
-            "cm^-2 sr^-1 s^-1 (MeV/nucleon)^-1"
+            "cm^-2 s^-1 (MeV/nucleon)^-1"
         )
-        assert metadata["ost_akl_angular_conversion"] == "directional_times_4pi_provisional"
+        assert metadata["ost_akl_angular_conversion"] == "already_omnidirectional"
+        assert metadata["ost_akl_energy_policy"] == "source_grid_without_cutoff"
+        assert metadata["angular_conversion"] == (
+            "already_omnidirectional" if spectrum is ion.akl else "sum_of_omnidirectional_components"
+        )
         assert metadata["ost_akl_assumed_time_unit"] == "years"
         assert metadata["ost_akl_time_policy"] == "engineering_nearest_11y_cycle_boundary_v1"
         assert float(metadata["ost_akl_years_from_cycle_start"]) == time
@@ -394,6 +394,9 @@ def test_akl_assumptions_mark_only_akl_and_total_for_contributing_ions(
         assert float(metadata["ost_akl_gamma"]) == pytest.approx(0.15 - 4.5e-5 * effective**4.6)
         assert metadata["ost_akl_gamma_zeroing_guard_active"] == "false"
     for spectrum in (ion.main, ion.nek):
+        assert dict(spectrum.transformation_chain[0].parameters)["angular_conversion"] == (
+            "directional_times_4pi"
+        )
         assert OST_AKL_CONVENTIONS_INCOMPLETE_REASON not in spectrum.incomplete_reasons
         assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in spectrum.incomplete_reasons
         assert not any(
@@ -475,11 +478,11 @@ def test_experimental_gost_retains_hybrid_reason_and_localizes_akl_reasons() -> 
             assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in spectrum.incomplete_reasons
 
 
-def test_gcr_source_spectra_units_note_documents_both_conversion_paths() -> None:
+def test_gcr_source_spectra_units_note_documents_all_three_components() -> None:
     assert "4*pi*1e-7" in GCR_SOURCE_SPECTRA_UNITS_NOTE
     assert "converted only with 4*pi" in GCR_SOURCE_SPECTRA_UNITS_NOTE
     assert "cm^-2 s^-1 (MeV/nucleon)^-1" in GCR_SOURCE_SPECTRA_UNITS_NOTE
-    assert "provisional" in GCR_SOURCE_SPECTRA_UNITS_NOTE
+    assert "AKL is already omnidirectional" in GCR_SOURCE_SPECTRA_UNITS_NOTE
 
 
 @pytest.mark.parametrize(

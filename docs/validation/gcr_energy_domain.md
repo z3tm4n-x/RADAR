@@ -221,6 +221,12 @@ selected by exit energy, not LET-bin or threshold convergence. Tests track the
 unresolved baseline as well as the refined control. They neither switch the
 production grid nor qualify CATIMA.
 
+**[OST v6 AKL update](ost_gcr_m1.md), same static control.** The moving-edge
+He difference is now 2.258620%. On the common interval the 81→161 changes
+are 1.077245% (He) and 1.077162% (He+Fe LET count) in both modes at 0.01 g/cm².
+The 161→321 check passes 30/30 HZE comparisons (maximum 0.269568%).
+This repeat covers HZE, not secondary protons or a new orbit matrix.
+
 The isolated secondary-proton integral at 0.01 g/cm2 still changes by
 7.311354% between 81 and 161 centres.  Its share of the total is only about
 `8e-6`, explaining why the total can pass while this component does not.

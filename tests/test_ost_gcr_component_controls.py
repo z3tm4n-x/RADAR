@@ -7,7 +7,10 @@ import pytest
 from radar.core.spectra import Spectrum1D
 from radar.core.types import AngularBasis, SpectrumCompleteness
 from radar.core.units import Unit
-from radar.gcr.components import OstGcrSolarState, ost_akl_differential_flux_directional_cm2_s_sr_mev
+from radar.gcr.components import (
+    OstGcrSolarState,
+    ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
+)
 from radar.gcr.parameters import get_ost_akl_parameters, get_ost_gcr_ion_parameters
 from radar.gcr.source_spectra import (
     OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON,
@@ -25,7 +28,7 @@ _STATE = OstGcrSolarState(
 
 def _check_units_and_version(spectrum: Spectrum1D, *, proton: bool = False) -> None:
     assert spectrum.model_reference is not None
-    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v5"
+    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v6"
     assert spectrum.transformation_chain[0].version == spectrum.model_reference.version
     assert spectrum.angular_basis is AngularBasis.OMNIDIRECTIONAL_4PI
     assert spectrum.x_unit is (Unit.MEV if proton else Unit.MEV_PER_NUCLEON)
@@ -99,7 +102,7 @@ _CROSSING = (0.15 / 4.5e-5)**(1 / 4.6)
     ((0., 0.), (2., 2.), (5.5, 5.5), (6., 5.), (9., 2.), (11., 0.), (20., 2.)),
 )
 def test_v13_absolute_akl_and_engineering_phase(years: float, effective: float) -> None:
-    """Pin RADAR's provisional time, energy and angle interpretation, not a normative rule."""
+    """Pin the engineering choice: omnidirectional per MeV/nucleon, no cut at 30."""
     source = calculate_ost_gcr_source_spectra_outside_magnetosphere(
         energy_grid_mev_per_nucleon=_ENERGIES, solar_state=_STATE,
         nek_wolf_number=50.0, akl_years_from_cycle_start=years, symbols=tuple(_AKL),
@@ -111,7 +114,7 @@ def test_v13_absolute_akl_and_engineering_phase(years: float, effective: float) 
         assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in akl.incomplete_reasons
         for energy, actual in zip(_ENERGIES, akl.y, strict=True):
             exponent = -0.08 * effective**2.5 - (0.15 - 4.5e-5 * effective**4.6) * energy
-            expected = 4 * pi * coefficient * exp(exponent)
+            expected = coefficient * exp(exponent)
             assert expected > 0
             assert actual == pytest.approx(expected, rel=1e-14, abs=0)
 
@@ -120,7 +123,7 @@ def test_v13_absolute_akl_and_engineering_phase(years: float, effective: float) 
 def test_v13_raw_formula_guard_is_still_available_for_diagnostics(years: float) -> None:
     for symbol, parameters in get_ost_akl_parameters().items():
         for energy in _ENERGIES:
-            actual = ost_akl_differential_flux_directional_cm2_s_sr_mev(
+            actual = ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
                 kinetic_energy_mev_per_nucleon=energy,
                 parameters=parameters,
                 years_from_cycle_start=years,

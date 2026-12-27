@@ -1,4 +1,4 @@
-﻿from math import exp, inf, nan
+﻿from math import exp, inf, nan, pi
 
 import pytest
 
@@ -13,6 +13,7 @@ from radar.gcr.components import (
     gost_main_gcr_differential_flux_directional_m2_s_sr_gev,
     gost_modulation_potential_gv,
     ost_akl_differential_flux_directional_cm2_s_sr_mev,
+    ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
     ost_akl_gamma,
     ost_delta_exponent,
     ost_gcr_delay_months,
@@ -244,17 +245,23 @@ def test_ost_akl_formula_matches_manual_calculation() -> None:
     gamma = 0.15 - 4.5e-5 * time**4.6
     expected = parameters.c * exp(-0.08 * time**2.5) * exp(-gamma * energy)
 
+    assert ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+        kinetic_energy_mev_per_nucleon=energy,
+        parameters=parameters,
+        years_from_cycle_start=time,
+    ) == pytest.approx(expected, rel=1e-14, abs=0)
+
     assert ost_akl_differential_flux_directional_cm2_s_sr_mev(
         kinetic_energy_mev_per_nucleon=energy,
         parameters=parameters,
         years_from_cycle_start=time,
-    ) == pytest.approx(expected)
+    ) == pytest.approx(expected / (4 * pi), rel=1e-14, abs=0)
 
 
 def test_ost_akl_formula_returns_zero_when_gamma_is_not_positive() -> None:
     parameters = get_ost_akl_parameters()["He"]
 
-    assert ost_akl_differential_flux_directional_cm2_s_sr_mev(
+    assert ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
         kinetic_energy_mev_per_nucleon=1.0,
         parameters=parameters,
         years_from_cycle_start=6.0,
@@ -304,7 +311,7 @@ def test_component_fluxes_reject_bad_energy(bad_energy: float) -> None:
         )
 
     with pytest.raises(ValueError, match="finite|positive"):
-        ost_akl_differential_flux_directional_cm2_s_sr_mev(
+        ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
             kinetic_energy_mev_per_nucleon=bad_energy,
             parameters=akl_parameters,
             years_from_cycle_start=1.0,

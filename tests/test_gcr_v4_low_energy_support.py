@@ -17,7 +17,9 @@ def test_static_extension_preserves_common_inputs_and_explains_exit_band() -> No
     )
     report = json.loads(run.stdout)
     assert report["role"] == "static_control_only_not_physical_low_energy_validation"
-    expected = {"H": 0.200710048, "He": 0.280791598, "Si": 0.179406823, "Fe": 0.157161021}
+    # Keep the historical 81 centres, but use the current V.13 normalization.
+    # Only He has an AKL contribution among these four control species.
+    expected = {"H": 0.200710048, "He": 0.281364632, "Si": 0.179406823, "Fe": 0.157161021}
     assert [r["symbol"] for r in report["source"]] == list(expected)
     for row in report["source"]:
         assert row["identical_samples_on_common_nodes"] is True
@@ -29,7 +31,7 @@ def test_static_extension_preserves_common_inputs_and_explains_exit_band() -> No
     assert he["extended_exit_min"] < he["original_exit_min"] < he["first_common_bin_edge"]
     assert 1.0 < he["incident_at_extended_exit_min"] < he["incident_at_original_exit_min"]
     assert he["identical_common_bin_edges"] is True and he["identical_common_bin_averages"] is True
-    assert he["independently_integrated_added_exit_band"] == pytest.approx(14_305_494.299747, rel=1e-10)
+    assert he["independently_integrated_added_exit_band"] == pytest.approx(14_280_075.990968, rel=1e-10)
     assert he["extended_fluence_above_original_exit_min"] == pytest.approx(
         he["original_native_fluence"], rel=2e-14,
     )

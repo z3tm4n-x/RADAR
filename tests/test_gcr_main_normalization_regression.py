@@ -3,8 +3,9 @@
 Controls were obtained by running the public source builders from independent
 git snapshots with the fixed inputs below. For OST main the reference is
 56f078d53a4605bd22b1ffeac5ac7c8ab2599760 (before the area-unit regression);
-for the components this fix must not change it is
+for NEK the reference is
 aabdde625f35f0cf14a2c35eb11d32f0176f31a8 (before this fix).
+AKL uses V.13 directly at t=2 years, C(carbon)=4.6e-6, without 4*pi.
 The GOST main controls use Tables 1–2 and sections 5.9–5.15 of
 GOST R 25645.150-2025 (E0 = 0.938 GeV, alpha(C) = 3.60), not the old snapshots.
 The H/OST values were also checked by a separate 55-digit Decimal
@@ -84,7 +85,7 @@ _NEK = {
 }
 _AKL = {
     "H": (0.0, 0.0, 0.0, 0.0),
-    "C": (8.293278519399201e-6, 1.254314575320906e-11, 7.856129774015460e-70, 0.0),
+    "C": (6.599581354001089e-7, 9.981518242726683e-13, 6.251709435529875e-71, 0.0),
 }
 
 

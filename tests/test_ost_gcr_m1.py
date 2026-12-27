@@ -1,6 +1,6 @@
 """Short regressions from the independent OST external GCR audit."""
 
-from math import exp, pi
+from math import exp
 
 import pytest
 
@@ -31,14 +31,19 @@ def test_akl_2026_to_2030_reaches_all_60_months(
         reference_cycle_number=25,
     )
     grid = (10.0, 30.0, 100.0, 300.0)
-    symbols = ("He", "C", "N", "O", "Ne", "Ar")
+    ions = tuple(IONS[z - 1] for z in (2, 6, 7, 8, 10, 18))
+    symbols = tuple(ion.symbol for ion in ions)
     model = model_type(energy_grid_mev_per_nucleon=grid, symbols=symbols, solar_activity=solar)
     for m in range(60):
         source = model._source_spectra_for_month(solar, m)
-        for symbol in symbols:
-            akl = source.ion(symbol).akl
+        for ion in ions:
+            akl = source.ion(ion.symbol).akl
             assert akl.x == grid
             assert all(value > 0.0 for value in akl.y)
+            expected = tuple(
+                reference(ion, energy, 72 + m, 25, SolarActivityLevel.MEAN).akl for energy in grid
+            )
+            assert akl.y == pytest.approx(expected, rel=3e-13, abs=0)
             trace = dict(akl.transformation_chain[0].parameters)
             assert float(trace["ost_akl_years_from_cycle_start"]) == (72 + m + 0.5) / 12
             assert float(trace["ost_akl_effective_years"]) == pytest.approx((59.5 - m) / 12)
@@ -73,7 +78,7 @@ def test_v13_at_sign_change_is_not_a_zero_flux_formula(monkeypatch: pytest.Monke
     assert ost_akl_gamma(root - 1e-9) > 0
     assert ost_akl_gamma(root + 1e-9) < 0
     # Avoid assuming that the rounded root produces exactly zero on every platform.
-    assert 4 * pi * 0.0012 * exp(-0.08 * root**2.5) > 0
+    assert 0.0012 * exp(-0.08 * root**2.5) > 0
     monkeypatch.setattr(components, "ost_akl_gamma", lambda t: 0.0)
     monkeypatch.setattr(source_spectra, "ost_akl_gamma", lambda t: 0.0)
     he = source_spectra.calculate_ost_gcr_source_spectra_outside_magnetosphere(

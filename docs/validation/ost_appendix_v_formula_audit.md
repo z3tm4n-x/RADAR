@@ -18,7 +18,7 @@ rest-energy constant or gamma guard was changed by this audit.
 | В.7 / 103 | `ost_modulation_potential_r0_gv`: `0.28 Wlag^0.09 + 4e-4 Wlag^1.45`. | Coefficients and powers match. |
 | В.8-В.9 / 103,106 | `ost_gcr_delay_months`: `Tplus=16.5 R^-0.10`, `Tminus=7.5 R^-0.45`, tau parity `(-1)^n`, denominator Wmax. The timeline supplies W(t-16 months). | Algebra matches on the applicable nonnegative tau-base domain. Code clamps negative tau bases to zero; that is an implementation rule. |
 | В.10-В.12 / 106 | `ost_nek_differential_flux_directional_cm2_s_sr_mev`: `ac exp(bc W) E^[-(ag-bg W)]`. | Algebra matches; helium bc remains pending COSRAD comparison. |
-| В.13 / 107 | `ost_akl_differential_flux_directional_cm2_s_sr_mev`: `C exp(-0.08 t^2.5) exp(-gamma E)`, `gamma=0.15-4.5e-5 t^4.6`. | Algebra matches while gamma>0 under the current conventions. Units/time interpretation and the gamma<=0 suppression require confirmation. |
+| В.13 / 107 | `ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon`: `C exp(-0.08 t^2.5) exp(-gamma E)`, `gamma=0.15-4.5e-5 t^4.6`. | Algebra matches while gamma>0 under the current conventions. Units/time interpretation and the gamma<=0 suppression require confirmation. |
 | В.14 / 108 | Printed interplanetary modulation factor `1-Rsun/Rb`, with Rb=90 au. | Not implemented in this Earth-orbit source branch. No general interplanetary qualification is claimed. |
 | Tables В.1-В.3 / 104-107 | `parameters.py`: main-ion coefficients, NEK charge-dependent coefficients, and AKL He/C/N/O/Ne/Ar amplitudes. | Values match the supplied printing, including its unusual heavy-element mass entries. No mass-table correction was inferred. |
 
@@ -38,10 +38,11 @@ The table В.1 heading also omits sr^-1, so the printing is internally
 inconsistent and does not justify silently removing or adding a 4*pi factor.
 The text calls t time since solar-cycle start without explicitly naming a unit.
 
-The retained implementation assumes directional input in
-`cm^-2 sr^-1 s^-1 (MeV/nucleon)^-1`, energy in MeV/nucleon and t in years,
-then multiplies by 4*pi. These assumptions are now recorded in the source
-transformation metadata with `pending_source_or_reference_comparison`.
+The original directional reading is superseded. [OST v6 / hybrid GOST v5](ost_gcr_m1.md)
+use V.13 as omnidirectional in `cm^-2 s^-1 (MeV/nucleon)^-1`, without a
+4*pi multiplier or a cutoff at 30 MeV/nucleon. The legacy directional
+API divides this value by 4*pi for an isotropic intensity per sr.
+The source metadata identify this as an `engineering_interpretation`.
 The AKL and total spectra for the six ions with nonzero table В.3 amplitudes
 are `INCOMPLETE`. Their main and NEK components do not acquire this blocker;
 H and other ions without an AKL contribution do not acquire it either.

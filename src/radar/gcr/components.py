@@ -9,6 +9,7 @@ from typing import Final, Literal, cast
 from radar.gcr.kinematics import (
     MAIN_GCR_M2_GEV_TO_CM2_MEV_FACTOR,
     MEV_PER_GEV,
+    OMNIDIRECTIONAL_4PI_FACTOR,
     gcr_beta_from_mev_per_nucleon,
     gcr_rigidity_gv_from_mev_per_nucleon,
 )
@@ -418,16 +419,16 @@ def ost_akl_gamma(years_from_cycle_start: float) -> float:
     )
 
 
-def ost_akl_differential_flux_directional_cm2_s_sr_mev(
+def ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
     *,
     kinetic_energy_mev_per_nucleon: float,
     parameters: AklParameters,
     years_from_cycle_start: float,
 ) -> float:
-    """Return OST AKL directional differential flux.
+    """Return V.13 as an omnidirectional AKL spectrum per MeV/nucleon.
 
-    Units:
-        cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1
+    Engineering interpretation of V.13 and table V.3 (no inverse steradian).
+    The 30 MeV/nucleon description of dominance is not an energy cutoff.
     """
 
     _validate_positive_finite(
@@ -455,6 +456,21 @@ def ost_akl_differential_flux_directional_cm2_s_sr_mev(
     return parameters.c * time_attenuation * exp(-gamma * kinetic_energy_mev_per_nucleon)
 
 
+def ost_akl_differential_flux_directional_cm2_s_sr_mev(
+    *,
+    kinetic_energy_mev_per_nucleon: float,
+    parameters: AklParameters,
+    years_from_cycle_start: float,
+) -> float:
+    """Isotropic intensity per sr for callers of the legacy directional API."""
+
+    return ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+        kinetic_energy_mev_per_nucleon=kinetic_energy_mev_per_nucleon,
+        parameters=parameters,
+        years_from_cycle_start=years_from_cycle_start,
+    ) / OMNIDIRECTIONAL_4PI_FACTOR
+
+
 __all__ = [
     "GOST_MAIN_MAX_MEV_PER_NUCLEON",
     "GOST_MAIN_MIN_MEV_PER_NUCLEON",
@@ -470,6 +486,7 @@ __all__ = [
     "gost_main_gcr_differential_flux_directional_m2_s_sr_gev",
     "gost_modulation_potential_gv",
     "ost_akl_differential_flux_directional_cm2_s_sr_mev",
+    "ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon",
     "ost_akl_gamma",
     "ost_delta_exponent",
     "ost_gcr_delay_months",

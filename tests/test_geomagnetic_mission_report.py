@@ -214,7 +214,7 @@ def test_complete_real_reference_inventory_and_identity_at_unit_access():
         for month in range(60):
             t = (59.5 - month) / 12  # 2026–2030: time remaining to cycle boundary.
             gamma = .15 - 4.5e-5 * t**4.6
-            rates.append(4 * math.pi * 2.4e-4 * math.exp(-.08 * t**2.5 - gamma * energy))
+            rates.append(2.4e-4 * math.exp(-.08 * t**2.5 - gamma * energy))
         expected = max(rates) if kind == "maximum_flux" else sum(rates) * 365.25 * 86400 / 12
         assert cut[key]["y"][index] == pytest.approx(expected, rel=1e-12)
         assert 0. < cut[key]["y"][index] < plan.y[index]

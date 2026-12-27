@@ -576,7 +576,7 @@ def test_gcr_lower_extension_on_common_exit_window_at_every_stage4_depth(
 def test_legacy_native_grid_retains_unresolved_exit_interval(
     shielding_tables: ShieldingNormativeTables,
 ) -> None:
-    """Track the original 2.25% discrepancy separately from fixed-window quadrature."""
+    """Track the moving-edge discrepancy separately from fixed-window quadrature."""
     coarse = DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
     before, after = (
         _shielded_spectrum(
@@ -589,7 +589,7 @@ def test_legacy_native_grid_retains_unresolved_exit_interval(
     assert before.bin_edges[0] < after.bin_edges[0] < 1.0
     assert before.completeness is after.completeness is SpectrumCompleteness.INCOMPLETE
     change = before.integral_conserved() / after.integral_conserved() - 1
-    assert change == pytest.approx(0.02245569, abs=1e-8)
+    assert change == pytest.approx(0.02258620, abs=1e-8)
 
 
 def test_gcr_protected_grid_detects_coarse_failure_and_converges_with_refinement(
@@ -621,7 +621,7 @@ def test_gcr_protected_grid_detects_coarse_failure_and_converges_with_refinement
         for channel in ("He", "canonical_hze_let")
     }, failures
     for kind in _ASSESSMENT_KINDS:
-        assert failures[f"{kind.value}/He/0.01"] == pytest.approx(0.01071369, abs=1e-8)
+        assert failures[f"{kind.value}/He/0.01"] == pytest.approx(0.01077245, abs=1e-8)
 
     # Strict criterion for the next pair across all HZE results and both modes,
     # not a claim about a new production grid or the physical LET data.
