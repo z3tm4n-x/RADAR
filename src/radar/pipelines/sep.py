@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from radar.core.log import LogLevel
 from radar.core.products import (
@@ -49,11 +50,14 @@ from radar.sep.pipeline_shielding import (
     SepShieldingLetPipelineProducts,
     calculate_sep_shielding_let_products,
 )
-from radar.shielding.resources import load_normative_shielding_tables
+from radar.shielding.resources import load_normative_shielding_tables, proton_hze_model_info
 from radar.shielding.proton_si_let import ProtonSiLetTable
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport, validate_hze_profile,
 )
+
+if TYPE_CHECKING:
+    from radar.shielding.mission_gl4 import MissionGL4
 
 SEP_PIPELINE_COMPONENT = "sep_pipeline"
 SEP_MODEL_COMPONENT = "sep_model"
@@ -447,6 +451,7 @@ def calculate_sep_pipeline(
     *,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    mission_gl4: MissionGL4 | None = None,
 ) -> SepPipelineResult:
     """Calculate SEP spectra and register calculation metadata."""
 
@@ -643,6 +648,8 @@ def calculate_sep_pipeline(
             if selected_hze is None and hze_products
             else load_normative_shielding_tables(include_hze=False)
         )
+        if mission_gl4 is not None:
+            tables = replace(tables, mission_gl4=mission_gl4)
         if selected_hze is not None and config.methodology.include_mixed_let_diagnostic:
             diagnostic_proton_si = tables.proton_si_let
         if selected_hze is None:
@@ -709,14 +716,12 @@ def calculate_sep_pipeline(
             )
 
         calculation_result = calculation_result.set_model_info(
-            ModelInfo(
+            proton_hze_model_info(
                 name=SEP_SHIELDING_MODEL,
-                version=(SEP_SHIELDING_MODEL_VERSION if selected_hze is None
-                         else f"legacy_protons_native_{selected_hze.display_name.lower()}_hze_v1"),
-                status="calculated" if selected_hze is None else "diagnostic",
-                source=(SEP_SHIELDING_DOCUMENT if selected_hze is None else
-                        f"RADAR proton aluminium/TENDL tables; {selected_hze.display_name} HZE stopping "
-                        f"sha256:{selected_hze.dataset.sha256}"),
+                version=SEP_SHIELDING_MODEL_VERSION,
+                source=SEP_SHIELDING_DOCUMENT,
+                hze_transport=selected_hze,
+                mission_gl4=mission_gl4,
             )
         )
         calculation_result = calculation_result.set_model_info(

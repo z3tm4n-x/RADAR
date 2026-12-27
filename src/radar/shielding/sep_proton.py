@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 
+from radar.core.constants import DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
 from radar.core.products import SpectrumProduct
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
@@ -133,10 +134,17 @@ def calculate_sep_proton_shielding_spectrum(
 
     _validate_sep_proton_spectrum(spectrum)
 
+    # Keep the refined incident knots out of the positive-shield reporting bins.
+    output_grid = (
+        DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
+        if thickness_g_cm2 > 0.0 and tables.mission_gl4 is not None
+        else None
+    )
     primary = shield_proton_spectrum_primary_through_al(
         spectrum=spectrum,
         table=tables.proton_al_range,
         thickness_g_cm2=thickness_g_cm2,
+        output_energy_centers_mev=output_grid,
     )
 
     if include_nonelastic_survival:
@@ -146,11 +154,14 @@ def calculate_sep_proton_shielding_spectrum(
             cross_section_table=tables.al27_nonelastic_xs,
             thickness_g_cm2=thickness_g_cm2,
             integration_steps=survival_integration_steps,
+            output_energy_centers_mev=output_grid,
         )
     else:
         primary_survived = primary
 
-    if include_secondary_protons:
+    if include_secondary_protons and thickness_g_cm2 > 0.0 and tables.mission_gl4 is not None:
+        secondary = tables.mission_gl4.secondary(spectrum, primary_survived, thickness_g_cm2)
+    elif include_secondary_protons:
         secondary = calculate_secondary_proton_spectrum_through_al(
             incident_spectrum=spectrum,
             stopping_table=tables.proton_al_range,

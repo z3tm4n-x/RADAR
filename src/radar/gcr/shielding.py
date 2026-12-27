@@ -369,7 +369,9 @@ def calculate_gcr_proton_shielding_spectrum(
     else:
         primary_survived = primary
 
-    if include_secondary_protons:
+    if include_secondary_protons and thickness_g_cm2 > 0.0 and tables.mission_gl4 is not None:
+        secondary = tables.mission_gl4.secondary(spectrum, primary_survived, thickness_g_cm2)
+    elif include_secondary_protons:
         secondary = calculate_secondary_proton_spectrum_through_al(
             incident_spectrum=spectrum,
             stopping_table=tables.proton_al_range,

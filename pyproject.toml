@@ -44,6 +44,8 @@ py-modules = [
     "radar.shielding.hze_policy",
     "radar.shielding.hze_si_let",
     "radar.shielding.let_combined",
+    "radar.shielding.mission_gl4",
+    "radar.shielding.mission_grids",
     "radar.shielding.point_let",
     "radar.shielding.primary_let",
     "radar.shielding.primary_transport",

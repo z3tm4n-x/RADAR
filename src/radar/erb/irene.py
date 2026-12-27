@@ -8,6 +8,7 @@ from datetime import date
 import hashlib
 from math import ceil, cos, floor, fsum, isclose, pi, radians, sin, sqrt
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
@@ -32,6 +33,9 @@ from radar.erb.orbit import ErbOrbitSample
 from radar.erb.trajectory import TRACK_ORBITS, recommended_erb_steps, sample_erb_trajectory
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
 from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2, sample_ost_orbit_times
+
+if TYPE_CHECKING:
+    from radar.erb.irene_replay import IreneBlockReplay
 
 
 # IRENE 1.58.001 User's Guide, p. 81: the databases interpolate linearly
@@ -110,11 +114,13 @@ def _period(orbit: OrbitConfig) -> float:
     return 2 * pi * sqrt(a**3 / OST_GRAVITATIONAL_PARAMETER_KM3_S2)
 
 
-def _transport_parameter(particle: Particle) -> tuple[str, str]:
+def _transport_parameter(particle: Particle, *, fallback: bool = False) -> tuple[str, str]:
     if particle is Particle.ELECTRON:
         return "irene_electron_exit_grid", "include_lower_range_table_knots"
     if particle is Particle.PROTON:
-        return "irene_secondary_source", "linear_adaptive_midpoints"
+        # A refined mission can supply a separate GL4 transport operator.
+        key = "irene_secondary_fallback" if fallback else "irene_secondary_source"
+        return key, "linear_adaptive_midpoints"
     raise ValueError("IRENE AE9/AP9 requires electrons or protons.")
 
 
@@ -409,6 +415,8 @@ class IreneErbModel:
         seconds: float,
         parameters: tuple[tuple[str, str], ...],
         extra: IreneSamples | None = None,
+        *,
+        utc_offset_s: float = 1.0,
     ) -> list[SpectrumProduct]:
         # The CLI supplied an omnidirectional value at every time. AdiabatOut
         # at a single pitch angle cannot mask those values or change time weights.
@@ -482,7 +490,7 @@ class IreneErbModel:
                         ("irene_peak_method", "mission_midpoints_local_and_utc_brackets"),
                         ("irene_peak_candidates_per_channel", "1"),
                         ("irene_peak_subdivisions", str(_PEAK_SUBDIVISIONS)),
-                        ("irene_peak_utc_offset_s", "1.0"),
+                        ("irene_peak_utc_offset_s", str(utc_offset_s)),
                         ("irene_peak_extra_samples", str(len(extra.flux))),
                         ("irene_peak_extra_weight_s", "0"),
                         ("irene_peak_flux_sha256", extra.flux_sha256),
@@ -536,6 +544,8 @@ class IreneMissionErbModel(IreneErbModel):
     """Mean maps over every modelled revolution, not a Monte Carlo extreme."""
 
     block_rows: int = 10000
+    scale: int = 1
+    replay: IreneBlockReplay | None = None
     midpoint_version = f"irene_{IRENE_VERSION}_mean_mission_v1"
     utc_version = f"irene_{IRENE_VERSION}_mean_mission_v2"
     version = f"irene_{IRENE_VERSION}_mean_mission_v3"
@@ -543,8 +553,15 @@ class IreneMissionErbModel(IreneErbModel):
     def __post_init__(self) -> None:
         if self.steps_per_orbit is not None:
             raise ValueError("The IRENE mission operator uses radius-dependent time cells.")
-        if type(self.block_rows) is not int or not 1 <= self.block_rows <= 400000:
+        if type(self.scale) is not int or self.scale not in (1, 2):
+            raise ValueError("IRENE mission scale must be 1 or 2.")
+        if type(self.block_rows) is not int or not 1 <= self.block_rows <= 400000 // self.scale:
             raise ValueError("Invalid mission block size.")
+        if self.replay is not None:
+            from radar.erb.irene_replay import IreneBlockReplay
+
+            if not isinstance(self.replay, IreneBlockReplay) or self.scale != 2 or self.block_rows != 10000:
+                raise ValueError("IRENE replay requires scale=2 and 10000 parent rows.")
 
     def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
         config = model_input.config
@@ -552,7 +569,7 @@ class IreneMissionErbModel(IreneErbModel):
             raise ValueError("The IRENE full mission requires an explicit project selection.")
 
         # Keep the optional mission module off the ten-orbit preview path.
-        from radar.erb.irene_mission import mission_blocks
+        from radar.erb.irene_mission import bisect_mission_block, mission_blocks
 
         epoch = (date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days
         seconds = model_input.lifetime_years * ERB_SECONDS_PER_YEAR
@@ -562,11 +579,14 @@ class IreneMissionErbModel(IreneErbModel):
             (Particle.PROTON, "AP9", AP9_MEV, _MissionIntegral(AP9_KNOTS_MEV, AP9_MEV)),
             (Particle.ELECTRON, "AE9", AE9_MEV, _MissionIntegral(AE9_KNOTS_MEV, AE9_MEV)),
         )
+        replay = self.replay.open(config, self.version) if self.replay is not None else None
         durations = []
         right = 0.0
         # GEO times are MJD doubles; tolerate only their conversion noise.
         tolerance = max(1e-5, abs(float(np.spacing(epoch + seconds / 86400))) * 86400 * 4)
         for block in mission_blocks(config.orbit, epoch, seconds, block_rows=self.block_rows):
+            if self.scale == 2:
+                block = bisect_mission_block(config.orbit, epoch, block)
             p, dt = block.positions, block.seconds
             if (
                 dt.ndim != 1
@@ -585,9 +605,12 @@ class IreneMissionErbModel(IreneErbModel):
                 raise ValueError("Gap or overlap in full-mission IRENE cells.")
             right = float(ends[-1])
             durations.append(float(dt.sum()))
-            pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
-            for (_, _, _, acc), samples in zip(species, pair, strict=True):
-                acc.observe(samples, dt, times)
+            if replay is None:
+                pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
+                for (_, _, _, acc), samples in zip(species, pair, strict=True):
+                    acc.observe(samples, dt, times)
+            else:
+                replay.observe(len(durations) - 1, p, dt, times, species[0][3], species[1][3])
         elapsed = fsum(durations)
         if not isclose(elapsed, seconds, abs_tol=1e-6, rel_tol=1e-12) or not isclose(
             right, seconds, abs_tol=tolerance, rel_tol=0.0
@@ -596,11 +619,16 @@ class IreneMissionErbModel(IreneErbModel):
 
         # Near a UTC day change the native Mean output can jump even on GEO.
         # Evaluate both sides independently of quadrature, never adding time.
-        times = _mission_peak_times(seconds, [acc.brackets for _, _, _, acc in species])
+        offset = 1.0 / self.scale
+        times = _mission_peak_times(seconds, [acc.brackets for _, _, _, acc in species], offset)
+        if replay is not None:
+            replay.check_count(len(durations), len(times))
         probes = run_irene(
             _positions_at_seconds(config.orbit, epoch, times),
             AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home,
         )
+        if replay is not None:
+            replay.verify_probes(probes)
         common = (
             ("irene_version", IRENE_VERSION),
             ("irene_flux", "Mean/1PtDiff"),
@@ -618,7 +646,13 @@ class IreneMissionErbModel(IreneErbModel):
             ("irene_quadrature_weight_sum_s", str(elapsed)),
             ("irene_total_samples", str(species[0][3].rows)),
             ("irene_blocks", str(len(durations))),
-            ("irene_block_rows", str(self.block_rows)),
+            ("irene_block_rows", str(self.block_rows * self.scale)),
+            ("irene_time_scale", str(self.scale)),
+            ("irene_parent_block_rows", str(self.block_rows)),
+            *((
+                ("irene_midpoints", "verified_block_replay"),
+                ("irene_blocks_sha256", self.replay.sha256),
+            ) if self.replay is not None else ()),
             ("irene_time_convergence", "not_certified"),
             ("irene_solar_cycle", "not_applied"),
             ("irene_kp", "not_applied"),
@@ -632,11 +666,13 @@ class IreneMissionErbModel(IreneErbModel):
                 *((f"irene_{key}", str(value)) for key, value in acc.diagnostics.items()),
                 ("irene_sha256_of_flux_file_digests", acc.flux_files.hexdigest()),
                 ("irene_sha256_of_adiabat_file_digests", acc.adiabat_files.hexdigest()),
-                _transport_parameter(particle),
+                _transport_parameter(particle, fallback=self.scale == 2),
             )
             metadata.extend((f"{name}_{key}", val) for key, val in support)
             products.extend(
-                self._products(particle, name, grid, acc, seconds, common + support, extra)
+                self._products(
+                    particle, name, grid, acc, seconds, common + support, extra, utc_offset_s=offset,
+                )
             )
         return ErbModelResult(
             spectra=tuple(p.spectrum for p in products),

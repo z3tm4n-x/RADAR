@@ -91,6 +91,18 @@ class MissionBlock:
     seconds: Array
 
 
+def bisect_mission_block(orbit: OrbitConfig, epoch_mjd: float, block: MissionBlock) -> MissionBlock:
+    """Two fresh midpoints per time cell, including the clipped final cell.
+
+    Use the original MJD midpoint as in the paired Step 4.3 calculation.
+    This is only for full trajectories, not weighted subsamples of turns.
+    """
+    mid = (block.positions[:, 0] - epoch_mjd) * 86400
+    half = block.seconds / 2
+    times = np.column_stack((mid - half / 2, mid + half / 2)).ravel()
+    return MissionBlock(_positions_at_seconds(orbit, epoch_mjd, times), np.repeat(half, 2))
+
+
 def mission_blocks(
     orbit: OrbitConfig,
     epoch_mjd: float,

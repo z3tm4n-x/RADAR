@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from radar.calculation import execute_calculation
+from radar.pipelines.execution import MissionRun
 from radar.core.profiles import DEFAULT_CATIMA_PROFILES
 from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
@@ -66,12 +67,17 @@ def calculate_and_save_project_file(
     created_at: datetime | None = None,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    mission: MissionRun | None = None,
 ) -> ProjectFile:
     """Execute calculation and save a RADAR project file with the result."""
 
     selected = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
 
-    if hze_transport is not None:
+    if mission is not None:
+        calculation_result = execute_calculation(
+            calculation_config, hze_transport=selected, mission=mission,
+        )
+    elif hze_transport is not None:
         calculation_result = execute_calculation(calculation_config, hze_transport=hze_transport)
     else:
         calculation_result = (
@@ -96,6 +102,7 @@ def calculate_project_file(
     created_at: datetime | None = None,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    mission: MissionRun | None = None,
 ) -> ProjectFile:
     """Read a RADAR project file, execute calculation and save the result."""
 
@@ -124,6 +131,15 @@ def calculate_project_file(
         )
     result = source_project_file.calculation_result
     if overwrite and result is not None:
+        mission_pins = [
+            (k, v) for e in result.log.entries for k, v in e.details
+            if k in {"mission_gl4_sha256", "mission_grid", "irene_blocks_sha256"}
+        ]
+        if sorted(mission_pins) != sorted(mission.details().items() if mission else ()):
+            raise ValueError(
+                "Изменён способ расчёта миссии GL4 или комплект блоков IRENE. "
+                "Для пересчёта укажите отдельный файл --output."
+            )
         pins = [v for e in result.log.entries for k, v in e.details if k == "proton_stopping"]
         if pins != [proton_table_identity()]:
             raise ValueError(
@@ -141,6 +157,7 @@ def calculate_project_file(
         created_at=timestamp,
         srim_hze=srim_hze,
         hze_transport=hze_transport,
+        mission=mission,
     )
 
 

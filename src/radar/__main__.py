@@ -28,6 +28,8 @@ from radar.core.units import Unit
 from radar.output_tables import TableCell
 from radar.project_file import ProjectFile
 from radar.project_io import calculate_project_file, read_project_file, save_project_file
+from radar.pipelines.execution import MissionRun
+from radar.shielding.mission_gl4 import MissionGL4
 from radar.proton_si_support_output import SUPPORT_TABLE_ID
 from radar.shielding.hze_policy import CatimaHzeTransportOptions, SrimHzeTransportOptions
 from radar.spectral_coverage import COVERAGE_TABLE_ID
@@ -258,6 +260,11 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="ожидаемый SHA256 пакета CATIMA; нужен --catima-hze-bundle",
     )
 
+    run_parser.add_argument("--mission-gl4", type=Path, help="инженерный расчёт: отклики GL4")
+    run_parser.add_argument("--mission-gl4-sha256", help="ожидаемый SHA256 откликов GL4")
+    run_parser.add_argument("--irene-blocks", type=Path, help="повтор блоков полной миссии IRENE")
+    run_parser.add_argument("--irene-blocks-sha256", help="ожидаемый SHA256 блоков IRENE")
+
     scenario = subparsers.add_parser(
         "irene", help="сценарий ЕРПЗ до и за защитой для проекта AE9/AP9",
     )
@@ -413,7 +420,28 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
         )
     if args.srim_hze_bundle is not None and args.catima_hze_bundle is not None:
         raise ValueError("Выберите один путь ТЗЧ: SRIM или CATIMA; не оба одновременно.")
-    if args.catima_hze_bundle is not None:
+    if (args.mission_gl4 is None) != (args.mission_gl4_sha256 is None):
+        raise ValueError("Укажите одновременно --mission-gl4 и --mission-gl4-sha256.")
+    if (args.irene_blocks is None) != (args.irene_blocks_sha256 is None):
+        raise ValueError("Укажите одновременно --irene-blocks и --irene-blocks-sha256.")
+    if args.irene_blocks is not None and args.mission_gl4 is None:
+        raise ValueError("--irene-blocks требует --mission-gl4.")
+    if args.mission_gl4 is not None:
+        if args.srim_hze_bundle is not None:
+            raise ValueError("--mission-gl4 требует CATIMA, не SRIM.")
+        replay = None
+        if args.irene_blocks is not None:
+            from radar.erb.irene_replay import IreneBlockReplay
+
+            replay = IreneBlockReplay(args.irene_blocks, args.irene_blocks_sha256)
+        mission = MissionRun(MissionGL4.load(args.mission_gl4, args.mission_gl4_sha256), replay)
+        catima = None if args.catima_hze_bundle is None else CatimaHzeTransportOptions.from_bundle(
+            args.catima_hze_bundle, expected_sha256=args.catima_hze_sha256,
+        )
+        project_file = calculate_project_file(
+            args.input, output_path=args.output, hze_transport=catima, mission=mission,
+        )
+    elif args.catima_hze_bundle is not None:
         catima_hze = CatimaHzeTransportOptions.from_bundle(
             args.catima_hze_bundle, expected_sha256=args.catima_hze_sha256,
         )
@@ -437,6 +465,8 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
+    if args.mission_gl4 is not None:
+        print(f"Миссия GL4 (инженерная проверка), SHA256: {args.mission_gl4_sha256}")
     family = project_file.calculation_config.source_model_selection.erb_model_family
     print(f"ЕРПЗ: {erb_model_title(family)}")
     _print_ost_erb_coverage(project_file)
@@ -497,6 +527,13 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     result = project_file.calculation_result
 
     print(f"Программа: {project_file.program_name}")
+    if result is not None:
+        pins = {k: v for entry in result.log.entries for k, v in entry.details}
+        if "mission_gl4_sha256" in pins:
+            grid = pins.get("mission_grid", "сетка неизвестна")
+            print(f"Миссия GL4: {grid}, SHA256: {pins['mission_gl4_sha256']}")
+            if "irene_blocks_sha256" in pins:
+                print(f"Повтор блоков IRENE, SHA256: {pins['irene_blocks_sha256']}")
     print(f"Версия схемы: {project_file.schema_version}")
     print(f"Версия программы: {project_file.program_version}")
     print(f"Дата создания: {project_file.created_at}")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import TypedDict, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from radar.core.log import LogLevel
 from radar.core.products import (
@@ -56,10 +56,13 @@ from radar.pipelines.hze_output import hze_shielding_output_tables
 from radar.shielding.hze_policy import (
     HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport, validate_hze_profile,
 )
-from radar.shielding.resources import load_normative_shielding_tables
+from radar.shielding.resources import load_normative_shielding_tables, proton_hze_model_info
 from radar.shielding.proton_si_let import ProtonSiLetTable
 from radar.shielding.proton_al import validate_proton_output_energy_centers
 from radar.solar_activity.model import build_calculation_solar_activity
+
+if TYPE_CHECKING:
+    from radar.shielding.mission_gl4 import MissionGL4
 
 GCR_PIPELINE_COMPONENT = "gcr_pipeline"
 GCR_MODEL_COMPONENT = "gcr_model"
@@ -518,6 +521,7 @@ def calculate_gcr_pipeline(
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     proton_output_energy_centers_mev: tuple[float, ...] | None = None,
+    mission_gl4: MissionGL4 | None = None,
 ) -> GcrPipelineResult:
     """Keep source discontinuity brackets out of the proton output bins.
 
@@ -728,6 +732,8 @@ def calculate_gcr_pipeline(
             if selected_hze is None
             else load_normative_shielding_tables(include_hze=False)
         )
+        if mission_gl4 is not None:
+            tables = replace(tables, mission_gl4=mission_gl4)
         if selected_hze is not None and config.methodology.include_mixed_let_diagnostic:
             diagnostic_proton_si = tables.proton_si_let
         shielding_input_products = select_products_for_assessment_mode(
@@ -796,14 +802,12 @@ def calculate_gcr_pipeline(
             )
 
         calculation_result = calculation_result.set_model_info(
-            ModelInfo(
+            proton_hze_model_info(
                 name=GCR_SHIELDING_MODEL,
-                version=(GCR_SHIELDING_MODEL_VERSION if selected_hze is None
-                         else f"legacy_protons_native_{selected_hze.display_name.lower()}_hze_v1"),
-                status="calculated" if selected_hze is None else "diagnostic",
-                source=(GCR_SHIELDING_DOCUMENT if selected_hze is None else
-                        f"RADAR proton aluminium/TENDL tables; {selected_hze.display_name} HZE stopping "
-                        f"sha256:{selected_hze.dataset.sha256}"),
+                version=GCR_SHIELDING_MODEL_VERSION,
+                source=GCR_SHIELDING_DOCUMENT,
+                hze_transport=selected_hze,
+                mission_gl4=mission_gl4,
             )
         )
         calculation_result = calculation_result.set_model_info(

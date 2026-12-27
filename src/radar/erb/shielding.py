@@ -250,13 +250,17 @@ def calculate_erb_proton_shielding_spectrum(
     else:
         primary_survived = primary
 
-    if include_secondary_protons:
+    if include_secondary_protons and thickness_g_cm2 > 0.0 and tables.mission_gl4 is not None:
+        secondary = tables.mission_gl4.secondary(spectrum, primary_survived, thickness_g_cm2)
+    elif include_secondary_protons:
         split_source = (
             thickness_g_cm2 > 0.0
             and spectrum.ordinate_basis is SpectrumOrdinateBasis.POINT_SAMPLE
             and bool(spectrum.transformation_chain)
-            and ("irene_secondary_source", "linear_adaptive_midpoints")
-            in spectrum.transformation_chain[-1].parameters
+            and any(
+                (key, "linear_adaptive_midpoints") in spectrum.transformation_chain[-1].parameters
+                for key in ("irene_secondary_source", "irene_secondary_fallback")
+            )
         )
         secondary = calculate_secondary_proton_spectrum_through_al(
             incident_spectrum=_linear_incident_bins(spectrum) if split_source else spectrum,

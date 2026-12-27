@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import TYPE_CHECKING, Callable, TypeVar
 
+from radar.core.result import ModelInfo
 from radar.data.integrity import validate_normative_resource_integrity
 from radar.shielding.electron_al import (
     ElectronAlRangeEnergyTable,
@@ -29,6 +30,10 @@ from radar.shielding.proton_al_survival import (
 )
 from radar.shielding.proton_si_let import ProtonSiLetTable, load_proton_si_let_table
 
+if TYPE_CHECKING:
+    from radar.shielding.hze_policy import HzeTransportOptions
+    from radar.shielding.mission_gl4 import MissionGL4
+
 _NORMATIVE_PACKAGE = "radar.data.normative"
 _T = TypeVar("_T")
 
@@ -49,6 +54,31 @@ def proton_table_identity() -> str:
     return f"catima:proton:v1:al:{al.sha256}:si:{si.sha256}"
 
 
+def proton_hze_model_info(
+    *,
+    name: str,
+    version: str,
+    source: str,
+    hze_transport: HzeTransportOptions | None,
+    mission_gl4: MissionGL4 | None,
+) -> ModelInfo:
+    """Keep SEP and GCR shielding provenance identical for the same operators."""
+    if hze_transport is not None:
+        proton_backend = "legacy" if mission_gl4 is None else "gl4"
+        hze_name = hze_transport.display_name
+        version = f"{proton_backend}_protons_native_{hze_name.lower()}_hze_v1"
+        source = (
+            f"RADAR proton aluminium/TENDL tables; {hze_name} HZE stopping "
+            f"sha256:{hze_transport.dataset.sha256}"
+        )
+    elif mission_gl4 is not None:
+        version = "gl4_protons_legacy_hze_v1"
+    if mission_gl4 is not None:
+        source += f"; GL4 sha256:{mission_gl4.fingerprint}"
+    status = "calculated" if hze_transport is None and mission_gl4 is None else "diagnostic"
+    return ModelInfo(name=name, version=version, status=status, source=source)
+
+
 @dataclass(frozen=True)
 class ShieldingNormativeTables:
     """Normative shielding/LET tables loaded from package resources."""
@@ -60,6 +90,7 @@ class ShieldingNormativeTables:
     al27_nonelastic_xs: Al27NonelasticCrossSectionTable
     secondary_proton_kernel: SecondaryProtonKernel
     electron_al_range: ElectronAlRangeEnergyTable | None = None
+    mission_gl4: MissionGL4 | None = None
 
 
 def _load_resource(relative_path: str, loader: Callable[[Path], _T]) -> _T:
@@ -185,5 +216,6 @@ __all__ = [
     "load_normative_proton_si_let_table",
     "load_normative_secondary_proton_kernel",
     "load_normative_shielding_tables",
+    "proton_hze_model_info",
     "proton_table_identity",
 ]

@@ -33,6 +33,8 @@ from radar.pipelines.dose import (
 )
 from radar.pipelines.erb import ERB_PIPELINE_COMPONENT, ErbPipelineResult
 from radar.pipelines.execution import (
+    MissionPipelines,
+    MissionRun,
     calculate_erb_pipeline_for_config,
     calculate_gcr_pipeline_for_config,
     calculate_sep_pipeline_for_config,
@@ -156,10 +158,13 @@ def _set_sep_pipeline_source_state(
     *,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    mission: MissionPipelines | None = None,
 ) -> tuple[CalculationResult, SepPipelineResult]:
     """Run the configured SEP pipeline and register it as the SEP source state."""
 
-    if hze_transport is not None:
+    if mission is not None:
+        pipeline_result = mission.sep()
+    elif hze_transport is not None:
         pipeline_result = calculate_sep_pipeline_for_config(config, hze_transport=hze_transport)
     else:
         pipeline_result = (
@@ -202,10 +207,13 @@ def _set_gcr_pipeline_source_state(
     *,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    mission: MissionPipelines | None = None,
 ) -> tuple[CalculationResult, GcrPipelineResult]:
     """Run the configured GCR pipeline and register it as the GCR source state."""
 
-    if hze_transport is not None:
+    if mission is not None:
+        pipeline_result = mission.gcr()
+    elif hze_transport is not None:
         pipeline_result = calculate_gcr_pipeline_for_config(config, hze_transport=hze_transport)
     else:
         pipeline_result = (
@@ -245,10 +253,11 @@ def _set_gcr_pipeline_source_state(
 def _set_erb_pipeline_source_state(
     result: CalculationResult,
     config: CalculationConfig,
+    mission: MissionPipelines | None = None,
 ) -> tuple[CalculationResult, ErbPipelineResult]:
     """Run the configured ERB pipeline and register it as the ERB source state."""
 
-    pipeline_result = calculate_erb_pipeline_for_config(config)
+    pipeline_result = mission.erb() if mission else calculate_erb_pipeline_for_config(config)
 
     electron_on_orbit_products = tuple(
         product
@@ -821,6 +830,7 @@ def execute_calculation(
     *,
     srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    mission: MissionRun | None = None,
 ) -> CalculationResult:
     """Execute RADAR calculation plumbing.
 
@@ -838,6 +848,7 @@ def execute_calculation(
     )
     if srim_hze is None:
         hze_transport = selected
+    bound = mission.bind(config, selected) if mission else None
     selection = {} if selected is None else {
         "hze_selection": json.dumps(ProjectHzeSelection.from_options(selected).snapshot())
     }
@@ -851,6 +862,7 @@ def execute_calculation(
             "profile": config.methodology.profile.value,
             "kp": str(config.kp),
             "proton_stopping": proton_table_identity(),
+            **(mission.details() if mission else {}),
             **selection,
         },
     )
@@ -867,7 +879,7 @@ def execute_calculation(
         if registration.source is RadiationSource.SEP:
             if hze_transport is not None:
                 result, sep_pipeline_result = _set_sep_pipeline_source_state(
-                    result, config, hze_transport=hze_transport,
+                    result, config, hze_transport=hze_transport, mission=bound,
                 )
                 continue
             result, sep_pipeline_result = (
@@ -880,7 +892,7 @@ def execute_calculation(
         if registration.source is RadiationSource.GCR:
             if hze_transport is not None:
                 result, gcr_pipeline_result = _set_gcr_pipeline_source_state(
-                    result, config, hze_transport=hze_transport,
+                    result, config, hze_transport=hze_transport, mission=bound,
                 )
                 continue
             result, gcr_pipeline_result = (
@@ -891,9 +903,10 @@ def execute_calculation(
             continue
 
         if registration.source is RadiationSource.ERB:
-            result, erb_pipeline_result = _set_erb_pipeline_source_state(
-                result,
-                config,
+            result, erb_pipeline_result = (
+                _set_erb_pipeline_source_state(result, config)
+                if bound is None
+                else _set_erb_pipeline_source_state(result, config, mission=bound)
             )
             continue
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from radar.core.log import LogLevel
 from radar.core.products import SpectrumProduct, select_products_for_assessment_mode
@@ -38,6 +39,9 @@ from radar.output_tables import OutputTable
 from radar.pipelines.shield_ids import shield_table_id_token
 from radar.shielding.resources import load_normative_shielding_tables
 from radar.solar_activity.model import build_calculation_solar_activity
+
+if TYPE_CHECKING:
+    from radar.shielding.mission_gl4 import MissionGL4
 
 ERB_PIPELINE_COMPONENT = "erb_pipeline"
 ERB_MODEL_COMPONENT = "erb_model"
@@ -134,6 +138,7 @@ def _calculate_erb_shielding_by_thickness(
     *,
     products: tuple[SpectrumProduct, ...],
     thicknesses_g_cm2: tuple[float, ...],
+    mission_gl4: MissionGL4 | None = None,
 ) -> tuple[ErbShieldingPipelineProduct, ...]:
     shielding_products = tuple(
         product
@@ -145,6 +150,8 @@ def _calculate_erb_shielding_by_thickness(
         return ()
 
     tables = load_normative_shielding_tables(include_hze=False)
+    if mission_gl4 is not None:
+        tables = replace(tables, mission_gl4=mission_gl4)
     shielding_results: list[ErbShieldingPipelineProduct] = []
 
     for thickness_g_cm2 in thicknesses_g_cm2:
@@ -349,6 +356,8 @@ class ErbPipelineResult:
 def calculate_erb_pipeline(
     config: CalculationConfig,
     erb_model: ErbModelProtocol,
+    *,
+    mission_gl4: MissionGL4 | None = None,
 ) -> ErbPipelineResult:
     """Calculate ERB spectra and register calculation metadata."""
 
@@ -472,6 +481,7 @@ def calculate_erb_pipeline(
         shielding_by_thickness = _calculate_erb_shielding_by_thickness(
             products=shielding_input_products,
             thicknesses_g_cm2=config.shielding.thicknesses_g_cm2,
+            mission_gl4=mission_gl4,
         )
         diagnostics = [item.proton_let for item in shielding_by_thickness if item.proton_let]
         diagnostic_reasons = tuple(dict.fromkeys(r for d in diagnostics for r in d.reasons))
@@ -503,9 +513,11 @@ def calculate_erb_pipeline(
         calculation_result = calculation_result.set_model_info(
             ModelInfo(
                 name=ERB_SHIELDING_MODEL,
-                version=ERB_SHIELDING_MODEL_VERSION,
-                status="calculated",
-                source=ERB_SHIELDING_DOCUMENT,
+                version=(ERB_SHIELDING_MODEL_VERSION if mission_gl4 is None
+                         else "gl4_protons_electron_primary_v1"),
+                status="calculated" if mission_gl4 is None else "diagnostic",
+                source=(ERB_SHIELDING_DOCUMENT if mission_gl4 is None
+                        else f"{ERB_SHIELDING_DOCUMENT}; GL4 sha256:{mission_gl4.fingerprint}"),
             )
         )
         calculation_result = calculation_result.set_component_status(
