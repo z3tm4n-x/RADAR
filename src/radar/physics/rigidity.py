@@ -33,8 +33,8 @@ def ion_kinetic_energy_per_nucleon_to_rigidity_gv(
 ) -> float:
     """Convert ion kinetic energy per nucleon to magnetic rigidity in GV.
 
-    The mass_to_charge argument is A/Z for the ion. For protons A/Z = 1, so
-    this reduces to the proton kinetic-energy rigidity conversion.
+    Use A/q with the incident ionic charge in units of e. Only a fully
+    stripped ion has q=Z; a proton has A/q=1.
     """
 
     if not isfinite(kinetic_energy_mev_per_nucleon):

@@ -24,6 +24,12 @@ rest-energy constant or gamma guard was changed by this audit.
 
 ## Unresolved AKL conventions and release gate
 
+**Superseded calendar and charge treatment.** The historical audit below
+describes the former guard. [OST v5 / hybrid GOST v4](ost_gcr_m1.md) fold
+the V.13 argument about mid-cycle and apply separate q=+1 access to AKL
+before time aggregation. The raw formula guard remains diagnostic only.
+These engineering choices do not establish the units or release readiness.
+
 Before В.13, and in the description of table В.3, the printed units are
 `cm^-2 s^-1 MeV^-1`: they omit both sr^-1 and the per-nucleon energy basis.
 В.2.1 explicitly specifies directional per-nucleon units for the main GCR

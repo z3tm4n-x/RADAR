@@ -153,17 +153,30 @@ def test_gcr_products_union_distinct_reasons_from_multiple_incomplete_bins() -> 
 
 
 @pytest.mark.parametrize("component", ("akl", "total"))
-def test_gcr_products_preserve_later_carbon_akl_gamma_guard(component: str) -> None:
-    from radar.gcr.components import OstGcrSolarState
+@pytest.mark.parametrize("reverse", (False, True))
+@pytest.mark.parametrize("force_guard", (False, True))
+def test_gcr_products_summarize_all_akl_phases(
+    component: str, reverse: bool, force_guard: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from radar.gcr import components, source_spectra
+    from radar.gcr.components import OstGcrSolarState, ost_akl_gamma
     from radar.gcr.source_spectra import (
         OST_AKL_CONVENTIONS_INCOMPLETE_REASON,
         OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON,
         calculate_ost_gcr_source_spectra_outside_magnetosphere,
     )
 
+    if force_guard:
+        # The folded phase never reaches the nonpositive gamma region in normal use.
+        def guarded_gamma(t: float) -> float:
+            return 0.0 if t == 5.0 else ost_akl_gamma(t)
+
+        monkeypatch.setattr(components, "ost_akl_gamma", guarded_gamma)
+        monkeypatch.setattr(source_spectra, "ost_akl_gamma", guarded_gamma)
+
     state = OstGcrSolarState(60.0, 50.0, 10.0, 100.0, 24, True)
     spectra = []
-    for time in (2.0, 6.0):
+    for time in (2.0, 6.0, 10.5):
         ion = calculate_ost_gcr_source_spectra_outside_magnetosphere(
             energy_grid_mev_per_nucleon=(10.0, 100.0),
             solar_state=state,
@@ -172,20 +185,46 @@ def test_gcr_products_preserve_later_carbon_akl_gamma_guard(component: str) -> N
             symbols=("C",),
         ).ion("C")
         spectra.append(ion.akl if component == "akl" else ion.total)
-    first, later = spectra
-    assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in first.incomplete_reasons
-    assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON in later.incomplete_reasons
-    if component == "akl":
-        assert later.y == (0.0, 0.0)
-    result = calculate_gcr_mission_products(
-        (GcrFluxTimeBin(first, 2.0), GcrFluxTimeBin(later, 3.0))
-    )
-    assert result.maximum_flux.spectrum.y == first.y
+    if reverse:
+        spectra.reverse()
+    result = calculate_gcr_mission_products(tuple(GcrFluxTimeBin(s, 1.0) for s in spectra))
+    expected_reasons = {OST_AKL_CONVENTIONS_INCOMPLETE_REASON}
+    if force_guard:
+        expected_reasons.add(OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON)
     for product in result.products:
         assert product.spectrum.completeness is SpectrumCompleteness.INCOMPLETE
-        assert set(product.spectrum.incomplete_reasons) == {
-            OST_AKL_CONVENTIONS_INCOMPLETE_REASON, OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON
-        }
+        assert set(product.spectrum.incomplete_reasons) == expected_reasons
+        trace = dict(product.spectrum.transformation_chain[0].parameters)
+        assert trace["ost_akl_time_policy"] == "engineering_nearest_11y_cycle_boundary_v1"
+        assert trace["ost_akl_gamma_zeroing_guard_active"] == str(force_guard).lower()
+        assert trace["ost_akl_gamma_zeroing_guard_bin_count"] == str(int(force_guard))
+        for key, low, high in (
+            ("ost_akl_years_from_cycle_start", 2.0, 10.5),
+            ("ost_akl_effective_years", 0.5, 5.0),
+            ("ost_akl_gamma", 0.0 if force_guard else ost_akl_gamma(5), ost_akl_gamma(0.5)),
+        ):
+            assert key not in trace
+            assert float(trace[f"{key}_min"]) == pytest.approx(low)
+            assert float(trace[f"{key}_max"]) == pytest.approx(high)
+
+
+def test_gcr_products_preserve_single_akl_bin_and_reject_missing_later_trace() -> None:
+    from radar.gcr.components import OstGcrSolarState
+    from radar.gcr.source_spectra import calculate_ost_gcr_source_spectra_outside_magnetosphere
+
+    oxygen = calculate_ost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=(1.0, 10.0),
+        solar_state=OstGcrSolarState(60.0, 50.0, 10.0, 100.0, 24, True),
+        nek_wolf_number=60.0,
+        akl_years_from_cycle_start=9.0,
+        symbols=("O",),
+    ).ion("O").total
+    valid = GcrFluxTimeBin(oxygen, 1.0)
+    for product in calculate_gcr_mission_products((valid,)).products:
+        assert product.spectrum.transformation_chain[0] == oxygen.transformation_chain[0]
+    missing = GcrFluxTimeBin(replace(oxygen, transformation_chain=()), 1.0)
+    with pytest.raises(ValueError, match="AKL time metadata"):
+        calculate_gcr_mission_products((valid, missing))
 
 
 def test_gcr_integral_products_stop_at_declared_finite_energy_boundary() -> None:

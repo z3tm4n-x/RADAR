@@ -24,7 +24,9 @@ from radar.validation.source_grid_matrix import _assert_roster, _selected, _sour
 from radar.validation.stage4_spectra import build_stage4_reference_config
 from scripts.audit_irene_full import _channels
 from scripts.check_erb_sampling import SCENARIOS, compare
-from scripts.validate_heo_orbit_sampling import _finite_trapezoid, _product_key, _source_rigidities
+from scripts.validate_heo_orbit_sampling import (
+    SourceAccess, _finite_trapezoid, _product_key, _rigidity_grid, _rigidity_metadata,
+)
 
 Record = dict[str, Any]
 Access = Callable[..., tuple[float, ...]]
@@ -48,8 +50,7 @@ def _sources() -> tuple[RigidityGrid, Record, Record]:
     """Keep the original energy nodes, including zero and incomplete source products."""
     items = _selected(_source_products(1))
     _assert_roster(items)
-    rigidities = {_product_key(p): _source_rigidities(p) for p in items}
-    grid = RigidityGrid(tuple(sorted({r for rr in rigidities.values() for r in rr})))
+    grid = _rigidity_grid(items, include_diagnostic_nodes=False)
     index = {r: i for i, r in enumerate(grid.values_gv)}
     data: Record = {}
     summary: Record = {}
@@ -59,15 +60,14 @@ def _sources() -> tuple[RigidityGrid, Record, Record]:
         if (key in data or s.bin_edges is not None or s.completeness is None
                 or s.mission_duration_s != (None if peak else WINDOWS["mission"])):
             raise ValueError(f"Unexpected source identity, grid or temporal basis: {key}")
-        data[key] = dict(x=s.x, y=s.y, indices=tuple(index[r] for r in rigidities[key]),
-                         unit=s.y_unit.value)
+        data[key] = dict(x=s.x, access=SourceAccess.prepare(p, index), unit=s.y_unit.value)
         summary[key] = dict(
             status=s.completeness.value, reasons=s.incomplete_reasons, zero=not any(s.y),
             mode="peak" if peak else "cumulative", mission_duration_s=s.mission_duration_s,
             energy_unit=s.x_unit.value, differential_unit=s.y_unit.value,
             integral_unit="cm^-2 s^-1" if peak else "cm^-2", nodes=len(s.x),
             bounds=(s.x[0], s.x[-1]), integral=_finite_trapezoid(s.x, s.y),
-            sha256=_digest(asdict(p)),
+            sha256=_digest(asdict(p)), **_rigidity_metadata(p),
         )
     return grid, data, summary
 
@@ -78,8 +78,7 @@ def _weighted(sources: Record, grid: RigidityGrid, values: tuple[float, ...]) ->
         raise ValueError("Access must not decrease with rigidity.")
     result = {}
     for key, s in sources.items():
-        # Both peak and fluence already carry their own time basis.
-        y = tuple(v * psi[i] for v, i in zip(s["y"], s["indices"], strict=True))
+        y = s["access"].apply(psi)
         result[key] = dict(x=s["x"], y=y, unit=s["unit"], integral=_finite_trapezoid(s["x"], y))
     return result
 
@@ -197,7 +196,7 @@ def build_report(
         mission=asdict(config.mission), base_steps=base_steps,
         source_products=summary, rigidities=len(grid.values_gv), grid_sha256=_digest(grid.values_gv),
         metric="100*(base-refined)/refined; strict absolute <1% on nonzero reference",
-        scope="Fixed external OST sources times mean access, no time scaling, no Al. "
+        scope="Fixed OST sources with charge-specific mean access before aggregation, no extra time scaling, no Al. "
               "Trapezoid on common energy nodes; MLT ensemble, not a reconstruction. "
               "Full-duration density and optional MLT refinement test separate quadratures. "
               "Kp, no disturbance and shadow changes are model sensitivities only.",

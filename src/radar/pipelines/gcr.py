@@ -42,6 +42,7 @@ from radar.gcr.model import (
     gcr_source_energy_domain_reasons,
     validate_gcr_energy_spectrum,
 )
+from radar.gcr.charge import AKL_CHARGE_POLICY
 from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
 from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
 from radar.gcr.pipeline_shielding import (
@@ -694,6 +695,7 @@ def calculate_gcr_pipeline(
                 "products": str(len(products)),
                 "penetration_model": penetration_output.penetration.model,
                 "penetration_version": GCR_GEOMAGNETIC_PENETRATION_MODEL_VERSION,
+                "akl_charge_policy_if_present": AKL_CHARGE_POLICY,
                 "rigidity_grid_points": str(len(penetration_output.rigidity_grid.values_gv)),
                 "qualification_reasons": "; ".join(on_orbit_incomplete_reasons) or "none",
             },

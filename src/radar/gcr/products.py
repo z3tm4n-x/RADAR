@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from typing import Final
 
@@ -190,6 +190,48 @@ def _pointwise_maximum_values(time_bins: tuple[GcrFluxTimeBin, ...]) -> tuple[fl
     return tuple(values)
 
 
+def _akl_time_summary(spectra: tuple[Spectrum1D, ...]) -> Spectrum1D:
+    """Replace the first bin's V.13 parameters with all-bin statistics."""
+
+    reference = spectra[0]
+    if len(spectra) == 1:
+        return reference
+
+    guard = "ost_akl_gamma_zeroing_guard_active"
+    fields = ("ost_akl_years_from_cycle_start", "ost_akl_effective_years", "ost_akl_gamma")
+    rows = [
+        dict(step.parameters)
+        for spectrum in spectra
+        for step in spectrum.transformation_chain
+        if step.name == "gcr_source_spectrum"
+        and any(key == guard for key, _ in step.parameters)
+    ]
+    if not rows:
+        return reference
+    if len(rows) != len(spectra) or any(
+        row[guard] not in ("true", "false") or not all(key in row for key in fields)
+        or row.get("ost_akl_time_policy") != rows[0].get("ost_akl_time_policy")
+        for row in rows
+    ):
+        raise ValueError("GCR time bins have incomplete or inconsistent AKL time metadata.")
+
+    summary = rows[0].copy()
+    for key in fields:
+        del summary[key]
+        values = [float(row[key]) for row in rows]
+        summary[f"{key}_min"] = f"{min(values):.17g}"
+        summary[f"{key}_max"] = f"{max(values):.17g}"
+    guarded = sum(row[guard] == "true" for row in rows)
+    summary[guard] = str(guarded > 0).lower()
+    summary["ost_akl_gamma_zeroing_guard_bin_count"] = str(guarded)
+    chain = tuple(
+        replace(step, parameters=tuple(summary.items()))
+        if step.name == "gcr_source_spectrum" else step
+        for step in reference.transformation_chain
+    )
+    return replace(reference, transformation_chain=chain)
+
+
 def _combined_time_bin_reference(time_bins: tuple[GcrFluxTimeBin, ...]) -> Spectrum1D:
     """Merge input status and references even from zero or non-maximum bins."""
 
@@ -211,7 +253,7 @@ def _combined_time_bin_reference(time_bins: tuple[GcrFluxTimeBin, ...]) -> Spect
         spectrum.model_reference for spectrum in spectra if spectrum.model_reference is not None
     )
     return derive_spectrum(
-        spectra[0],
+        _akl_time_summary(spectra),
         completeness=completeness,
         incomplete_reasons=reasons,
         additional_document_refs=tuple(

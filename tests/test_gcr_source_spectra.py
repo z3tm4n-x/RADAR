@@ -378,9 +378,7 @@ def test_akl_assumptions_mark_only_akl_and_total_for_contributing_ions(
     for spectrum in (ion.akl, ion.total):
         assert spectrum.completeness is SpectrumCompleteness.INCOMPLETE
         assert OST_AKL_CONVENTIONS_INCOMPLETE_REASON in spectrum.incomplete_reasons
-        assert (OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON in spectrum.incomplete_reasons) == (
-            time == 6.0
-        )
+        assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in spectrum.incomplete_reasons
         metadata = dict(spectrum.transformation_chain[0].parameters)
         assert metadata["ost_akl_conventions_status"] == "pending_source_or_reference_comparison"
         assert metadata["ost_akl_printed_flux_units"] == "cm^-2 s^-1 MeV^-1"
@@ -388,9 +386,13 @@ def test_akl_assumptions_mark_only_akl_and_total_for_contributing_ions(
             "cm^-2 sr^-1 s^-1 (MeV/nucleon)^-1"
         )
         assert metadata["ost_akl_angular_conversion"] == "directional_times_4pi_provisional"
-        assert metadata["ost_akl_assumed_time_unit"] == "years_since_solar_cycle_start"
+        assert metadata["ost_akl_assumed_time_unit"] == "years"
+        assert metadata["ost_akl_time_policy"] == "engineering_nearest_11y_cycle_boundary_v1"
         assert float(metadata["ost_akl_years_from_cycle_start"]) == time
-        assert metadata["ost_akl_gamma_zeroing_guard_active"] == str(time == 6.0).lower()
+        effective = 2.0 if time == 2.0 else 5.0
+        assert float(metadata["ost_akl_effective_years"]) == effective
+        assert float(metadata["ost_akl_gamma"]) == pytest.approx(0.15 - 4.5e-5 * effective**4.6)
+        assert metadata["ost_akl_gamma_zeroing_guard_active"] == "false"
     for spectrum in (ion.main, ion.nek):
         assert OST_AKL_CONVENTIONS_INCOMPLETE_REASON not in spectrum.incomplete_reasons
         assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in spectrum.incomplete_reasons
@@ -404,10 +406,37 @@ def test_akl_assumptions_mark_only_akl_and_total_for_contributing_ions(
     assert ion.total.y == pytest.approx(
         tuple(sum(values) for values in zip(ion.main.y, ion.nek.y, ion.akl.y, strict=True))
     )
-    if time == 6.0:
-        assert ion.akl.y == (0.0, 0.0)
-    else:
-        assert all(value > 0.0 for value in ion.akl.y)
+    assert all(value > 0.0 for value in ion.akl.y)
+
+
+@pytest.mark.parametrize("time", (0.0, 0.5, 5.5, 6.0, 10.5, 11.0, 11.5, 21.5))
+def test_akl_time_policy_is_shared_by_ost_and_gost_but_not_main_or_nek(time: float) -> None:
+    grid = (10.0, 30.0)
+    symbols = ("He", "C", "N", "O", "Ne", "Ar")
+    gost = calculate_gost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=grid,
+        solar_state=_gost_state(),
+        nek_wolf_number=100.0,
+        akl_years_from_cycle_start=time,
+        symbols=symbols,
+    )
+    effective = min(abs(time - minimum) for minimum in (0, 11, 22))
+    ost = calculate_ost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=grid,
+        solar_state=_ost_state(),
+        nek_wolf_number=60.0,
+        akl_years_from_cycle_start=effective,
+        symbols=symbols,
+    )
+    for symbol in symbols:
+        ion = gost.ion(symbol)
+        assert ion.akl.y == ost.ion(symbol).akl.y
+        assert ion.nek.y != ost.ion(symbol).nek.y
+        metadata = dict(ion.total.transformation_chain[0].parameters)
+        assert float(metadata["ost_akl_years_from_cycle_start"]) == time
+        assert float(metadata["ost_akl_effective_years"]) == effective
+        for component in (ion.main, ion.nek):
+            assert "ost_akl_time_policy" not in dict(component.transformation_chain[0].parameters)
 
 
 @pytest.mark.parametrize("time", (2.0, 6.0))
@@ -443,7 +472,7 @@ def test_experimental_gost_retains_hybrid_reason_and_localizes_akl_reasons() -> 
             assert GOST_GCR_HYBRID_INCOMPLETE_REASON in spectrum.incomplete_reasons
             has_akl = ion.symbol != "H" and spectrum in (ion.akl, ion.total)
             assert (OST_AKL_CONVENTIONS_INCOMPLETE_REASON in spectrum.incomplete_reasons) == has_akl
-            assert (OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON in spectrum.incomplete_reasons) == has_akl
+            assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in spectrum.incomplete_reasons
 
 
 def test_gcr_source_spectra_units_note_documents_both_conversion_paths() -> None:

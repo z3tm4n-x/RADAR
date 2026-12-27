@@ -418,7 +418,7 @@ def build_report(
         "input_sha256_before": inputs_before, "input_sha256_after": inputs_after,
         "rigidity_gv": grid.values_gv, "variants": variants, "comparisons": _comparisons(variants),
         "conventions": {
-            "kp": 3, "source_operator": "fixed_source_times_dimensionless_psi_no_extra_time_factor",
+            "kp": 3, "source_operator": "charge_specific_psi_before_source_aggregation_no_extra_time_factor",
             "source_integral": "finite_energy_linear_trapezoid_existing_centers_no_tail",
             "source_time": "2026_five_year_model_products_fixed_once_not_window_fluences",
             "initial_orientation": "relative_Omega0_minus_thetaG0_not_UTC_launch_epoch",

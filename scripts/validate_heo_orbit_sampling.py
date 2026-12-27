@@ -21,7 +21,9 @@ from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig
 from radar.core.types import OrbitType, Particle, RadiationProductKind, RadiationSource, SpectrumQuantity
 from radar.gcr.model import GcrModelInput, OstGcrModel
-from radar.gcr.penetration import gcr_product_mass_to_charge
+from radar.gcr.penetration import (
+    gcr_akl_mass_to_charge, gcr_product_mass_to_charge, gcr_values_with_access,
+)
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
 from radar.geomagnetic.ost_orbit import (
     OST_GRAVITATIONAL_PARAMETER_KM3_S2, OstOrbitTrace, sample_ost_orbit,
@@ -206,10 +208,66 @@ def _source_rigidities(product: SpectrumProduct) -> tuple[float, ...]:
     ) for energy in product.spectrum.x)
 
 
-def _rigidity_grid(products: tuple[SpectrumProduct, ...]) -> RigidityGrid:
-    diagnostic_nodes = tuple(10.0 ** (-4.0 + 6.0 * i / 400) for i in range(401))
-    exact_source_nodes = tuple(r for product in products for r in _source_rigidities(product))
-    return RigidityGrid(tuple(sorted(set((*diagnostic_nodes, *exact_source_nodes)))))
+def _akl_rigidities(product: SpectrumProduct) -> tuple[float, ...]:
+    if product.spectrum.source is not RadiationSource.GCR:
+        return ()
+    ratio = gcr_akl_mass_to_charge(product)
+    if ratio is None:
+        return ()
+    return tuple(ion_kinetic_energy_per_nucleon_to_rigidity_gv(energy, ratio)
+                 for energy in product.spectrum.x)
+
+
+def _rigidity_grid(
+    products: tuple[SpectrumProduct, ...], *, include_diagnostic_nodes: bool = True,
+) -> RigidityGrid:
+    nodes: set[float] = set()
+    if include_diagnostic_nodes:
+        nodes.update(10.0 ** (-4.0 + 6.0 * i / 400) for i in range(401))
+    for product in products:
+        nodes.update(_source_rigidities(product))
+        nodes.update(_akl_rigidities(product))
+    return RigidityGrid(tuple(sorted(nodes)))
+
+
+def _rigidity_metadata(product: SpectrumProduct) -> dict[str, Any]:
+    if product.spectrum.source is RadiationSource.SEP:
+        convention = "SEP_B9_A_over_Q_production_helper"
+    else:
+        akl_ratio = gcr_akl_mass_to_charge(product)
+        if akl_ratio is not None:
+            return {
+                "rigidity_mass_to_charge_used": _mass_to_charge(product),
+                "akl_mass_to_charge_used": akl_ratio,
+                "rigidity_mass_to_charge_convention": "GCR_and_NEK_A_over_Z_AKL_A_over_1_before_aggregation",
+            }
+        convention = "GCR_parameter_A_over_Z_production_helper"
+    return {"rigidity_mass_to_charge_used": _mass_to_charge(product),
+            "rigidity_mass_to_charge_convention": convention}
+
+
+@dataclass(frozen=True)
+class SourceAccess:
+    """Cache exact access indices, not a single effective charge for mixed spectra."""
+
+    y: tuple[float, ...]
+    indices: tuple[int, ...]
+    akl_indices: tuple[int, ...] = ()
+    mixed_product: SpectrumProduct | None = None
+
+    @classmethod
+    def prepare(cls, product: SpectrumProduct, index: dict[float, int]) -> SourceAccess:
+        main = tuple(index[r] for r in _source_rigidities(product))
+        akl = tuple(index[r] for r in _akl_rigidities(product))
+        return cls(product.spectrum.y, main, akl, product if akl else None)
+
+    def apply(self, values: tuple[float, ...]) -> tuple[float, ...]:
+        if self.mixed_product is None:
+            return tuple(y * values[i] for y, i in zip(self.y, self.indices, strict=True))
+        return gcr_values_with_access(
+            self.mixed_product, tuple(values[i] for i in self.indices),
+            tuple(values[i] for i in self.akl_indices),
+        )
 
 
 def _finite_trapezoid(x: tuple[float, ...], y: tuple[float, ...]) -> float:
@@ -301,12 +359,11 @@ def _variant(
         samples=trace.samples, rigidity_grid=grid, kp=3, apply_disturbance=True,
         mlt_sample_count=spec.mlt_sample_count,
     )
-    value_by_rigidity = dict(zip(grid.values_gv, operator.values, strict=True))
+    index = {r: i for i, r in enumerate(grid.values_gv)}
     integrals: dict[str, Any] = {}
     for product in products:
         spectrum = product.spectrum
-        factors = tuple(value_by_rigidity[r] for r in _source_rigidities(product))
-        penetrated = tuple(y * factor for y, factor in zip(spectrum.y, factors, strict=True))
+        penetrated = SourceAccess.prepare(product, index).apply(operator.values)
         integral = _finite_trapezoid(spectrum.x, penetrated)
         integrals[_product_key(product)] = {
             "value": integral,
@@ -323,11 +380,7 @@ def _variant(
             "energy_unit": spectrum.x_unit.value,
             "source_completeness": spectrum.completeness.value if spectrum.completeness else None,
             "source_incomplete_reasons": spectrum.incomplete_reasons,
-            "rigidity_mass_to_charge_used": _mass_to_charge(product),
-            "rigidity_mass_to_charge_convention": (
-                "SEP_B9_A_over_Q_production_helper" if spectrum.source is RadiationSource.SEP
-                else "GCR_parameter_A_over_Z_production_helper"
-            ),
+            **_rigidity_metadata(product),
             "source_integral_same_grid": _finite_trapezoid(spectrum.x, spectrum.y),
         }
     return {
@@ -451,7 +504,7 @@ def build_report(scope: str = "all") -> dict[str, Any]:
         "variants": variants, "comparisons": _comparisons(variants),
         "conventions": {
             "kp": 3, "initial_raan_deg": "per_variant_explicit_zero_except_raan_sweep",
-            "source_operator": "source_product_times_dimensionless_psi_no_extra_time_factor",
+            "source_operator": "charge_specific_psi_before_source_aggregation_no_extra_time_factor",
             "grid": "union_401_log_rigidity_nodes_and_exact_source_rigidities",
             "source_integral": "finite_energy_linear_trapezoid_between_existing_centers_no_tail",
             "orbit_weights": "equal_complete_temporal_cells",

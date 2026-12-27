@@ -268,6 +268,10 @@ def test_fixed_source_metrics_preserve_units_reasons_and_have_no_time_multiplier
             assert metric["unit"] == "cm^-2 s^-1"
             assert metric["mission_duration_s"] is None
     assert unit_metrics["sep:Fe:mission_fluence"]["rigidity_mass_to_charge_used"] == 4.12
+    for kind in ("maximum_flux", "mission_fluence"):
+        helium = unit_metrics[f"gcr:He:{kind}"]
+        assert helium["rigidity_mass_to_charge_used"] == 2.
+        assert helium["akl_mass_to_charge_used"] == 4.
 
 
 def test_comparison_unknown_zero_reference_is_not_fabricated_convergence(runner: ModuleType) -> None:
@@ -305,7 +309,7 @@ def test_real_smoke_report_preserves_incomplete_status_and_partial_final_cell(
     progress: list[dict[str, Any]] = []
     report = runner.build_report("smoke", progress=progress.append)
     assert len(report["source_products"]) == 12
-    assert len(report["rigidity_gv"]) == 1047
+    assert len(report["rigidity_gv"]) == 1047 + 81  # Separate He+ access at every energy.
     assert report["model_sha256_before"] == report["model_sha256_after"]
     assert report["input_sha256_before"] == report["input_sha256_after"]
     assert report["normative_release_eligible"] is False

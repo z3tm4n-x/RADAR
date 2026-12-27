@@ -124,6 +124,13 @@ def test_rigidity_grid_contains_exact_source_nodes_and_uses_production_mass_rati
         assert values[0] == ion_kinetic_energy_per_nucleon_to_rigidity_gv(
             product.spectrum.x[0], runner._mass_to_charge(product),
         )
+        akl = runner._akl_rigidities(product)
+        if runner._product_key(product).startswith("gcr:He:"):
+            assert akl == tuple(ion_kinetic_energy_per_nucleon_to_rigidity_gv(energy, 4.)
+                                for energy in product.spectrum.x)
+            assert set(akl).issubset(grid.values_gv)
+        else:
+            assert not akl
     iron = next(p for p in sources if p.spectrum.species and p.spectrum.species.symbol == "Fe"
                 and p.spectrum.source is RadiationSource.GCR)
     assert gcr_product_mass_to_charge(iron) == pytest.approx(55.8 / 26.0)

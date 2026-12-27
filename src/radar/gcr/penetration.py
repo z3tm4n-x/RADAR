@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig
-from radar.core.spectra import TransformationStep
+from radar.core.spectra import Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import (
     derive_spectrum,
     integrate_differential_spectrum_finite_upper_bound,
@@ -16,7 +16,13 @@ from radar.core.units import Unit
 from radar.geomagnetic.ost_penetration import build_ost_penetration_function_for_config
 from radar.geomagnetic.penetration import PenetrationFunction
 from radar.geomagnetic.rigidity import RigidityGrid
-from radar.geomagnetic.spectrum import apply_hze_penetration, apply_proton_penetration
+from radar.geomagnetic.spectrum import (
+    apply_hze_penetration,
+    apply_proton_penetration,
+    hze_penetration_factors,
+    hze_spectrum_with_access,
+)
+from radar.gcr.charge import AKL_CHARGE_POLICY, gcr_akl_mass_to_charge, gcr_values_with_access
 from radar.gcr.parameters import get_gost_gcr_ion_parameters
 from radar.gcr.products import GCR_FINITE_DOMAIN_INTEGRATION_STEP
 from radar.physics.rigidity import (
@@ -212,7 +218,7 @@ def _gcr_ion_symbol_from_product(product: SpectrumProduct) -> str:
 
 
 def gcr_product_mass_to_charge(product: SpectrumProduct) -> float:
-    """Return A/Z for one GCR product."""
+    """Return the main/NEK A/Z. AKL requires its own A/q."""
 
     if product.spectrum.particle is Particle.PROTON:
         return 1.0
@@ -244,14 +250,16 @@ def gcr_rigidity_grid_for_products(
             continue
 
         if product.spectrum.particle is Particle.HZE:
-            mass_to_charge = gcr_product_mass_to_charge(product)
-            values_gv.update(
-                ion_kinetic_energy_per_nucleon_to_rigidity_gv(
-                    kinetic_energy_mev_per_nucleon=energy_mev_per_nucleon,
-                    mass_to_charge=mass_to_charge,
+            for ratio in (gcr_product_mass_to_charge(product), gcr_akl_mass_to_charge(product)):
+                if ratio is None:
+                    continue
+                values_gv.update(
+                    ion_kinetic_energy_per_nucleon_to_rigidity_gv(
+                        kinetic_energy_mev_per_nucleon=energy,
+                        mass_to_charge=ratio,
+                    )
+                    for energy in product.spectrum.x
                 )
-                for energy_mev_per_nucleon in product.spectrum.x
-            )
             continue
 
         msg = "GCR geomagnetic penetration requires proton or HZE products."
@@ -262,6 +270,32 @@ def gcr_rigidity_grid_for_products(
         raise ValueError(msg)
 
     return RigidityGrid(values_gv=tuple(sorted(values_gv)))
+
+
+def _penetrate_ion(product: SpectrumProduct, penetration: PenetrationFunction) -> Spectrum1D:
+    main_ratio = gcr_product_mass_to_charge(product)
+    akl_ratio = gcr_akl_mass_to_charge(product)
+    spectrum = product.spectrum
+    if akl_ratio is None:
+        return apply_hze_penetration(spectrum, penetration, main_ratio)
+
+    values = gcr_values_with_access(
+        product,
+        hze_penetration_factors(spectrum, penetration, main_ratio),
+        hze_penetration_factors(spectrum, penetration, akl_ratio),
+    )
+    return hze_spectrum_with_access(
+        spectrum=spectrum,
+        penetration=penetration,
+        values=values,
+        charge_parameters=(
+            ("main_nek_mass_to_charge", f"{main_ratio:.17g}"),
+            ("akl_mass_to_charge", f"{akl_ratio:.17g}"),
+            ("akl_ionic_charge_e", "1"),
+            ("akl_charge_policy", AKL_CHARGE_POLICY),
+            ("aggregation_order", "access_per_component_then_sum_per_bin_then_statistic"),
+        ),
+    )
 
 
 def apply_gcr_penetration_to_products(
@@ -306,11 +340,7 @@ def apply_gcr_penetration_to_products(
         if product.spectrum.particle is Particle.HZE:
             penetrated_product = SpectrumProduct(
                 kind=product.kind,
-                spectrum=apply_hze_penetration(
-                    spectrum=product.spectrum,
-                    penetration=penetration,
-                    mass_to_charge=gcr_product_mass_to_charge(product),
-                ),
+                spectrum=_penetrate_ion(product, penetration),
                 label=product.label,
             )
             transformed_products.extend(
@@ -361,6 +391,8 @@ __all__ = [
     "GcrGeomagneticPenetrationOutput",
     "apply_gcr_penetration_to_products",
     "apply_ost_geomagnetic_penetration_to_gcr_products",
+    "gcr_akl_mass_to_charge",
     "gcr_product_mass_to_charge",
     "gcr_rigidity_grid_for_products",
+    "gcr_values_with_access",
 ]

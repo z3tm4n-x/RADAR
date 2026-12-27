@@ -22,6 +22,7 @@ from radar.core.types import (
     TemporalBasis,
 )
 from radar.core.units import Unit
+from radar.solar_activity.cycle import SOLAR_CYCLE_YEARS
 from radar.solar_activity.gost import (
     GOST_WOLF_FALLBACK,
     GOST_WOLF_PROXY_METADATA,
@@ -66,8 +67,8 @@ GCR_NEK_COMPONENT: Final[str] = "nek"
 GCR_AKL_COMPONENT: Final[str] = "akl"
 GCR_TOTAL_COMPONENT: Final[str] = "total"
 
-OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v4"
-GOST_GCR_SOURCE_VERSION: Final[str] = "gost_r_25645_150_2025_main_plus_ost_appendix_v_v3"
+OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v5"
+GOST_GCR_SOURCE_VERSION: Final[str] = "gost_r_25645_150_2025_main_plus_ost_appendix_v_v4"
 GCR_WOLF_DATASET_REF: Final[str] = "ost_134_1044_2007/table_g_1_wolf_numbers.csv"
 GOST_GCR_HYBRID_INCOMPLETE_REASON: Final[str] = (
     "Experimental GOST R 25645.150-2025 main spectrum with OST NEK/AKL; "
@@ -81,10 +82,12 @@ OST_NEK_HE_BC_INCOMPLETE_REASON: Final[str] = (
     "OST NEK helium b_c is pending an isolated COSRAD comparison; the printed "
     "6.6e-2 value is provisional"
 )
+OST_AKL_TIME_POLICY: Final[str] = "engineering_nearest_11y_cycle_boundary_v1"
 OST_AKL_CONVENTIONS_INCOMPLETE_REASON: Final[str] = (
     "OST Appendix V.13 AKL angular, energy and time conventions are unconfirmed: "
     "the printed cm^-2 s^-1 MeV^-1 and unspecified time unit do not establish "
-    "the implemented directional per-nucleon spectrum, 4*pi conversion and years"
+    "the implemented directional per-nucleon spectrum, 4*pi conversion or the "
+    "engineering time in years to the nearest 11-year cycle boundary"
 )
 OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON: Final[str] = (
     "OST Appendix V.13 AKL was set to zero by the implementation guard for "
@@ -98,7 +101,8 @@ GCR_SOURCE_SPECTRA_UNITS_NOTE: Final[str] = (
     "with 4*pi*1e-7. Only NEK and AKL use the directional "
     "cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1 convention and are converted only with 4*pi. "
     "For AKL, this angular/energy convention and time in years are provisional: "
-    "the supplied V.13 prints cm^-2 s^-1 MeV^-1 and no time unit."
+    "the supplied V.13 prints cm^-2 s^-1 MeV^-1 and no time unit. Folding time "
+    "at mid-cycle is a RADAR engineering assumption, not a rule in V.13."
 )
 
 OstSolarStateForEnergy = Callable[[float, GcrIonParameters], OstGcrSolarState]
@@ -510,7 +514,7 @@ def _akl_values(
     *,
     energy_grid_mev_per_nucleon: tuple[float, ...],
     parameters: AklParameters | None,
-    years_from_cycle_start: float,
+    effective_years: float,
 ) -> tuple[float, ...]:
     if parameters is None:
         return _zero_values(energy_grid_mev_per_nucleon)
@@ -521,7 +525,7 @@ def _akl_values(
         directional_flux = ost_akl_differential_flux_directional_cm2_s_sr_mev(
             kinetic_energy_mev_per_nucleon=energy_mev_per_nucleon,
             parameters=parameters,
-            years_from_cycle_start=years_from_cycle_start,
+            years_from_cycle_start=effective_years,
         )
         values.append(
             low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
@@ -553,13 +557,14 @@ def _akl_method_provenance(
     *,
     parameters: AklParameters | None,
     years_from_cycle_start: float,
+    effective_years: float,
 ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     """Keep unresolved V.13 assumptions local to actual AKL contributors."""
 
     if parameters is None or parameters.c == 0.0:
         return (), ()
 
-    gamma = ost_akl_gamma(years_from_cycle_start)
+    gamma = ost_akl_gamma(effective_years)
     guard_active = gamma <= 0.0
     reasons: tuple[str, ...] = (OST_AKL_CONVENTIONS_INCOMPLETE_REASON,)
     if guard_active:
@@ -569,8 +574,10 @@ def _akl_method_provenance(
         ("ost_akl_printed_flux_units", "cm^-2 s^-1 MeV^-1"),
         ("ost_akl_assumed_input_flux_units", "cm^-2 sr^-1 s^-1 (MeV/nucleon)^-1"),
         ("ost_akl_angular_conversion", "directional_times_4pi_provisional"),
-        ("ost_akl_assumed_time_unit", "years_since_solar_cycle_start"),
+        ("ost_akl_assumed_time_unit", "years"),
+        ("ost_akl_time_policy", OST_AKL_TIME_POLICY),
         ("ost_akl_years_from_cycle_start", f"{years_from_cycle_start:.17g}"),
+        ("ost_akl_effective_years", f"{effective_years:.17g}"),
         ("ost_akl_gamma", f"{gamma:.17g}"),
         ("ost_akl_gamma_nonpositive_policy", "set_zero_not_stated_in_standard"),
         ("ost_akl_gamma_zeroing_guard_active", str(guard_active).lower()),
@@ -584,7 +591,6 @@ def _build_ion_source_spectra(
     parameters: GcrIonParameters,
     main_values: tuple[float, ...],
     nek_values: tuple[float, ...],
-    akl_values: tuple[float, ...],
     akl_parameters: AklParameters | None,
     akl_years_from_cycle_start: float,
     version: str,
@@ -596,6 +602,15 @@ def _build_ion_source_spectra(
     wolf_reasons: tuple[str, ...] = (),
 ) -> GcrIonSourceSpectra:
     particle = _particle_for_z(parameters.z)
+    # V.13 defines elapsed time, not how to extend the fit past gamma = 0.
+    # Fold only its argument; the calendar, Wolf numbers and V.1/V.10 are unchanged.
+    phase = akl_years_from_cycle_start % SOLAR_CYCLE_YEARS
+    effective_years = min(phase, SOLAR_CYCLE_YEARS - phase)
+    akl_values = _akl_values(
+        energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
+        parameters=akl_parameters,
+        effective_years=effective_years,
+    )
     main_start = (
         bisect_left(energy_grid_mev_per_nucleon, GOST_MAIN_MIN_MEV_PER_NUCLEON)
         if model == GOST_GCR_SOURCE_SPECTRA_MODEL else 0
@@ -609,6 +624,7 @@ def _build_ion_source_spectra(
     akl_reasons, akl_metadata = _akl_method_provenance(
         parameters=akl_parameters,
         years_from_cycle_start=akl_years_from_cycle_start,
+        effective_years=effective_years,
     )
     akl_completeness = SpectrumCompleteness.INCOMPLETE if akl_reasons else completeness
     combined_akl_reasons = tuple(dict.fromkeys((*incomplete_reasons, *akl_reasons)))
@@ -771,11 +787,6 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
             z=parameters.z,
             wolf_number=nek_wolf_number,
         )
-        akl_values = _akl_values(
-            energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
-            parameters=akl_parameters_by_symbol.get(parameters.symbol),
-            years_from_cycle_start=akl_years_from_cycle_start,
-        )
         ions.append(
             _build_ion_source_spectra(
                 model=GOST_GCR_SOURCE_SPECTRA_MODEL,
@@ -783,7 +794,6 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
                 parameters=parameters,
                 main_values=main_values,
                 nek_values=nek_values,
-                akl_values=akl_values,
                 akl_parameters=akl_parameters_by_symbol.get(parameters.symbol),
                 akl_years_from_cycle_start=akl_years_from_cycle_start,
                 version=version,
@@ -847,11 +857,6 @@ def calculate_ost_gcr_source_spectra_outside_magnetosphere(
             z=parameters.z,
             wolf_number=nek_wolf_number,
         )
-        akl_values = _akl_values(
-            energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
-            parameters=akl_parameters_by_symbol.get(parameters.symbol),
-            years_from_cycle_start=akl_years_from_cycle_start,
-        )
         ions.append(
             _build_ion_source_spectra(
                 model=OST_GCR_SOURCE_SPECTRA_MODEL,
@@ -859,7 +864,6 @@ def calculate_ost_gcr_source_spectra_outside_magnetosphere(
                 parameters=parameters,
                 main_values=main_values,
                 nek_values=nek_values,
-                akl_values=akl_values,
                 akl_parameters=akl_parameters_by_symbol.get(parameters.symbol),
                 akl_years_from_cycle_start=akl_years_from_cycle_start,
                 version=version,
@@ -887,6 +891,7 @@ __all__ = [
     "OST_NEK_HE_BC_INCOMPLETE_REASON",
     "OST_AKL_CONVENTIONS_INCOMPLETE_REASON",
     "OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON",
+    "OST_AKL_TIME_POLICY",
     "GOST_GCR_SOURCE_VERSION",
     "OST_GCR_SOURCE_VERSION",
     "GOST_GCR_SOURCE_SPECTRA_MODEL",

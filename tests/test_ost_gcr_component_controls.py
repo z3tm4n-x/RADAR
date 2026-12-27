@@ -7,8 +7,8 @@ import pytest
 from radar.core.spectra import Spectrum1D
 from radar.core.types import AngularBasis, SpectrumCompleteness
 from radar.core.units import Unit
-from radar.gcr.components import OstGcrSolarState
-from radar.gcr.parameters import get_ost_gcr_ion_parameters
+from radar.gcr.components import OstGcrSolarState, ost_akl_differential_flux_directional_cm2_s_sr_mev
+from radar.gcr.parameters import get_ost_akl_parameters, get_ost_gcr_ion_parameters
 from radar.gcr.source_spectra import (
     OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON,
     OST_NEK_HE_BC_INCOMPLETE_REASON,
@@ -25,7 +25,7 @@ _STATE = OstGcrSolarState(
 
 def _check_units_and_version(spectrum: Spectrum1D, *, proton: bool = False) -> None:
     assert spectrum.model_reference is not None
-    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v4"
+    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v5"
     assert spectrum.transformation_chain[0].version == spectrum.model_reference.version
     assert spectrum.angular_basis is AngularBasis.OMNIDIRECTIONAL_4PI
     assert spectrum.x_unit is (Unit.MEV if proton else Unit.MEV_PER_NUCLEON)
@@ -94,8 +94,11 @@ _AKL = {"He": 1.2e-3, "C": 4.6e-6, "N": 4.6e-5, "O": 2.4e-4, "Ne": 2.4e-5, "Ar":
 _CROSSING = (0.15 / 4.5e-5)**(1 / 4.6)
 
 
-@pytest.mark.parametrize("years", (0.0, 2.0, _CROSSING - 1e-6, _CROSSING + 1e-6))
-def test_v13_absolute_akl_and_implementation_cutoff(years: float) -> None:
+@pytest.mark.parametrize(
+    ("years", "effective"),
+    ((0., 0.), (2., 2.), (5.5, 5.5), (6., 5.), (9., 2.), (11., 0.), (20., 2.)),
+)
+def test_v13_absolute_akl_and_engineering_phase(years: float, effective: float) -> None:
     """Pin RADAR's provisional time, energy and angle interpretation, not a normative rule."""
     source = calculate_ost_gcr_source_spectra_outside_magnetosphere(
         energy_grid_mev_per_nucleon=_ENERGIES, solar_state=_STATE,
@@ -105,10 +108,23 @@ def test_v13_absolute_akl_and_implementation_cutoff(years: float) -> None:
         akl = source.ion(symbol).akl
         _check_units_and_version(akl)
         assert akl.completeness is SpectrumCompleteness.INCOMPLETE
-        suppressed = years > _CROSSING
-        assert (OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON in akl.incomplete_reasons) == suppressed
+        assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in akl.incomplete_reasons
         for energy, actual in zip(_ENERGIES, akl.y, strict=True):
+            exponent = -0.08 * effective**2.5 - (0.15 - 4.5e-5 * effective**4.6) * energy
+            expected = 4 * pi * coefficient * exp(exponent)
+            assert expected > 0
+            assert actual == pytest.approx(expected, rel=1e-14, abs=0)
+
+
+@pytest.mark.parametrize("years", (_CROSSING - 1e-6, _CROSSING + 1e-6))
+def test_v13_raw_formula_guard_is_still_available_for_diagnostics(years: float) -> None:
+    for symbol, parameters in get_ost_akl_parameters().items():
+        for energy in _ENERGIES:
+            actual = ost_akl_differential_flux_directional_cm2_s_sr_mev(
+                kinetic_energy_mev_per_nucleon=energy,
+                parameters=parameters,
+                years_from_cycle_start=years,
+            )
             exponent = -0.08 * years**2.5 - (0.15 - 4.5e-5 * years**4.6) * energy
-            unguarded = 4 * pi * coefficient * exp(exponent)
-            assert unguarded > 0
-            assert actual == pytest.approx(0.0 if suppressed else unguarded, rel=1e-14, abs=0)
+            expected = 0.0 if years > _CROSSING else _AKL[symbol] * exp(exponent)
+            assert actual == pytest.approx(expected, rel=1e-14, abs=0)

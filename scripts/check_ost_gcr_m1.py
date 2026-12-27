@@ -1,4 +1,4 @@
-"""Independent Appendix V check for the OST v4 external GCR spectrum (step 4.8 M1).
+"""Independent Appendix V check for the OST v5 external GCR spectrum (step 4.8 M1).
 
 Run with python -m scripts.check_ost_gcr_m1. The reference does not call
 production formula, units, parameter-table or solar-calendar helpers.
@@ -142,7 +142,7 @@ CYCLES = {
     ),
 }
 GRID = (1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 10000.0, 100000.0)
-VERSION = "ost_134_1044_2007_change_2_appendix_v_v4"
+VERSION = "ost_134_1044_2007_change_2_appendix_v_v5"
 
 
 class Ion(NamedTuple):
@@ -253,9 +253,13 @@ def reference(
     main = (density / 10000) * dr_de
     ac, bc, ag, bg = nek_coefficients(p.z)
     nek = 0.0 if not ac else exp(log(ac) - ag * log(energy) + w * (bc + bg * log(energy)))
-    t = (month + 0.5) / 12
+    # RADAR engineering extension, not a prescription in V.13: number of
+    # months from the nearest model minimum to the sampled midpoint.
+    t = (min(month, 131 - month) + 0.5) / 12
     slope = 0.15 - 0.000045 * t**4.6
-    akl = 0.0 if slope <= 0 else AKL.get(p.z, 0.0) * exp(-0.08 * t**2.5 - slope * energy)
+    if slope <= 0:
+        raise ValueError(f"Nonpositive folded AKL slope at month {month}")
+    akl = AKL.get(p.z, 0.0) * exp(-0.08 * t**2.5 - slope * energy)
     return Sample(delay, wl, 4 * pi * main, 4 * pi * nek, 4 * pi * akl)
 
 

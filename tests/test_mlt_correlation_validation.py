@@ -306,7 +306,7 @@ def test_report_does_not_promote_candidate_to_normative_or_mission_history(
     assert report["candidate_selection_performed"] is False
     assert report["source_roster_complete"] is False
     assert len(report["source_products"]) == 12
-    assert len(report["rigidity_gv"]) == 1047
+    assert len(report["rigidity_gv"]) == 1047 + 81  # Separate He+ access at every energy.
     assert len(progress) == 1
     assert report["model_sha256_before"] == report["model_sha256_after"]
     assert report["input_sha256_before"] == report["input_sha256_after"]

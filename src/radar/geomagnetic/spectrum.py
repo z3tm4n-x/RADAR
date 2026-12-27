@@ -193,7 +193,24 @@ def apply_hze_penetration(
         penetration=penetration,
         mass_to_charge=mass_to_charge,
     )
+    return hze_spectrum_with_access(
+        spectrum=spectrum,
+        penetration=penetration,
+        values=tuple(value * factor for value, factor in zip(spectrum.y, factors, strict=True)),
+        charge_parameters=(("mass_to_charge", f"{mass_to_charge:.17g}"),),
+        model=model,
+    )
 
+
+def hze_spectrum_with_access(
+    *,
+    spectrum: Spectrum1D,
+    penetration: PenetrationFunction,
+    values: tuple[float, ...],
+    charge_parameters: tuple[tuple[str, str], ...],
+    model: str | None = None,
+) -> Spectrum1D:
+    """Keep the same orbit and qualification trace for single or mixed charges."""
     output_model = model
 
     if output_model is None:
@@ -201,14 +218,14 @@ def apply_hze_penetration(
 
     transformed = derive_spectrum(
         spectrum,
-        y=tuple(value * factor for value, factor in zip(spectrum.y, factors)),
+        y=values,
         model=output_model,
         location=SpectrumLocation.ON_ORBIT,
         shielding=None,
         transformation=_penetration_transformation(
             spectrum, penetration, (
                 ("particle", "hze"),
-                ("mass_to_charge", f"{mass_to_charge:.17g}"),
+                *charge_parameters,
             ),
         ),
     )

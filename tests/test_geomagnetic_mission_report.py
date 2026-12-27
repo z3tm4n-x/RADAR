@@ -1,6 +1,7 @@
 """Step 4.4: keep fixed products, time quadrature and initial phase distinct."""
 
 import json
+import math
 
 import pytest
 
@@ -13,11 +14,13 @@ GRID = RigidityGrid((0.2, 0.3, 0.5))
 
 
 def _fixed():
-    shared = dict(x=(1., 3., 9.), indices=(0, 1, 2))
+    def row(y, unit):
+        return dict(x=(1., 3., 9.), access=diagnostic.SourceAccess(y, (0, 1, 2)), unit=unit)
+
     sources = {
-        "sep:p:peak_flux": dict(**shared, y=(1., 2., 1.), unit="cm^-2 s^-1 MeV^-1"),
-        "sep:p:mission_fluence": dict(**shared, y=(3., 6., 3.), unit="cm^-2 MeV^-1"),
-        "gcr:Po:mission_fluence": dict(**shared, y=(0., 0., 0.), unit="cm^-2 MeV^-1"),
+        "sep:p:peak_flux": row((1., 2., 1.), "cm^-2 s^-1 MeV^-1"),
+        "sep:p:mission_fluence": row((3., 6., 3.), "cm^-2 MeV^-1"),
+        "gcr:Po:mission_fluence": row((0., 0., 0.), "cm^-2 MeV^-1"),
     }
     return GRID, sources, {}
 
@@ -182,10 +185,36 @@ def test_complete_real_reference_inventory_and_identity_at_unit_access():
         for kind in ("maximum_flux", "mission_fluence")
     }
     assert any(r["status"] == "incomplete" and r["reasons"] for r in inventory.values())
-    assert set(index for row in sources.values() for index in row["indices"]) == set(
-        range(len(grid.values_gv)))
+    assert {index for row in sources.values() for index in (
+        *row["access"].indices, *row["access"].akl_indices,
+    )} == set(range(len(grid.values_gv)))
+    mixed = {key for key, row in sources.items() if row["access"].akl_indices}
+    assert mixed == {
+        f"gcr:{symbol}:{kind}" for symbol in ("He", "C", "N", "O", "Ne", "Ar")
+        for kind in ("maximum_flux", "mission_fluence")
+    }
     output = diagnostic._weighted(sources, grid, (1.,) * len(grid.values_gv))
     for key, r in inventory.items():
         assert r["mission_duration_s"] == (157788000. if r["mode"] == "cumulative" else None)
         assert output[key]["integral"] == r["integral"]
-        assert output[key]["y"] == sources[key]["y"]
+        assert output[key]["y"] == sources[key]["access"].y
+
+    # Access only above 1 GV separates singly charged oxygen from bare nuclei.
+    # Evaluate V.13 directly at all 60 monthly midpoints for this isolated term.
+    cut = diagnostic._weighted(sources, grid, tuple(float(r > 1.) for r in grid.values_gv))
+    for kind in ("maximum_flux", "mission_fluence"):
+        key = f"gcr:O:{kind}"
+        plan = sources[key]["access"]
+        assert inventory[key]["akl_mass_to_charge_used"] == 16.
+        index = next(i for i, (main, akl) in enumerate(zip(
+            plan.indices, plan.akl_indices, strict=True,
+        )) if grid.values_gv[main] < 1. < grid.values_gv[akl])
+        energy = sources[key]["x"][index]
+        rates = []
+        for month in range(60):
+            t = (59.5 - month) / 12  # 2026–2030: time remaining to cycle boundary.
+            gamma = .15 - 4.5e-5 * t**4.6
+            rates.append(4 * math.pi * 2.4e-4 * math.exp(-.08 * t**2.5 - gamma * energy))
+        expected = max(rates) if kind == "maximum_flux" else sum(rates) * 365.25 * 86400 / 12
+        assert cut[key]["y"][index] == pytest.approx(expected, rel=1e-12)
+        assert 0. < cut[key]["y"][index] < plan.y[index]

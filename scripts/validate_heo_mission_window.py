@@ -24,7 +24,7 @@ from typing import Any
 
 from radar.core.products import SpectrumProduct
 from radar.core.project import OrbitConfig
-from radar.core.types import AssessmentMode, RadiationProductKind, RadiationSource
+from radar.core.types import AssessmentMode, RadiationProductKind
 from radar.gcr.model import GCR_MODEL_SECONDS_PER_YEAR
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
 from radar.geomagnetic.ost_orbit import (
@@ -47,7 +47,7 @@ _MAX_SAMPLES_PER_BLOCK = 400000
 _MAX_ORBIT_MLT_STATES = 50000000
 _TINY_POSITIVE_DAYS = 1e-9
 _METRIC_SEMANTICS = (
-    "fixed_full_mission_source_product_times_mean_access_not_actual_block_fluence_or_history"
+    "fixed_mission_sources_with_mean_access_by_charge_not_actual_block_fluence_or_history"
 )
 _LIMITATIONS = (
     "Full temporal coverage qualifies only coverage of the retained kinematic model.",
@@ -107,8 +107,7 @@ class BlockPlan:
 class PreparedProduct:
     key: str
     x: tuple[float, ...]
-    y: tuple[float, ...]
-    rigidity_indices: tuple[int, ...]
+    apply_access: Callable[[tuple[float, ...]], tuple[float, ...]]
     metadata: dict[str, Any]
 
 
@@ -270,10 +269,10 @@ def _prepare_products(
         spectrum = product.spectrum
         # Validate each energy grid and cache exact rigidity indices once per run.
         integral = _helper._finite_trapezoid(spectrum.x, spectrum.y)
-        indices = tuple(index_by_rigidity[r] for r in _helper._source_rigidities(product))
+        access = _helper.SourceAccess.prepare(product, index_by_rigidity)
         prepared.append(PreparedProduct(
-            key=_helper._product_key(product), x=spectrum.x, y=spectrum.y,
-            rigidity_indices=indices, metadata={
+            key=_helper._product_key(product), x=spectrum.x,
+            apply_access=access.apply, metadata={
                 "unit": ("cm^-2" if product.kind is RadiationProductKind.MISSION_FLUENCE
                          else "cm^-2 s^-1"),
                 "source_quantity": spectrum.quantity.value,
@@ -291,11 +290,7 @@ def _prepare_products(
                 if spectrum.completeness else None,
                 "source_incomplete_reasons": spectrum.incomplete_reasons,
                 "source_integral_same_grid": integral,
-                "rigidity_mass_to_charge_used": _helper._mass_to_charge(product),
-                "rigidity_mass_to_charge_convention": (
-                    "SEP_B9_A_over_Q_production_helper" if spectrum.source is RadiationSource.SEP
-                    else "GCR_parameter_A_over_Z_production_helper"
-                ),
+                **_helper._rigidity_metadata(product),
                 "metric_semantics": _METRIC_SEMANTICS,
             },
         ))
@@ -305,10 +300,7 @@ def _prepare_products(
 def _integrals(values: tuple[float, ...], products: tuple[PreparedProduct, ...]) -> dict[str, Any]:
     return {product.key: {
         **product.metadata,
-        "value": _helper._finite_trapezoid(product.x, tuple(
-            source * values[index]
-            for source, index in zip(product.y, product.rigidity_indices, strict=True)
-        )),
+        "value": _helper._finite_trapezoid(product.x, product.apply_access(values)),
     } for product in products}
 
 
@@ -507,7 +499,7 @@ def build_report(
             "initial_relative_node_orientation_at_fixed_finite_duration",
         )],
         "conventions": {
-            "kp": 3, "source_operator": "fixed_source_times_dimensionless_mean_psi_no_extra_time",
+            "kp": 3, "source_operator": "charge_specific_mean_psi_before_source_aggregation_no_extra_time",
             "time": "model_year_365_25_days_not_exact_UTC_calendar_interval",
             "time_origin": "relative_perigee_passage_Greenwich_angle_zero_not_UTC_launch_epoch",
             "initial_orientation": "raan_deg_represents_Omega0_minus_thetaG0",

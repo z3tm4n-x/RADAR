@@ -31,6 +31,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.gcr.charge import retain_charge_history
 from radar.gcr.components import (
     GOST_MAIN_MAX_MEV_PER_NUCLEON,
     GOST_MAIN_MIN_MEV_PER_NUCLEON,
@@ -45,6 +46,7 @@ from radar.gcr.products import GcrFluxTimeBin, calculate_gcr_mission_products
 from radar.gcr.source_spectra import (
     GOST_GCR_SOURCE_SPECTRA_MODEL,
     GOST_GCR_SOURCE_VERSION,
+    OST_AKL_TIME_POLICY,
     OST_GCR_SOURCE_VERSION,
     GcrIonSourceSpectra,
     GcrSourceSpectra,
@@ -531,7 +533,7 @@ def _products_from_source_spectra(
             ),
             upper_energy_bound=_gcr_integral_upper_bound(ion_spectra.total),
         )
-        products.extend(mission_products.products)
+        products.extend(retain_charge_history(mission_products.products, (ion_spectra,), duration_seconds))
 
     return tuple(products)
 
@@ -555,21 +557,18 @@ def _products_from_source_spectra_time_series(
 
     products: list[SpectrumProduct] = []
     for symbol in reference_symbols:
+        ions = tuple(source.ion(symbol) for source in source_spectra_by_month)
         time_bins = tuple(
             GcrFluxTimeBin(
-                spectrum=source_spectra.ion(symbol).total,
+                spectrum=ion.total,
                 duration_seconds=duration_seconds_per_month,
             )
-            for source_spectra in source_spectra_by_month
+            for ion in ions
         )
-        products.extend(
-            calculate_gcr_mission_products(
-                time_bins,
-                upper_energy_bound=_gcr_integral_upper_bound(
-                    time_bins[0].spectrum
-                ),
-            ).products
+        mission_products = calculate_gcr_mission_products(
+            time_bins, upper_energy_bound=_gcr_integral_upper_bound(time_bins[0].spectrum)
         )
+        products.extend(retain_charge_history(mission_products.products, ions, duration_seconds_per_month))
     return tuple(products)
 
 
@@ -591,6 +590,7 @@ def _result_from_source_spectra(
         model=model,
         document=document,
         products=products,
+        method_metadata=(("ost_gcr_akl_time_policy", OST_AKL_TIME_POLICY),),
     )
 
 
@@ -617,6 +617,7 @@ def _result_from_source_spectra_time_series(
             *solar_activity.metadata,
             ("gcr_time_bin_policy", "calendar_month_midpoint_piecewise_constant"),
             ("gcr_time_bin_count", str(len(source_spectra_by_month))),
+            ("ost_gcr_akl_time_policy", OST_AKL_TIME_POLICY),
             *additional_metadata,
         ),
     )
@@ -922,7 +923,6 @@ class OstGcrModel:
                         "reversal_coincides_with_solar_activity_maximum;month_not_tabulated",
                     ),
                     ("ost_gcr_nek_wolf_policy", "current_calendar_month"),
-                    ("ost_gcr_akl_time_policy", "calendar_month_midpoint"),
                 ),
             )
 

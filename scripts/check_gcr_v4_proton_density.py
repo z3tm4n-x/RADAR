@@ -58,8 +58,13 @@ def sources(level: int) -> dict[Key, Spectrum1D]:
     cfg = build_stage4_reference_config(STAGE4_REFERENCE_SCENARIOS[0], AssessmentMode.CUMULATIVE)
     solar = build_calculation_solar_activity(cfg)
     grid = refine_grid(BASE, level)
+    # v5 changes only AKL-bearing ions. This H-only replay retains the v4
+    # grid, absolute controls and source digests, and reports the real version.
     if (grid_sha256(BASE) != BASE_GRID_SHA256
-            or OST_GCR_SOURCE_VERSION != "ost_134_1044_2007_change_2_appendix_v_v4"):
+            or OST_GCR_SOURCE_VERSION not in {
+                "ost_134_1044_2007_change_2_appendix_v_v4",
+                "ost_134_1044_2007_change_2_appendix_v_v5",
+            }):
         raise ValueError("This replay is pinned to the v4 81-centre baseline.")
     if (cfg.mission.launch_year, cfg.mission.lifetime_years, cfg.kp, len(solar.months)) != (
         2026,
