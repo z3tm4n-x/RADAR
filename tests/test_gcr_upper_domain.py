@@ -562,7 +562,7 @@ def test_gcr_lower_extension_on_common_exit_window_at_every_stage4_depth(
                     shielding_tables, thickness_g_cm2, production_spectrum.bin_edges[0],
                 )
                 if symbol == "He" and thickness_g_cm2 == 0.01:
-                    assert band / lower_extended_integral > 0.01
+                    assert band / lower_extended_integral == pytest.approx(0.005216966, abs=1e-9)
                 lower_extended_integral -= band
                 assert lower_extended_integral == pytest.approx(production_integral, rel=1e-12)
             assert lower_extended_integral > 0.0
@@ -589,13 +589,13 @@ def test_legacy_native_grid_retains_unresolved_exit_interval(
     assert before.bin_edges[0] < after.bin_edges[0] < 1.0
     assert before.completeness is after.completeness is SpectrumCompleteness.INCOMPLETE
     change = before.integral_conserved() / after.integral_conserved() - 1
-    assert change == pytest.approx(0.02258620, abs=1e-8)
+    assert change == pytest.approx(0.00355278, abs=1e-8)
 
 
-def test_gcr_protected_grid_detects_coarse_failure_and_converges_with_refinement(
+def test_gcr_protected_grid_converges_with_refinement(
     shielding_tables: ShieldingNormativeTables,
 ) -> None:
-    """Static control only: the production HZE grid is NOT converged at 0.01 g/cm²."""
+    """Static control on common exit windows; not the mission grid qualification."""
     coarse = DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
     middle = _geometric_midpoint_refinement(coarse)
     fine = _geometric_midpoint_refinement(middle)
@@ -608,20 +608,12 @@ def test_gcr_protected_grid_detects_coarse_failure_and_converges_with_refinement
     assert hze_fine.keys() == {key for key in refined if "/H/" not in key}
     assert min(*baseline.values(), *refined.values(), *hze_fine.values()) > 0.0
 
-    # Preserve the measured production defect, including the canonical LET
-    # aggregate. If it disappears, revisit this control and the release gate.
-    failures = {
-        label: abs(baseline[label] - value) / value
-        for label, value in refined.items()
-        if abs(baseline[label] - value) / value >= 0.01
-    }
-    assert failures.keys() == {
-        f"{kind.value}/{channel}/0.01"
-        for kind in _ASSESSMENT_KINDS
-        for channel in ("He", "canonical_hze_let")
-    }, failures
+    # The former He and LET failures at 0.01 g/cm² disappeared with V.10.
+    for label, value in refined.items():
+        assert abs(baseline[label] - value) / value < 0.01, label
     for kind in _ASSESSMENT_KINDS:
-        assert failures[f"{kind.value}/He/0.01"] == pytest.approx(0.01077245, abs=1e-8)
+        key = f"{kind.value}/He/0.01"
+        assert baseline[key] / refined[key] - 1 == pytest.approx(0.00282501, abs=1e-8)
 
     # Strict criterion for the next pair across all HZE results and both modes,
     # not a claim about a new production grid or the physical LET data.

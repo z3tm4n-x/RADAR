@@ -70,9 +70,9 @@ This review records the choice without changing the shared constant or
 claiming a correction to the standard. Its influence on final fluxes has
 not been bounded here.
 
-The printed `bc(He)=6.60e-2` remains selected and its existing
-`pending_cosrad_comparison` status is preserved. The alternative `6.60e-3`
-has not been selected. The AKL checks are independent of that NEK question.
+At the time of this audit the printed `bc(He)=6.60e-2` was selected and its
+`pending_cosrad_comparison` status was preserved. This choice was superseded
+by the [M1 engineering correction](ost_gcr_m1.md) in OST v7 and hybrid v6.
 
 ## Targeted verification
 

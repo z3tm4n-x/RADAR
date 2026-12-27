@@ -12,15 +12,27 @@ from radar.gcr.model import GostGcrModel, OstGcrModel, ost_gcr_solar_state_for_t
 from radar.gcr.source_spectra import OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON
 from radar.solar_activity.model import build_mission_solar_activity
 from radar.solar_activity.ost import ost_wolf_number_cycle_table
-from scripts.check_ost_gcr_m1 import CYCLES, IONS, check_tables, reference
+from scripts.check_ost_gcr_m1 import (
+    CYCLES,
+    IONS,
+    check_tables,
+    nek_coefficients,
+    printed_nek_coefficients,
+    reference,
+)
 
 
 def test_printed_v1_v2_v3() -> None:
     check_tables()
+    assert printed_nek_coefficients(2) == (0.036, 0.066, 2.45, 0.0)
+    assert nek_coefficients(2) == (0.036, 0.0066, 2.45, 0.0)
+    for z in range(1, 29):
+        if z != 2:
+            assert nek_coefficients(z) == printed_nek_coefficients(z)
 
 
 @pytest.mark.parametrize("model_type", (OstGcrModel, GostGcrModel))
-def test_akl_2026_to_2030_reaches_all_60_months(
+def test_nek_and_akl_2026_to_2030_reach_all_60_months(
     model_type: type[OstGcrModel] | type[GostGcrModel],
 ) -> None:
     """The former guard silenced every month of this five-year mission."""
@@ -37,13 +49,14 @@ def test_akl_2026_to_2030_reaches_all_60_months(
     for m in range(60):
         source = model._source_spectra_for_month(solar, m)
         for ion in ions:
-            akl = source.ion(ion.symbol).akl
+            spectrum = source.ion(ion.symbol)
+            akl = spectrum.akl
             assert akl.x == grid
             assert all(value > 0.0 for value in akl.y)
-            expected = tuple(
-                reference(ion, energy, 72 + m, 25, SolarActivityLevel.MEAN).akl for energy in grid
-            )
-            assert akl.y == pytest.approx(expected, rel=3e-13, abs=0)
+            refs = [reference(ion, e, 72 + m, 25, SolarActivityLevel.MEAN) for e in grid]
+            assert akl.y == pytest.approx([r.akl for r in refs], rel=3e-13, abs=0)
+            assert spectrum.nek.x == grid
+            assert spectrum.nek.y == pytest.approx([r.nek for r in refs], rel=3e-13, abs=0)
             trace = dict(akl.transformation_chain[0].parameters)
             assert float(trace["ost_akl_years_from_cycle_start"]) == (72 + m + 0.5) / 12
             assert float(trace["ost_akl_effective_years"]) == pytest.approx((59.5 - m) / 12)

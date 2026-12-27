@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 
 import radar.validation.nek_he_bc_validation as validation
-from radar.gcr.components import ost_nek_differential_flux_directional_cm2_s_sr_mev
+from radar.gcr.components import ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon
 from radar.gcr import source_spectra
 from radar.validation.nek_he_bc_validation import (
     NEK_HE_BC_COMPARISON_ENERGIES_MEV_PER_NUCLEON,
     NEK_HE_COMPONENT_ID,
-    NEK_HE_DIRECTIONAL_FLUX_UNITS,
+    NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS,
     CosradNekHeReferenceMetadata,
     CosradNekHeReferencePoint,
     CosradNekHeReferenceSet,
@@ -38,7 +38,7 @@ def _metadata(*, source_artifact: Path) -> CosradNekHeReferenceMetadata:
         calculation_configuration="NEK He; W=0,30,60,100; E=10,30,100,300 MeV/n",
         exported_at_utc="2026-08-11T09:00:00+00:00",
         component=NEK_HE_COMPONENT_ID,
-        units=NEK_HE_DIRECTIONAL_FLUX_UNITS,
+        units=NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS,
     )
 
 
@@ -64,8 +64,10 @@ def test_candidate_grid_uses_the_isolated_ost_nek_he_formula() -> None:
             * point.wolf_number,
         )
 
-        assert point.ost_printed_flux == pytest.approx(expected_printed)
-        assert point.engineering_alternative_flux == pytest.approx(expected_alternative)
+        assert point.ost_printed_flux == pytest.approx(expected_printed, rel=1e-14, abs=0)
+        assert point.engineering_alternative_flux == pytest.approx(
+            expected_alternative, rel=1e-14, abs=0,
+        )
         assert point.printed_to_alternative_ratio == pytest.approx(expected_ratio)
         assert point.alternative_to_printed_ratio == pytest.approx(1.0 / expected_ratio)
 
@@ -74,7 +76,7 @@ def test_bench_never_calls_total_gcr_spectrum_builder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scalar_calls: list[tuple[int, float]] = []
-    original_scalar = ost_nek_differential_flux_directional_cm2_s_sr_mev
+    original_scalar = ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon
 
     def forbidden_total(*args: object, **kwargs: object) -> tuple[float, ...]:
         del args, kwargs
@@ -96,7 +98,7 @@ def test_bench_never_calls_total_gcr_spectrum_builder(
     monkeypatch.setattr(source_spectra, "_total_values", forbidden_total)
     monkeypatch.setattr(
         validation,
-        "ost_nek_differential_flux_directional_cm2_s_sr_mev",
+        "ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon",
         observed_scalar,
     )
 
@@ -114,18 +116,18 @@ def test_bench_never_calls_total_gcr_spectrum_builder(
 def test_report_makes_no_selection_without_cosrad_reference() -> None:
     report = evaluate_nek_he_bc_candidates(wolf_numbers=(0.0, 50.0, 100.0))
 
-    assert report.validation_status == "pending_cosrad_comparison"
+    assert report.component == "ost_nek_he_only_omnidirectional_v2"
+    assert report.units == "cm^-2 s^-1 (MeV/nucleon)^-1"
     assert report.cosrad_comparison is None
-    assert OST_NEK_HE_BC_USED == pytest.approx(OST_NEK_HE_BC_PRINTED)
     _assert_comparison_never_authorizes_acceptance(report)
 
 
 def _assert_comparison_never_authorizes_acceptance(
     report: validation.NekHeBcValidationReport,
 ) -> None:
-    assert report.validation_status == "pending_cosrad_comparison"
-    assert OST_NEK_HE_BC_VALIDATION_STATUS == "pending_cosrad_comparison"
-    assert OST_NEK_HE_BC_USED == OST_NEK_HE_BC_PRINTED == 6.6e-2
+    assert report.validation_status == OST_NEK_HE_BC_VALIDATION_STATUS == "engineering_correction"
+    assert OST_NEK_HE_BC_PRINTED == 6.6e-2
+    assert report.coefficient_used == OST_NEK_HE_BC_USED == 6.6e-3
     assert OST_NEK_HE_BC_RELEASE_ELIGIBLE is False
     objects: list[validation.NekHeBcValidationReport | validation.CosradNekHeComparison] = [
         report,
@@ -246,7 +248,8 @@ def test_comparison_acceptance_metadata_cannot_be_overridden(tmp_path: Path) -> 
                 assert definition.init is False
                 # Python 3.13 raises TypeError; earlier supported versions use ValueError.
                 with pytest.raises((TypeError, ValueError), match="init=False"):
-                    replace(result, **{definition.name: "override"})
+                    # Deliberately pass a forbidden constructor argument.
+                    replace(result, **{definition.name: "override"})  # type: ignore[arg-type]
                 with pytest.raises(FrozenInstanceError):
                     setattr(result, definition.name, "override")
     _assert_comparison_never_authorizes_acceptance(report)
@@ -319,6 +322,8 @@ def test_cosrad_reference_must_cover_the_complete_requested_grid(
         ({"exported_at_utc": "2026-08-11T09:00:00"}, "UTC offset"),
         ({"exported_at_utc": "2026-08-11T12:00:00+03:00"}, "expressed in UTC"),
         ({"component": "total_gcr"}, "total GCR spectra"),
+        ({"component": "ost_nek_he_only"}, "isolated OST NEK helium"),
+        ({"units": "cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1"}, "reference units"),
         ({"units": "cm^-2 s^-1"}, "reference units"),
     ],
 )
@@ -333,7 +338,7 @@ def test_cosrad_metadata_rejects_missing_or_non_component_provenance(
         "calculation_configuration": "isolated NEK He",
         "exported_at_utc": "2026-08-11T09:00:00+00:00",
         "component": NEK_HE_COMPONENT_ID,
-        "units": NEK_HE_DIRECTIONAL_FLUX_UNITS,
+        "units": NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS,
     }
     values.update(override)
 
@@ -362,7 +367,7 @@ def test_json_loader_requires_and_preserves_cosrad_provenance(tmp_path: Path) ->
             "calculation_configuration": "NEK He; W=30",
             "exported_at_utc": "2026-08-11T09:00:00Z",
             "component": NEK_HE_COMPONENT_ID,
-            "units": NEK_HE_DIRECTIONAL_FLUX_UNITS,
+            "units": NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS,
         },
         "points": [
             {
@@ -395,7 +400,7 @@ def test_json_loader_rejects_source_artifact_digest_mismatch(tmp_path: Path) -> 
             "calculation_configuration": "NEK He; W=30",
             "exported_at_utc": "2026-08-11T09:00:00Z",
             "component": NEK_HE_COMPONENT_ID,
-            "units": NEK_HE_DIRECTIONAL_FLUX_UNITS,
+            "units": NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS,
         },
         "points": [
             {

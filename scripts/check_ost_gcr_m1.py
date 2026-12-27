@@ -1,4 +1,4 @@
-"""Independent Appendix V check for the OST v6 external GCR spectrum (step 4.8 M1).
+"""Independent Appendix V check for the OST v7 external GCR spectrum (step 4.8 M1).
 
 Run with python -m scripts.check_ost_gcr_m1. The reference does not call
 production formula, units, parameter-table or solar-calendar helpers.
@@ -19,6 +19,8 @@ from radar.gcr.model import (
     ost_gcr_delay_months_for_timeline_energy,
 )
 from radar.gcr.parameters import (
+    OST_NEK_HE_BC_PRINTED,
+    OST_NEK_HE_BC_USED,
     get_ost_akl_parameters,
     get_ost_gcr_ion_parameters,
     get_ost_nek_parameters,
@@ -142,7 +144,7 @@ CYCLES = {
     ),
 }
 GRID = (1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 10000.0, 100000.0)
-VERSION = "ost_134_1044_2007_change_2_appendix_v_v6"
+VERSION = "ost_134_1044_2007_change_2_appendix_v_v7"
 
 
 class Ion(NamedTuple):
@@ -166,7 +168,8 @@ def _ions() -> tuple[Ion, ...]:
 IONS = _ions()
 
 
-def nek_coefficients(z: int) -> tuple[float, float, float, float]:
+def printed_nek_coefficients(z: int) -> tuple[float, float, float, float]:
+    """Table V.2, p. 107, including the printed He exponent."""
     if z == 1:
         return 0.041, 0.0257, 3.5, 0.0
     if z == 2:
@@ -181,7 +184,17 @@ def nek_coefficients(z: int) -> tuple[float, float, float, float]:
     return 0.0, 0.0, 0.0, 0.0
 
 
+def nek_coefficients(z: int) -> tuple[float, float, float, float]:
+    """Engineering reference: change only the exponent of b_c(He)."""
+    ac, bc, ag, bg = printed_nek_coefficients(z)
+    return ac, 0.0066 if z == 2 else bc, ag, bg
+
+
 def check_tables() -> None:
+    if OST_NEK_HE_BC_PRINTED != printed_nek_coefficients(2)[1]:
+        raise ValueError("V.2: printed b_c(He)")
+    if OST_NEK_HE_BC_USED != nek_coefficients(2)[1]:
+        raise ValueError("V.2: engineering b_c(He)")
     main = get_ost_gcr_ion_parameters()
     nek = get_ost_nek_parameters()
     akl = get_ost_akl_parameters()
@@ -262,7 +275,8 @@ def reference(
     # V.13 / table V.3 omit sr^-1. Interpret AKL as already omnidirectional
     # per MeV/u on the source grid; 30 MeV/u is not a truncation point.
     akl = AKL.get(p.z, 0.0) * exp(-0.08 * t**2.5 - slope * energy)
-    return Sample(delay, wl, 4 * pi * main, 4 * pi * nek, akl)
+    # Only V.1 starts per sr. V.10 and V.13 are already omnidirectional.
+    return Sample(delay, wl, 4 * pi * main, nek, akl)
 
 
 @dataclass

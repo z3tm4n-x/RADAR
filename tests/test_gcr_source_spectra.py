@@ -1,4 +1,4 @@
-﻿from math import inf, nan
+﻿from math import exp, inf, nan, sqrt
 
 import pytest
 
@@ -15,7 +15,7 @@ from radar.gcr.components import (
     gost_main_gcr_differential_flux_directional_m2_s_sr_gev,
     ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
     ost_main_gcr_differential_flux_directional_cm2_s_sr_mev,
-    ost_nek_differential_flux_directional_cm2_s_sr_mev,
+    ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
 )
 from radar.gcr.kinematics import (
     low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev,
@@ -108,14 +108,11 @@ def test_gost_gcr_source_spectra_build_total_proton_from_main_and_nek() -> None:
             )
         )
 
-        nek_directional = ost_nek_differential_flux_directional_cm2_s_sr_mev(
-            kinetic_energy_mev_per_nucleon=energy_mev,
-            parameters=nek_parameters,
-            wolf_number=nek_wolf,
-        )
         expected_nek.append(
-            low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
-                nek_directional,
+            ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+                kinetic_energy_mev_per_nucleon=energy_mev,
+                parameters=nek_parameters,
+                wolf_number=nek_wolf,
             )
         )
 
@@ -189,12 +186,10 @@ def test_gost_gcr_source_spectra_include_akl_for_supported_hze_ions() -> None:
                 solar_state=_gost_state(),
             )
         )
-        nek = low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
-            ost_nek_differential_flux_directional_cm2_s_sr_mev(
-                kinetic_energy_mev_per_nucleon=energy_mev,
-                parameters=nek_parameters,
-                wolf_number=nek_wolf,
-            )
+        nek = ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+            kinetic_energy_mev_per_nucleon=energy_mev,
+            parameters=nek_parameters,
+            wolf_number=nek_wolf,
         )
         akl = ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
             kinetic_energy_mev_per_nucleon=energy_mev,
@@ -238,12 +233,10 @@ def test_ost_gcr_source_spectra_build_total_from_ost_main_and_low_energy_compone
                 solar_state=_ost_state(),
             )
         )
-        nek = low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
-            ost_nek_differential_flux_directional_cm2_s_sr_mev(
-                kinetic_energy_mev_per_nucleon=energy_mev,
-                parameters=nek_parameters,
-                wolf_number=nek_wolf,
-            )
+        nek = ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+            kinetic_energy_mev_per_nucleon=energy_mev,
+            parameters=nek_parameters,
+            wolf_number=nek_wolf,
         )
         akl = ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
             kinetic_energy_mev_per_nucleon=energy_mev,
@@ -320,15 +313,6 @@ def test_source_spectra_model_names_identify_components() -> None:
     assert ion.akl.model == "ost_gcr_source_outside_magnetosphere:He:akl"
     assert ion.total.model == "ost_gcr_source_outside_magnetosphere:He:total"
 
-    nek_trace = dict(ion.nek.transformation_chain[0].parameters)
-    total_trace = dict(ion.total.transformation_chain[0].parameters)
-    assert float(nek_trace["ost_nek_he_bc_used"]) == pytest.approx(6.6e-2)
-    assert nek_trace["ost_nek_he_bc_validation_status"] == (
-        "pending_cosrad_comparison"
-    )
-    assert total_trace["ost_nek_he_bc_validation_status"] == (
-        "pending_cosrad_comparison"
-    )
     assert ion.main.completeness is SpectrumCompleteness.COMPLETE
     assert ion.akl.completeness is SpectrumCompleteness.INCOMPLETE
     assert ion.nek.completeness is SpectrumCompleteness.INCOMPLETE
@@ -341,20 +325,48 @@ def test_source_spectra_model_names_identify_components() -> None:
     }
 
 
-def test_pending_nek_he_coefficient_does_not_mark_other_ions_incomplete() -> None:
-    result = calculate_ost_gcr_source_spectra_outside_magnetosphere(
-        energy_grid_mev_per_nucleon=(10.0, 100.0),
-        solar_state=_ost_state(),
-        nek_wolf_number=60.0,
-        akl_years_from_cycle_start=2.0,
-        symbols=("H", "O"),
+def test_nek_normalization_and_he_correction_are_shared_and_traceable() -> None:
+    """V.10–V.12 span the source grid, including the two ions above Fe in V.2."""
+    grid = (1.0, 10.0, 30.0, 100.0, 300.0, 100_000.0)
+    symbols = ("H", "He", "Co", "Ni")
+    wolf = 107.4
+    ost = calculate_ost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=grid, solar_state=_ost_state(),
+        nek_wolf_number=wolf, akl_years_from_cycle_start=2.0, symbols=symbols,
     )
-
-    assert all(
-        OST_NEK_HE_BC_INCOMPLETE_REASON not in spectrum.incomplete_reasons
-        for ion in result.ions
-        for spectrum in ion.all_spectra
+    gost = calculate_gost_gcr_source_spectra_outside_magnetosphere(
+        energy_grid_mev_per_nucleon=grid, solar_state=_gost_state(),
+        nek_wolf_number=wolf, akl_years_from_cycle_start=2.0, symbols=symbols,
     )
+    for source in (ost, gost):
+        for ion in source.ions:
+            z = ion.z
+            if z == 1:
+                amplitude, slope = 0.041 * exp(0.0257 * wolf), 3.5
+            elif z == 2:
+                amplitude, slope = 0.036 * exp(0.0066 * wolf), 2.45
+            else:
+                amplitude = 0.00023 * exp(-0.18 * z + 0.0164 * exp(0.05 * z) * wolf)
+                slope = 2.47 + 0.17 * sqrt(z) - (0.016 - 0.03 / sqrt(z)) * wolf
+            assert set(grid).issubset(ion.nek.x)
+            expected = tuple(amplitude * e ** -slope for e in ion.nek.x)
+            assert ion.nek.y == pytest.approx(expected, rel=3e-14, abs=0)
+            for spectrum in ion.all_spectra:
+                trace = dict(spectrum.transformation_chain[0].parameters)
+                has_nek = spectrum is ion.nek or spectrum is ion.total
+                if has_nek:
+                    assert trace["ost_nek_angular_conversion"] == "already_omnidirectional"
+                else:
+                    assert "ost_nek_angular_conversion" not in trace
+                corrected = has_nek and ion.symbol == "He"
+                assert (OST_NEK_HE_BC_INCOMPLETE_REASON in spectrum.incomplete_reasons) == corrected
+                if corrected:
+                    assert spectrum.completeness is SpectrumCompleteness.INCOMPLETE
+                    assert float(trace["ost_nek_he_bc_printed"]) == 0.066
+                    assert float(trace["ost_nek_he_bc_used"]) == 0.0066
+                    assert trace["ost_nek_he_bc_validation_status"] == "engineering_correction"
+                else:
+                    assert not any(key.startswith("ost_nek_he_bc_") for key in trace)
 
 
 @pytest.mark.parametrize("time", (2.0, 6.0))
@@ -395,7 +407,7 @@ def test_akl_assumptions_mark_only_akl_and_total_for_contributing_ions(
         assert metadata["ost_akl_gamma_zeroing_guard_active"] == "false"
     for spectrum in (ion.main, ion.nek):
         assert dict(spectrum.transformation_chain[0].parameters)["angular_conversion"] == (
-            "directional_times_4pi"
+            "directional_times_4pi" if spectrum is ion.main else "already_omnidirectional"
         )
         assert OST_AKL_CONVENTIONS_INCOMPLETE_REASON not in spectrum.incomplete_reasons
         assert OST_AKL_GAMMA_GUARD_INCOMPLETE_REASON not in spectrum.incomplete_reasons
@@ -480,9 +492,8 @@ def test_experimental_gost_retains_hybrid_reason_and_localizes_akl_reasons() -> 
 
 def test_gcr_source_spectra_units_note_documents_all_three_components() -> None:
     assert "4*pi*1e-7" in GCR_SOURCE_SPECTRA_UNITS_NOTE
-    assert "converted only with 4*pi" in GCR_SOURCE_SPECTRA_UNITS_NOTE
     assert "cm^-2 s^-1 (MeV/nucleon)^-1" in GCR_SOURCE_SPECTRA_UNITS_NOTE
-    assert "AKL is already omnidirectional" in GCR_SOURCE_SPECTRA_UNITS_NOTE
+    assert "NEK and AKL are already omnidirectional" in GCR_SOURCE_SPECTRA_UNITS_NOTE
 
 
 @pytest.mark.parametrize(

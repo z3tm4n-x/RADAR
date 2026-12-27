@@ -1,4 +1,4 @@
-"""Offline comparison bench for the unresolved OST NEK helium ``b_c`` value.
+"""Offline comparison of the printed and engineering OST NEK helium ``b_c`` values.
 
 The bench deliberately evaluates only the low-energy cosmic-ray (NEK) helium
 component.  It does not call the main GCR, AKL or total-spectrum builders and
@@ -20,11 +20,12 @@ from math import isclose, isfinite, sqrt
 from pathlib import Path
 from typing import Final, Literal, cast
 
-from radar.gcr.components import ost_nek_differential_flux_directional_cm2_s_sr_mev
+from radar.gcr.components import ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon
 from radar.gcr.parameters import (
     NekParameters,
     OST_NEK_HE_BC_ENGINEERING_ALTERNATIVE,
     OST_NEK_HE_BC_PRINTED,
+    OST_NEK_HE_BC_USED,
     OST_NEK_HE_BC_VALIDATION_STATUS,
     get_ost_nek_parameter,
 )
@@ -32,10 +33,9 @@ from radar.gcr.parameters import (
 NekHeBcCandidate = Literal["ost_printed", "engineering_alternative"]
 NekHeBcSelectionStatus = Literal["selected", "tie"]
 
-NEK_HE_COMPONENT_ID: Final[str] = "ost_nek_he_only"
-NEK_HE_DIRECTIONAL_FLUX_UNITS: Final[str] = (
-    "cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1"
-)
+# Both ID and units distinguish this interchange from the previous per-sr grid.
+NEK_HE_COMPONENT_ID: Final[str] = "ost_nek_he_only_omnidirectional_v2"
+NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS: Final[str] = "cm^-2 s^-1 (MeV/nucleon)^-1"
 NEK_HE_BC_COMPARISON_ENERGIES_MEV_PER_NUCLEON: Final[tuple[float, ...]] = (
     10.0,
     30.0,
@@ -111,17 +111,17 @@ class CosradNekHeReferenceMetadata:
             )
             raise ValueError(msg)
 
-        if self.units != NEK_HE_DIRECTIONAL_FLUX_UNITS:
+        if self.units != NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS:
             msg = (
                 "COSRAD reference units must be "
-                f"{NEK_HE_DIRECTIONAL_FLUX_UNITS!r}."
+                f"{NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS!r}."
             )
             raise ValueError(msg)
 
 
 @dataclass(frozen=True)
 class CosradNekHeReferencePoint:
-    """One isolated COSRAD NEK-He directional differential-flux value."""
+    """One isolated COSRAD NEK-He omnidirectional differential-flux value."""
 
     wolf_number: float
     energy_mev_per_nucleon: float
@@ -240,6 +240,7 @@ class NekHeBcValidationReport:
     wolf_numbers: tuple[float, ...]
     points: tuple[NekHeBcComparisonPoint, ...]
     cosrad_comparison: CosradNekHeComparison | None
+    coefficient_used: float = field(default=OST_NEK_HE_BC_USED, init=False)
     evidence_role: str = field(default="independent_model_comparison_only", init=False)
     normative_qualification: str = field(default="not_established", init=False)
     coefficient_change_authorized: bool = field(default=False, init=False)
@@ -280,7 +281,7 @@ def calculate_nek_he_bc_candidate_grid(
     *,
     wolf_numbers: Sequence[float],
 ) -> tuple[NekHeBcComparisonPoint, ...]:
-    """Evaluate the two unresolved coefficients for isolated OST NEK helium.
+    """Evaluate both coefficients for isolated, omnidirectional OST NEK helium.
 
     The energy grid is intentionally fixed at 10, 30, 100 and
     300 MeV/nucleon so a COSRAD comparison cannot silently use different
@@ -297,12 +298,12 @@ def calculate_nek_he_bc_candidate_grid(
 
     for wolf_number in normalised_wolf_numbers:
         for energy in NEK_HE_BC_COMPARISON_ENERGIES_MEV_PER_NUCLEON:
-            printed_flux = ost_nek_differential_flux_directional_cm2_s_sr_mev(
+            printed_flux = ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
                 kinetic_energy_mev_per_nucleon=energy,
                 parameters=printed_parameters,
                 wolf_number=wolf_number,
             )
-            alternative_flux = ost_nek_differential_flux_directional_cm2_s_sr_mev(
+            alternative_flux = ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
                 kinetic_energy_mev_per_nucleon=energy,
                 parameters=alternative_parameters,
                 wolf_number=wolf_number,
@@ -441,7 +442,7 @@ def evaluate_nek_he_bc_candidates(
 
     return NekHeBcValidationReport(
         component=NEK_HE_COMPONENT_ID,
-        units=NEK_HE_DIRECTIONAL_FLUX_UNITS,
+        units=NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS,
         validation_status=OST_NEK_HE_BC_VALIDATION_STATUS,
         energies_mev_per_nucleon=NEK_HE_BC_COMPARISON_ENERGIES_MEV_PER_NUCLEON,
         wolf_numbers=normalised_wolf_numbers,
@@ -568,7 +569,7 @@ __all__ = [
     "NEK_HE_BC_COMPARISON_ENERGIES_MEV_PER_NUCLEON",
     "NEK_HE_BC_SELECTION_METRIC",
     "NEK_HE_COMPONENT_ID",
-    "NEK_HE_DIRECTIONAL_FLUX_UNITS",
+    "NEK_HE_OMNIDIRECTIONAL_FLUX_UNITS",
     "CosradNekHeComparison",
     "CosradNekHePointResidual",
     "CosradNekHeReferenceMetadata",

@@ -125,9 +125,9 @@ def main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev(
 def low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
     differential_flux_cm2_sr_s_mev: float,
 ) -> float:
-    """Convert directional flux (e.g. NEK) to RADAR omnidirectional units.
+    """Convert per-steradian input to RADAR omnidirectional units.
 
-    V.13 AKL is already omnidirectional and does not use this conversion.
+    V.10 NEK and V.13 AKL are already omnidirectional and skip this conversion.
 
     Input:
         cm^-2 sr^-1 s^-1 (MeV/nucleon)^-1

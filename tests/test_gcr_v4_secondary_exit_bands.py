@@ -9,6 +9,7 @@ from types import ModuleType
 import pytest
 
 from radar.shielding.proton_al_secondary import _SingleIncidentResponse
+from test_gcr_v4_proton_density import archived_sources
 
 
 @pytest.fixture
@@ -56,7 +57,10 @@ def test_partial_vector_is_not_published(runner: ModuleType) -> None:
         runner._fold({10.0: 1.0}, (1.0, 3.0, 9.0), short)
 
 
-def test_real_preflight_matches_standard_incident_and_depth_policy(runner: ModuleType) -> None:
+def test_real_preflight_matches_standard_incident_and_depth_policy(
+    runner: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runner, "sources", archived_sources)
     r = runner.run(preflight=True)
     assert r["transport_evaluated"] is False
     assert r["source_nodes"] == 321 and r["planned_vector_responses_per_layout"] == 1212

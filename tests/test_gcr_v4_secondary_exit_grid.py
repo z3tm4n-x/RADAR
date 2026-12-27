@@ -1,5 +1,6 @@
 """Verify that the v4 exit-grid experiment changes bins, not incident physics."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from importlib import import_module
@@ -16,6 +17,7 @@ from radar.core.spectra import Spectrum1D
 from radar.core.types import AssessmentMode, SpectrumAxisKind, SpectrumCompleteness, TemporalBasis
 from radar.shielding.proton_al_secondary import _SingleIncidentResponse
 from radar.shielding.proton_incident_panels import SecondaryPanelResult
+from test_gcr_v4_proton_density import ARCHIVE_VERSION, archived_sources
 
 LO, HI = BASE[12], BASE[19]  # incident gate ends on original source knots, inside supported panels
 BOX_A, BOX_B = 3.75, 7.25  # exit band intentionally cuts bins; it does not touch the window ends
@@ -23,16 +25,19 @@ GL4_DIGEST = "e4ae6d4e92480bc95e22b1683447ef017c8e5241ba60ac0dc445138fba533cd7"
 
 
 @pytest.fixture(scope="module")
-def runner() -> ModuleType:
+def runner() -> Iterator[ModuleType]:
     with pytest.MonkeyPatch.context() as mp:
         mp.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-        return import_module("check_gcr_v4_secondary_exit_grid")
+        module = import_module("check_gcr_v4_secondary_exit_grid")
+        # Test the archived input against its actual producer, not today's model.
+        # The source generator's own version guard and all original SHA pins stay intact.
+        mp.setattr(module, "OST_GCR_SOURCE_VERSION", ARCHIVE_VERSION)
+        yield module
 
 
 @pytest.fixture(scope="module")
-def source(runner: ModuleType) -> Spectrum1D:
-    s: Spectrum1D = runner.sources(4)["LEO", AssessmentMode.CUMULATIVE]
-    return s
+def source() -> Spectrum1D:
+    return archived_sources(4)["LEO", AssessmentMode.CUMULATIVE]
 
 
 def _supply(mp: pytest.MonkeyPatch, runner: ModuleType, s: Spectrum1D) -> None:

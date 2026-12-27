@@ -21,6 +21,7 @@ from radar.gcr.components import (
     ost_main_gcr_differential_flux_directional_cm2_s_sr_mev,
     ost_modulation_potential_r0_gv,
     ost_nek_differential_flux_directional_cm2_s_sr_mev,
+    ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
 )
 from radar.gcr.kinematics import (
     gcr_beta_from_mev_per_nucleon,
@@ -210,21 +211,26 @@ def test_ost_nek_formula_uses_corrected_he_parameter() -> None:
 
     energy = 10.0
     wolf = 70.0
-    gamma = parameters.ag - parameters.bg * wolf
-    expected = parameters.ac * exp(parameters.bc * wolf) * energy ** (-gamma)
+    expected = 0.036 * exp(0.0066 * wolf) * energy ** -2.45
+
+    assert ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+        kinetic_energy_mev_per_nucleon=energy,
+        parameters=parameters,
+        wolf_number=wolf,
+    ) == pytest.approx(expected, rel=1e-14, abs=0)
 
     assert ost_nek_differential_flux_directional_cm2_s_sr_mev(
         kinetic_energy_mev_per_nucleon=energy,
         parameters=parameters,
         wolf_number=wolf,
-    ) == pytest.approx(expected)
+    ) == pytest.approx(expected / (4 * pi), rel=1e-14, abs=0)
 
 
 def test_ost_nek_formula_returns_zero_for_zero_component() -> None:
     parameters = get_ost_nek_parameter(3)
     assert parameters is not None
 
-    assert ost_nek_differential_flux_directional_cm2_s_sr_mev(
+    assert ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
         kinetic_energy_mev_per_nucleon=10.0,
         parameters=parameters,
         wolf_number=70.0,
@@ -304,7 +310,7 @@ def test_component_fluxes_reject_bad_energy(bad_energy: float) -> None:
         )
 
     with pytest.raises(ValueError, match="finite|positive"):
-        ost_nek_differential_flux_directional_cm2_s_sr_mev(
+        ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
             kinetic_energy_mev_per_nucleon=bad_energy,
             parameters=nek_parameters,
             wolf_number=50.0,

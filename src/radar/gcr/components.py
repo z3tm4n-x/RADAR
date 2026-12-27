@@ -370,17 +370,13 @@ def ost_main_gcr_differential_flux_directional_cm2_s_sr_mev(
     )
 
 
-def ost_nek_differential_flux_directional_cm2_s_sr_mev(
+def ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
     *,
     kinetic_energy_mev_per_nucleon: float,
     parameters: NekParameters,
     wolf_number: float,
 ) -> float:
-    """Return OST NEK directional differential flux.
-
-    Units:
-        cm^-2 s^-1 sr^-1 (MeV/nucleon)^-1
-    """
+    """V.10–V.12 in cm^-2 s^-1 (MeV/nucleon)^-1, already integrated over angle."""
 
     _validate_positive_finite(
         value=kinetic_energy_mev_per_nucleon,
@@ -402,6 +398,21 @@ def ost_nek_differential_flux_directional_cm2_s_sr_mev(
         * exp(parameters.bc * wolf_number)
         * kinetic_energy_mev_per_nucleon ** (-gamma),
     )
+
+
+def ost_nek_differential_flux_directional_cm2_s_sr_mev(
+    *,
+    kinetic_energy_mev_per_nucleon: float,
+    parameters: NekParameters,
+    wolf_number: float,
+) -> float:
+    """Isotropic intensity per sr for callers of the legacy directional API."""
+
+    return ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
+        kinetic_energy_mev_per_nucleon=kinetic_energy_mev_per_nucleon,
+        parameters=parameters,
+        wolf_number=wolf_number,
+    ) / OMNIDIRECTIONAL_4PI_FACTOR
 
 
 def ost_akl_gamma(years_from_cycle_start: float) -> float:
@@ -495,4 +506,5 @@ __all__ = [
     "ost_main_gcr_differential_flux_directional_m2_s_sr_gev",
     "ost_modulation_potential_r0_gv",
     "ost_nek_differential_flux_directional_cm2_s_sr_mev",
+    "ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon",
 ]

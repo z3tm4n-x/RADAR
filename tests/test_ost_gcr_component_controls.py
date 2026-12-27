@@ -28,7 +28,7 @@ _STATE = OstGcrSolarState(
 
 def _check_units_and_version(spectrum: Spectrum1D, *, proton: bool = False) -> None:
     assert spectrum.model_reference is not None
-    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v6"
+    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v7"
     assert spectrum.transformation_chain[0].version == spectrum.model_reference.version
     assert spectrum.angular_basis is AngularBasis.OMNIDIRECTIONAL_4PI
     assert spectrum.x_unit is (Unit.MEV if proton else Unit.MEV_PER_NUCLEON)
@@ -73,8 +73,8 @@ def test_v1_rigidity_density_to_energy_density_all_species() -> None:
             assert actual == pytest.approx(expected, rel=3e-14, abs=0), (ion.symbol, energy)
 
 
-@pytest.mark.parametrize("wolf", (0.0, 50.0, 150.0))
-def test_v10_helium_bench_to_omnidirectional_nek_only(wolf: float) -> None:
+@pytest.mark.parametrize("wolf", (0.0, 50.0, 107.4, 147.5, 150.0))
+def test_v10_helium_uses_engineering_candidate_without_angular_conversion(wolf: float) -> None:
     points = calculate_nek_he_bc_candidate_grid(wolf_numbers=(wolf,))
     nek = calculate_ost_gcr_source_spectra_outside_magnetosphere(
         energy_grid_mev_per_nucleon=_ENERGIES, solar_state=_STATE,
@@ -90,7 +90,7 @@ def test_v10_helium_bench_to_omnidirectional_nek_only(wolf: float) -> None:
         alternative = exp(common + 0.0066 * wolf)
         assert point.ost_printed_flux == pytest.approx(printed, rel=1e-14, abs=0)
         assert point.engineering_alternative_flux == pytest.approx(alternative, rel=1e-14, abs=0)
-        assert actual == pytest.approx(4 * pi * printed, rel=1e-14, abs=0)
+        assert actual == pytest.approx(alternative, rel=1e-14, abs=0)
 
 
 _AKL = {"He": 1.2e-3, "C": 4.6e-6, "N": 4.6e-5, "O": 2.4e-4, "Ne": 2.4e-5, "Ar": 4.6e-7}

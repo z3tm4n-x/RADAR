@@ -8,13 +8,13 @@ from typing import Final
 
 OST_NEK_HE_BC_PRINTED: Final[float] = 6.6e-2
 OST_NEK_HE_BC_ENGINEERING_ALTERNATIVE: Final[float] = 6.6e-3
-OST_NEK_HE_BC_USED: Final[float] = OST_NEK_HE_BC_PRINTED
-OST_NEK_HE_BC_VALIDATION_STATUS: Final[str] = "pending_cosrad_comparison"
+OST_NEK_HE_BC_USED: Final[float] = OST_NEK_HE_BC_ENGINEERING_ALTERNATIVE
+OST_NEK_HE_BC_VALIDATION_STATUS: Final[str] = "engineering_correction"
 OST_NEK_HE_BC_RELEASE_ELIGIBLE: Final[bool] = False
 OST_NEK_HE_BC_CORRECTION_NOTE: Final[str] = (
-    "OST Appendix V.2 prints b_c(He)=6.6e-2, which is used provisionally. "
-    "The alternative 6.6e-3 is not selected. The value remains unresolved "
-    "pending an explicit comparison with COSRAD."
+    "OST table V.2 prints b_c(He)=6.6e-2. RADAR uses 6.6e-3 as an engineering "
+    "correction based on the COSRAD cycle comparison and the Appendix L "
+    "consistency check, not an official amendment."
 )
 
 

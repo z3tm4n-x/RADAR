@@ -22,7 +22,7 @@ from radar.gcr.components import (
     gost_main_gcr_differential_flux_directional_m2_s_sr_gev,
     ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
     ost_main_gcr_differential_flux_directional_m2_s_sr_gev,
-    ost_nek_differential_flux_directional_cm2_s_sr_mev,
+    ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
 )
 from radar.gcr.model import GcrModelInput, GostGcrModel, OstGcrModel
 from radar.gcr.parameters import (
@@ -84,7 +84,7 @@ def _monthly_flux(
         )
     nek = get_ost_nek_parameter(ion.z)
     assert nek is not None
-    nek_directional = ost_nek_differential_flux_directional_cm2_s_sr_mev(
+    nek_flux = ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
         kinetic_energy_mev_per_nucleon=energy, parameters=nek, wolf_number=current,
     )
     akl = 0.0
@@ -94,7 +94,7 @@ def _monthly_flux(
             kinetic_energy_mev_per_nucleon=energy, parameters=get_ost_akl_parameters()["He"],
             years_from_cycle_start=min(phase + 0.5, 131.5 - phase) / 12,
         )
-    return 4 * pi * (main * 1e-7 + nek_directional) + akl
+    return 4 * pi * main * 1e-7 + nek_flux + akl
 
 
 @pytest.mark.parametrize("start,years", [(2026, 1), (2026, 5), (2030, 1), (2030, 5)])

@@ -103,7 +103,7 @@ def test_ost_gcr_parameters_do_not_swap_gamma_and_alpha() -> None:
     assert parameters["Fe"].alpha == pytest.approx(3.01)
 
 
-def test_ost_nek_parameters_use_printed_he_bc_with_traceability() -> None:
+def test_ost_nek_parameters_distinguish_printed_and_applied_he_bc() -> None:
     parameters = get_ost_nek_parameters()
 
     assert parameters[1].ac == pytest.approx(4.1e-2)
@@ -113,10 +113,11 @@ def test_ost_nek_parameters_use_printed_he_bc_with_traceability() -> None:
 
     assert OST_NEK_HE_BC_PRINTED == pytest.approx(6.6e-2)
     assert OST_NEK_HE_BC_ENGINEERING_ALTERNATIVE == pytest.approx(6.6e-3)
-    assert OST_NEK_HE_BC_USED == pytest.approx(OST_NEK_HE_BC_PRINTED)
-    assert OST_NEK_HE_BC_VALIDATION_STATUS == "pending_cosrad_comparison"
+    assert OST_NEK_HE_BC_USED == OST_NEK_HE_BC_ENGINEERING_ALTERNATIVE
+    assert OST_NEK_HE_BC_VALIDATION_STATUS == "engineering_correction"
     assert OST_NEK_HE_BC_RELEASE_ELIGIBLE is False
-    assert "used provisionally" in OST_NEK_HE_BC_CORRECTION_NOTE
+    assert "6.6e-2" in OST_NEK_HE_BC_CORRECTION_NOTE
+    assert "6.6e-3" in OST_NEK_HE_BC_CORRECTION_NOTE
     assert "COSRAD" in OST_NEK_HE_BC_CORRECTION_NOTE
 
     assert parameters[2].ac == pytest.approx(3.6e-2)

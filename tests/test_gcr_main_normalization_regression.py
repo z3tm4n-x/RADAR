@@ -1,10 +1,9 @@
 """Absolute source-flux regressions; no stopping, orbit or mission-time factors.
 
-Controls were obtained by running the public source builders from independent
-git snapshots with the fixed inputs below. For OST main the reference is
-56f078d53a4605bd22b1ffeac5ac7c8ab2599760 (before the area-unit regression);
-for NEK the reference is
-aabdde625f35f0cf14a2c35eb11d32f0176f31a8 (before this fix).
+For OST main the reference is the public source builder from git snapshot
+56f078d53a4605bd22b1ffeac5ac7c8ab2599760 (before the area-unit regression).
+NEK controls use V.10–V.12 directly at W=7.1, Q(C)=6, evaluated with
+55-digit Decimal arithmetic and no angular multiplier.
 AKL uses V.13 directly at t=2 years, C(carbon)=4.6e-6, without 4*pi.
 The GOST main controls use Tables 1–2 and sections 5.9–5.15 of
 GOST R 25645.150-2025 (E0 = 0.938 GeV, alpha(C) = 3.60), not the old snapshots.
@@ -80,8 +79,8 @@ _MAIN = {
     ),
 }
 _NEK = {
-    "H": (1.955417217566485e-4, 6.183572183419106e-8, 1.955417217566485e-11, 6.183572183419106e-15),
-    "C": (1.586320235493538e-6, 2.190890751673546e-9, 3.025872190475645e-12, 4.179077622241093e-15),
+    "H": (1.556071579913531e-5, 4.920730394783474e-9, 1.556071579913531e-12, 4.920730394783474e-16),
+    "C": (1.262353534027481e-7, 1.7434554645158165e-10, 2.407912581392503e-13, 3.3256043057219774e-16),
 }
 _AKL = {
     "H": (0.0, 0.0, 0.0, 0.0),

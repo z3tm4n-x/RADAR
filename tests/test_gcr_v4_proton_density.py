@@ -4,15 +4,43 @@ from __future__ import annotations
 
 from dataclasses import replace
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as BASE
+from radar.core.spectra import ModelReference, Spectrum1D
 from radar.core.types import AssessmentMode
 from radar.gcr.shielding import calculate_gcr_proton_shielding_spectrum
+from radar.validation.source_grid_matrix import refine_grid
 from test_gcr_shielding import _tables
 from test_proton_output_grid_primary import _source
+
+ARCHIVE_VERSION = "ost_134_1044_2007_change_2_appendix_v_v6"
+
+
+def archived_sources(level: int) -> dict[tuple[str, AssessmentMode], Spectrum1D]:
+    """Selected sources(level)[orbit, mode].y from git 2528d0f (v4-compatible H).
+
+    Only test inputs, never a fallback for running the historical scripts.
+    Keep both LEO grids: 12 shared nodes have different rounded ordinates.
+    """
+    path = Path(__file__).with_name("fixtures") / "gcr_v4_h_2528d0f.json"
+    values = json.loads(path.read_text(encoding="utf-8"))
+    grid = refine_grid(BASE, level)
+    orbit = "GEO" if level == 1 else "LEO"
+    ref = ModelReference("archived_H", ARCHIVE_VERSION, ("OST 134-1044-2007",), (path.name,))
+    return {
+        (orbit, mode): replace(
+            _source(mode), x=grid, y=tuple(values[f"{orbit}_{len(grid)}_{mode.value}"]),
+            model=ref.name, model_reference=ref,
+            mission_duration_s=None if mode is AssessmentMode.PEAK else 157788000.0,
+            incomplete_reasons=("Archived proton test input only.",),
+        )
+        for mode in AssessmentMode if level == 1 or mode is AssessmentMode.CUMULATIVE
+    }
 
 
 @pytest.fixture(scope="module")
@@ -92,7 +120,23 @@ def test_replay_rejects_moved_interior_knot_even_when_grid_size_and_endpoints_ma
         runner.sources(1)
 
 
-def test_real_zero_shield_ladder_retains_all_modes_and_no_secondary(runner: ModuleType) -> None:
+def test_archived_replay_rejects_current_source(runner: ModuleType) -> None:
+    with pytest.raises(ValueError, match="Archived v4 proton source unavailable.*2528d0f"):
+        runner.sources(1)
+
+
+def test_zero_shield_ladder_retains_all_modes_and_no_secondary(
+    runner: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def analytic(level: int) -> dict[tuple[str, AssessmentMode], Spectrum1D]:
+        x = refine_grid(BASE, level)
+        return {
+            (orbit, mode): replace(_source(mode), x=x, y=tuple(i + slope * e for e in x))
+            for i, orbit in enumerate(("LEO", "GEO", "HEO"), 1)
+            for mode, slope in ((AssessmentMode.PEAK, 0.01), (AssessmentMode.CUMULATIVE, 1e5))
+        }
+
+    monkeypatch.setattr(runner, "sources", analytic)
     report = runner.run((0.0,), False)
     assert report["normative_export_allowed"] is False
     rows = report["rows"]
@@ -100,11 +144,24 @@ def test_real_zero_shield_ladder_retains_all_modes_and_no_secondary(runner: Modu
     assert all(r["primary"] == r["primary_survived"] == r["total"] for r in rows)
     assert all(r["secondary"] == 0.0 for r in rows)
     indexed = {(r["orbit"], r["mode"], r["nodes"]): r for r in rows}
-    # Absolute controls from the independently replayed full v4 matrix. Not a
-    # physical reference. Do not recover one type by rescaling the other.
-    peak = indexed["GEO", "peak", 81]
-    fluence = indexed["GEO", "cumulative", 81]
-    assert peak["counts_unit"] == "cm^-2 s^-1"
-    assert fluence["counts_unit"] == "cm^-2"
-    assert peak["total"] == pytest.approx(3.129753907702938, rel=2e-11, abs=0)
-    assert fluence["total"] == pytest.approx(329201591.4053216, rel=2e-11, abs=0)
+    for level in (1, 2, 4):
+        for (orbit, mode), source in analytic(level).items():
+            row = indexed[orbit, mode.value, len(source.x)]
+            assert row["counts_unit"] == ("cm^-2 s^-1" if mode is AssessmentMode.PEAK else "cm^-2")
+            exact = (source.x[-1] - source.x[0]) * (source.y[0] + source.y[-1]) / 2
+            assert row["total"] == pytest.approx(exact, rel=2e-14, abs=0)
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    (AssessmentMode.PEAK, 3.129753907702938),
+    (AssessmentMode.CUMULATIVE, 329201591.4053216),
+])
+def test_archived_geo_zero_shield_controls(
+    runner: ModuleType, mode: AssessmentMode, expected: float,
+) -> None:
+    source = archived_sources(1)["GEO", mode]
+    out = calculate_gcr_proton_shielding_spectrum(
+        spectrum=source, tables=runner.load_normative_shielding_tables(), thickness_g_cm2=0.0,
+    )
+    assert out.total.x == source.x and out.total.y == source.y
+    assert runner.window_integral(out.total) == pytest.approx(expected, rel=2e-11, abs=0)

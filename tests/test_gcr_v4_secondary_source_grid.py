@@ -15,6 +15,7 @@ from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEO
 from radar.core.types import AssessmentMode, Particle, RadiationSource, SpectrumQuantity
 from radar.core.units import Unit
 from radar.shielding.proton_al_secondary import _SingleIncidentResponse
+from test_gcr_v4_proton_density import archived_sources
 
 
 @pytest.fixture
@@ -191,6 +192,7 @@ def test_runner_integrates_three_distinct_curves_on_one_response_grid(
             ys[32], ys[33] = 1., e
         return _SingleIncidentResponse(tuple(ys), (e, e), (e, e), False, 0, 1, False)
 
+    monkeypatch.setattr(runner, "sources", archived_sources)
     monkeypatch.setattr(runner.panels, "_single_incident_secondary_response", fake_response)
     report = runner.run()
     assert len(energies) == report["planned_vector_responses"] == 1212  # Not 3 × 1212.

@@ -39,10 +39,9 @@ from radar.gcr.components import (
     ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
     ost_akl_gamma,
     ost_main_gcr_differential_flux_directional_m2_s_sr_gev,
-    ost_nek_differential_flux_directional_cm2_s_sr_mev,
+    ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
 )
 from radar.gcr.kinematics import (
-    low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev,
     main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev,
     mev_per_nucleon_to_gev_per_nucleon,
 )
@@ -50,6 +49,8 @@ from radar.gcr.parameters import (
     GCR_ELEMENT_SYMBOLS,
     AklParameters,
     GcrIonParameters,
+    OST_NEK_HE_BC_CORRECTION_NOTE,
+    OST_NEK_HE_BC_PRINTED,
     OST_NEK_HE_BC_RELEASE_ELIGIBLE,
     OST_NEK_HE_BC_USED,
     OST_NEK_HE_BC_VALIDATION_STATUS,
@@ -69,13 +70,13 @@ GCR_TOTAL_COMPONENT: Final[str] = "total"
 
 _ANGULAR_CONVERSION: Final = {
     GCR_MAIN_COMPONENT: "directional_times_4pi",
-    GCR_NEK_COMPONENT: "directional_times_4pi",
+    GCR_NEK_COMPONENT: "already_omnidirectional",
     GCR_AKL_COMPONENT: "already_omnidirectional",
     GCR_TOTAL_COMPONENT: "sum_of_omnidirectional_components",
 }
 
-OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v6"
-GOST_GCR_SOURCE_VERSION: Final[str] = "gost_r_25645_150_2025_main_plus_ost_appendix_v_v5"
+OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v7"
+GOST_GCR_SOURCE_VERSION: Final[str] = "gost_r_25645_150_2025_main_plus_ost_appendix_v_v6"
 GCR_WOLF_DATASET_REF: Final[str] = "ost_134_1044_2007/table_g_1_wolf_numbers.csv"
 GOST_GCR_HYBRID_INCOMPLETE_REASON: Final[str] = (
     "Experimental GOST R 25645.150-2025 main spectrum with OST NEK/AKL; "
@@ -85,10 +86,7 @@ GOST_GCR_PARTIAL_LOW_ENERGY_REASON: Final[str] = (
     "Below 10 MeV/nucleon the GOST main component is undefined; "
     "the source total there contains only OST NEK and AKL"
 )
-OST_NEK_HE_BC_INCOMPLETE_REASON: Final[str] = (
-    "OST NEK helium b_c is pending an isolated COSRAD comparison; the printed "
-    "6.6e-2 value is provisional"
-)
+OST_NEK_HE_BC_INCOMPLETE_REASON: Final[str] = OST_NEK_HE_BC_CORRECTION_NOTE
 OST_AKL_TIME_POLICY: Final[str] = "engineering_nearest_11y_cycle_boundary_v1"
 OST_AKL_CONVENTIONS_INCOMPLETE_REASON: Final[str] = (
     "OST Appendix V.13 AKL is interpreted as omnidirectional per MeV/nucleon "
@@ -104,8 +102,8 @@ GCR_SOURCE_SPECTRA_UNITS_NOTE: Final[str] = (
     "GCR source spectra are returned in RADAR omnidirectional differential-flux "
     "units cm^-2 s^-1 (MeV/nucleon)^-1 on a MeV/nucleon energy grid. The "
     "OST and GOST main components are converted from m^-2 s^-1 sr^-1 (GeV/nucleon)^-1 "
-    "with 4*pi*1e-7. Directional NEK is converted only with 4*pi. "
-    "AKL is already omnidirectional under the RADAR engineering interpretation: "
+    "with 4*pi*1e-7. NEK and AKL are already omnidirectional under the RADAR "
+    "engineering interpretation. V.10 does not repeat the units of V.1; "
     "the supplied V.13 prints cm^-2 s^-1 MeV^-1 and no time unit. Folding time "
     "at mid-cycle is a RADAR engineering assumption, not a rule in V.13."
 )
@@ -319,17 +317,21 @@ def _make_spectrum(
         ("angular_conversion", _ANGULAR_CONVERSION[component]),
         *additional_transformation_parameters,
     ]
-    is_ost_nek_he_candidate = (
-        model == _component_model_name(
-            model=OST_GCR_SOURCE_SPECTRA_MODEL,
-            symbol="He",
-            component=component,
-        )
-        and component in (GCR_NEK_COMPONENT, GCR_TOTAL_COMPONENT)
-    )
-    if is_ost_nek_he_candidate:
+    # Both profiles use the OST low-energy component. Do not mark the
+    # independent main or anomalous spectra with a NEK correction.
+    includes_nek = component in (GCR_NEK_COMPONENT, GCR_TOTAL_COMPONENT)
+    if includes_nek and (parameters.z in (1, 2) or 6 <= parameters.z <= 28):
         transformation_parameters.extend(
             (
+                ("ost_nek_angular_conversion", _ANGULAR_CONVERSION[GCR_NEK_COMPONENT]),
+                ("ost_nek_normalization_status", "engineering_interpretation"),
+                ("ost_nek_energy_policy", "source_grid_without_cutoff"),
+            )
+        )
+    if includes_nek and parameters.z == 2:
+        transformation_parameters.extend(
+            (
+                ("ost_nek_he_bc_printed", f"{OST_NEK_HE_BC_PRINTED:.17g}"),
                 ("ost_nek_he_bc_used", f"{OST_NEK_HE_BC_USED:.17g}"),
                 (
                     "ost_nek_he_bc_validation_status",
@@ -498,21 +500,14 @@ def _nek_values(
     if parameters is None:
         return _zero_values(energy_grid_mev_per_nucleon)
 
-    values: list[float] = []
-
-    for energy_mev_per_nucleon in energy_grid_mev_per_nucleon:
-        directional_flux = ost_nek_differential_flux_directional_cm2_s_sr_mev(
+    return tuple(
+        ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon(
             kinetic_energy_mev_per_nucleon=energy_mev_per_nucleon,
             parameters=parameters,
             wolf_number=wolf_number,
         )
-        values.append(
-            low_energy_directional_cm2_mev_to_omnidirectional_cm2_mev(
-                directional_flux,
-            )
-        )
-
-    return tuple(values)
+        for energy_mev_per_nucleon in energy_grid_mev_per_nucleon
+    )
 
 
 def _akl_values(
