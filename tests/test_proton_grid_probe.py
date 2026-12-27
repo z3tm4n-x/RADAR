@@ -109,13 +109,24 @@ def test_time_budget_cannot_silently_issue_partial_report(runner: ModuleType) ->
                          clock=lambda: next(times))
 
 
-def test_zero_transitions_are_not_marked_one_percent_pass(runner: ModuleType) -> None:
+@pytest.mark.parametrize(("coarse", "fine", "status", "passed", "relative"), [
+    (0., 0., "both_zero", None, None),
+    (0., 1., "zero_to_positive", False, 1.),
+    (1., 0., "positive_to_zero", False, None),
+])
+def test_zero_transitions_are_not_marked_one_percent_pass(
+    runner: ModuleType, coarse: float, fine: float, status: str, passed: bool | None,
+    relative: float | None,
+) -> None:
     rows = [{"source_level": s, "output_bins": 81, "input_piecewise_linear_integral": 10.,
              "components": {"secondary": {"measures": {"covered_window_integral": y}}}}
-            for s, y in ((2, 0.), (4, 1.))]
+            for s, y in ((2, coarse), (4, fine))]
     row, = runner.comparisons(rows)
-    assert row["zero_status"] == "zero_to_positive"
-    assert row["strictly_below_one_percent"] is None
+    # Stage 4.5: only two zeros are unscored. A change of support fails
+    # even if the refined value is zero and the relative error is undefined.
+    assert row["zero_status"] == status
+    assert row["absolute_relative_to_refined_positive"] == relative
+    assert row["strictly_below_one_percent"] is passed
     assert row["secondary_quadrature_closure_claim"] is False
 
 
