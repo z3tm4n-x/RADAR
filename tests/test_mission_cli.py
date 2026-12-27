@@ -12,6 +12,36 @@ from radar.pipelines.execution import MissionRun
 from radar.project_io import calculate_project_file, save_project_file
 from radar.shielding.mission_gl4 import MissionGL4
 from radar.shielding.resources import proton_table_identity
+from scripts.check_mission_project import Curve, check_sum
+
+
+def test_mission_sum_reports_overlap_residual_and_excludes_zero_pairs() -> None:
+    # The first and last bins of the wider input extend beyond the common window.
+    inputs: list[Curve] = [
+        ((0.0, 2.0, 5.0, 8.0), (3.0, 0.0, 1.0)),
+        ((1.0, 2.0, 4.0, 6.0), (1.0, 0.0, 2.0)),
+    ]
+    total = ((1.0, 2.0, 4.0, 6.0), (4.0, 0.0, 2.5 * (1 + 1e-12)))
+    result = check_sum(total, inputs)
+    assert result["sum_positive_bins"] == 2
+    assert result["sum_both_zero_bins"] == 1
+    assert result["sum_max_relative"] == pytest.approx(1e-12, abs=1e-15)
+
+
+def test_mission_sum_no_score_for_all_zero_bins() -> None:
+    zero = ((1.0, 2.0, 3.0), (0.0, 0.0))
+    assert check_sum(zero, [zero, zero]) == {
+        "sum_positive_bins": 0,
+        "sum_both_zero_bins": 2,
+        "sum_max_relative": None,
+    }
+
+
+@pytest.mark.parametrize(("actual", "expected"), [(0.0, 1e-30), (1e-30, 0.0), (1.01, 1.0)])
+def test_mission_sum_rejects_unpaired_zero_or_wrong_density(actual: float, expected: float) -> None:
+    edges = (1.0, 2.0)
+    with pytest.raises(ValueError, match="sum"):
+        check_sum((edges, (actual,)), [(edges, (expected,)), (edges, (0.0,))])
 
 
 @pytest.mark.parametrize(

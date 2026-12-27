@@ -57,18 +57,29 @@ def compare(actual: float, expected: float, label: str) -> float:
     return abs(actual - expected) / expected if expected else 0.0
 
 
-def check_sum(total: Curve, inputs: list[Curve]) -> None:
-    """Independent check by direct overlap of each original interval."""
+def check_sum(total: Curve, inputs: list[Curve]) -> dict[str, int | float | None]:
+    """Compare counts by interval overlap. Two zero counts have no relative error."""
     edges, y = total
     if edges[0] != max(e[0] for e, _ in inputs) or edges[-1] != min(e[-1] for e, _ in inputs):
         raise ValueError("Wrong common support.")
-    for a, b, v in zip(edges, edges[1:], y):
+    both_zero = 0
+    errors = []
+    for a, b, v in zip(edges[:-1], edges[1:], y, strict=True):
         expected = fsum(
             z * max(0.0, min(b, right) - max(a, left))
             for e, values in inputs
-            for left, right, z in zip(e, e[1:], values)
+            for left, right, z in zip(e[:-1], e[1:], values, strict=True)
         )
-        compare(v * (b - a), expected, "sum")
+        actual = v * (b - a)
+        if actual == expected == 0:
+            both_zero += 1
+        else:
+            errors.append(compare(actual, expected, "sum"))
+    return dict(
+        sum_positive_bins=len(errors),
+        sum_both_zero_bins=both_zero,
+        sum_max_relative=max(errors, default=None),
+    )
 
 
 def references(folder: Path) -> References:
@@ -235,9 +246,14 @@ def audit(path: Path, refs: References, tables: Any) -> Row:
                 table=b.table_id,
             )
         )
+    by_key = {(r["thickness"], r["item"]): r for r in report}
     for d in config.shielding.thicknesses_g_cm2:
         for i, parts in ((9, (6, 7, 8)), (16, (11, 12))):
-            check_sum(curves[d, i], [curves[d, n] for n in parts])
+            stats = check_sum(curves[d, i], [curves[d, n] for n in parts])
+            by_key[d, i].update(stats)
+            if i == 9:
+                # Unlike item 16, item 9 has no separate full-range integral reference.
+                by_key[d, i]["relative_to_control"] = stats["sum_max_relative"]
     return dict(
         orbit=orbit.name,
         mode=mode,
