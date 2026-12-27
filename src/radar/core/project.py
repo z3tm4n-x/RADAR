@@ -346,6 +346,8 @@ class CalculationConfig:
     ost_erb_longitude_deg: float | None = None
     ost_erb_steps_per_orbit: int | None = None
     irene_full_mission: bool = False
+    # Older projects did not opt into the refined source grids and GL4 transport.
+    mission_grid_v3: bool = False
 
     @property
     def source_model_selection(self) -> SourceModelSelectionConfig:
@@ -363,6 +365,17 @@ class CalculationConfig:
         if (self.irene_full_mission
                 and self.source_model_selection.erb_model_family is not SourceModelFamily.IRENE_AE9_AP9):
             raise ValueError("--irene-full-mission требует модель ЕРПЗ AE9/AP9.")
+        if type(self.mission_grid_v3) is not bool:
+            raise ValueError("mission_grid_v3 must be a boolean.")
+        if self.mission_grid_v3:
+            if self.methodology.profile not in (
+                MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+                MethodologyProfile.OST_WITH_IRENE_ERB,
+            ):
+                raise ValueError("mission_grid_v3 требует AE8/AP8 Мак-Илвейна или AE9/AP9.")
+            if (self.methodology.profile is MethodologyProfile.OST_WITH_IRENE_ERB
+                    and not self.irene_full_mission):
+                raise ValueError("mission_grid_v3 для AE9/AP9 требует --irene-full-mission.")
         if self.ost_erb_longitude_deg is not None:
             if self.source_model_selection.erb_model_family is not SourceModelFamily.OST_134_1044_2007:
                 raise ValueError("The E.1 track requires the OST ERB model.")

@@ -63,6 +63,8 @@ class _Response:
     cut150: NDArray[np.float64]
     outside: NDArray[np.float64]
     missing: tuple[bool, ...]
+    # All five depths in the original v1 bundle reached the crossing budget.
+    depth_budget_exceeded: bool = True
 
     @classmethod
     def parse(cls, obj: dict[str, Any], rows: int, cols: int) -> _Response:
@@ -138,6 +140,14 @@ class MissionGL4:
         except (KeyError, AttributeError, TypeError, OverflowError) as exc:
             raise ValueError("Malformed GL4 response.") from exc
 
+    def has_depth(self, d: float) -> bool:
+        return ("sep2", d) in self.kernels
+
+    def _response(self, key: str, d: float) -> _Response:
+        if (key, d) not in self.kernels:
+            raise ValueError("No matching GL4 response for aluminium thickness.")
+        return self.kernels[key, d]
+
     def secondary(self, spectrum: Spectrum1D, primary: Spectrum1D, d: float) -> Spectrum1D:
         temporal_contract = (
             spectrum.assessment_mode is AssessmentMode.PEAK
@@ -177,18 +187,17 @@ class MissionGL4:
             key = "ap8" if binned else "ap9"
         elif spectrum.source in (RadiationSource.SEP, RadiationSource.GCR) and not binned:
             key = spectrum.source.value + (
-                "2" if len(spectrum.x) == _SIZES[spectrum.source.value + "2"] else "4"
+                "2" if spectrum.x == self.inputs.get(spectrum.source.value + "2") else "4"
             )
         else:
             raise ValueError("Unsupported GL4 source.")
         edges = self.outputs[key[:3]]
         if (
-            (spectrum.bin_edges if binned else spectrum.x) != self.inputs[key]
+            (spectrum.bin_edges if binned else spectrum.x) != self.inputs.get(key)
             or edges != primary.bin_edges
-            or (key, d) not in self.kernels
         ):
             raise ValueError("No matching GL4 input, exit grid or aluminium thickness.")
-        response = self.kernels[key, d]
+        response = self._response(key, d)
         y = np.asarray(spectrum.y, dtype=np.float64)
         counts = np.einsum("i,ij->j", y, response.counts)
         densities = tuple(float(v) for v in counts / np.diff(edges))
@@ -217,7 +226,7 @@ class MissionGL4:
                 ("unrepresented_incident_integral", str(outside)),
                 ("time_multiplier", "none"),
                 ("thickness_g_cm2", str(d)),
-                ("depth_crossing_budget_exceeded", "true"),
+                ("depth_crossing_budget_exceeded", str(response.depth_budget_exceeded).lower()),
                 ("mt3_policy", "complete_mapped_bin_or_unity"),
                 ("secondary_generation", "single_collision_generation"),
                 ("mf6_cm_to_lab_transform", "not_included"),
@@ -241,9 +250,10 @@ class MissionGL4:
             inner.PROTON_AL_SECONDARY_REFERENCE_FRAME_REASON,
             inner.PROTON_AL_SECONDARY_HIGHER_GENERATION_REASON,
             inner.PROTON_AL_SECONDARY_DEPTH_CROSSING_QUADRATURE_REASON,
-            inner.PROTON_AL_SECONDARY_PARTITION_BUDGET_REASON,
             "GL4 convergence of integrals does not certify individual exit channels or physical accuracy.",
         ]
+        if response.depth_budget_exceeded:
+            reasons.append(inner.PROTON_AL_SECONDARY_PARTITION_BUDGET_REASON)
         if outside:
             reasons.append(inner.PROTON_AL_SECONDARY_SCREENED_DOMAIN_REASON)
         if missing:

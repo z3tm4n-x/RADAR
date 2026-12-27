@@ -231,6 +231,8 @@ def calculation_protocol_entries(
           if config.ost_erb_longitude_deg is not None else ()),
         *((_entry("ЕРПЗ IRENE", "Охват времени Mean", "весь САС, включая неполный виток"),)
           if config.irene_full_mission else ()),
+        *((_entry("Параметры расчёта", "Сетки миссии", "v3, уровень 2; вторичные протоны GL4"),)
+          if config.mission_grid_v3 else ()),
         _entry("Параметры расчёта", "Kp", config.kp),
         _entry(
             "Параметры расчёта",

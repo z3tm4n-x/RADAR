@@ -35,6 +35,7 @@ from radar.pipelines.erb import ERB_PIPELINE_COMPONENT, ErbPipelineResult
 from radar.pipelines.execution import (
     MissionPipelines,
     MissionRun,
+    resolve_mission,
     calculate_erb_pipeline_for_config,
     calculate_gcr_pipeline_for_config,
     calculate_sep_pipeline_for_config,
@@ -848,6 +849,7 @@ def execute_calculation(
     )
     if srim_hze is None:
         hze_transport = selected
+    mission = resolve_mission(config, mission)
     bound = mission.bind(config, selected) if mission else None
     selection = {} if selected is None else {
         "hze_selection": json.dumps(ProjectHzeSelection.from_options(selected).snapshot())

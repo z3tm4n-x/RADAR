@@ -38,7 +38,7 @@ class PipelineSourceModels:
 
 @dataclass(frozen=True)
 class MissionRun:
-    """Explicit, pinned engineering calculation; never inferred from cached files."""
+    """Engineering calculation using a local recipe or an explicitly pinned bundle."""
 
     gl4: MissionGL4
     replay: IreneBlockReplay | None = None
@@ -54,10 +54,19 @@ class MissionRun:
 
         if not isinstance(transport, CatimaHzeTransportOptions):
             raise ValueError("Mission GL4 requires CATIMA for heavy ions.")
-        if any(("sep2", d) not in self.gl4.kernels for d in config.shielding.thicknesses_g_cm2):
+        if any(not self.gl4.has_depth(d) for d in config.shielding.thicknesses_g_cm2):
             raise ValueError("Mission GL4: доступны защиты 0.01, 0.1, 1, 3, 10 г/см².")
         models = PipelineSourceModels(*mission_source_models(config, replay=self.replay))
         return MissionPipelines(config, models, transport, self.gl4)
+
+
+def resolve_mission(config: CalculationConfig, mission: MissionRun | None) -> MissionRun | None:
+    """Older projects do not opt in simply because a runtime is installed."""
+    if mission is not None or not config.mission_grid_v3:
+        return mission
+    from radar.shielding.mission_local import LocalMissionGL4
+
+    return MissionRun(LocalMissionGL4.for_config(config))
 
 
 @dataclass(frozen=True)
@@ -97,6 +106,15 @@ def build_pipeline_source_models(
     ),
 ) -> PipelineSourceModels:
     """Build source model instances for configured pipeline execution."""
+
+    if config.mission_grid_v3:
+        from radar.shielding.mission_grids import mission_source_models
+
+        if (sep_energy_grid_mev != DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
+                or sep_hze_energy_grid_mev_per_nucleon
+                != DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON):
+            raise ValueError("Mission GL4 requires its own source grids.")
+        return PipelineSourceModels(*mission_source_models(config))
 
     sep_model, gcr_model, erb_model = source_model_instances_for_pipeline_config(
         config,
@@ -138,6 +156,10 @@ def calculate_sep_pipeline_for_config(
         sep_hze_energy_grid_mev_per_nucleon=sep_hze_energy_grid_mev_per_nucleon,
     )
 
+    mission = resolve_mission(config, None)
+    if mission is not None:
+        return mission.bind(config, selected).sep()
+
     if hze_transport is not None:
         return calculate_sep_pipeline(
             config=config, sep_model=models.sep_model, hze_transport=hze_transport,
@@ -168,6 +190,9 @@ def calculate_gcr_pipeline_for_config(
     if srim_hze is None:
         hze_transport = selected
 
+    mission = resolve_mission(config, None)
+    if mission is not None:
+        return mission.bind(config, selected).gcr()
     models = build_pipeline_source_models(config)
     if hze_transport is not None:
         return calculate_gcr_pipeline(
@@ -189,6 +214,9 @@ def calculate_erb_pipeline_for_config(config: CalculationConfig) -> ErbPipelineR
     """Calculate the configured ERB pipeline."""
 
     models = build_pipeline_source_models(config)
+    mission = resolve_mission(config, None)
+    if mission is not None:
+        return calculate_erb_pipeline(config=config, erb_model=models.erb_model, mission_gl4=mission.gl4)
     return calculate_erb_pipeline(
         config=config,
         erb_model=models.erb_model,
@@ -198,6 +226,7 @@ def calculate_erb_pipeline_for_config(config: CalculationConfig) -> ErbPipelineR
 __all__ = [
     "MissionPipelines",
     "MissionRun",
+    "resolve_mission",
     "PipelineSourceModels",
     "build_pipeline_source_models",
     "calculate_erb_pipeline_for_config",

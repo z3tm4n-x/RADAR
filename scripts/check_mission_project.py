@@ -124,7 +124,10 @@ def audit(path: Path, refs: References, tables: Any) -> Row:
     }[profile]
     (orbit,) = (o for o in STAGE4_REFERENCE_SCENARIOS if o.orbit == config.orbit)
     expected = build_stage4_reference_config(orbit, config.assessment_mode, profile=profile)
-    if config != replace(expected, irene_full_mission=model == "9"):
+    # Older inputs selected the v3 grid only via --mission-gl4. The actual
+    # grid, response and IRENE replay pins below are mandatory in both cases.
+    expected = replace(expected, irene_full_mission=model == "9")
+    if config not in (expected, replace(expected, mission_grid_v3=True)):
         raise ValueError("Unexpected mission parameters.")
     mode = config.assessment_mode.value
     key = (orbit.name, mode)

@@ -1,7 +1,9 @@
 """Check package selection in pytest, then verify the installed wheel under python -I."""
 
+import ctypes
 import importlib
 from importlib.metadata import distribution
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import tomllib
@@ -62,9 +64,13 @@ def _verify_installed_wheel() -> None:
         p.relative_to(installed).as_posix() for p in installed.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     }
-    expected = _runtime_paths()
+    source_files = _runtime_paths()
+    native = "shielding/_gl4_native" + (".dll" if os.name == "nt" else ".so")
+    expected = source_files | {native}
     assert actual == expected, (sorted(expected - actual), sorted(actual - expected))
-    for path in sorted(expected):
+    # Compiled by the build backend, never copied from the user's environment.
+    assert callable(ctypes.CDLL(str(installed / native)).responses)
+    for path in sorted(source_files):
         assert (installed / path).read_bytes() == (PACKAGE / path).read_bytes(), path
         if path.endswith(".py") and not path.endswith("__init__.py"):
             importlib.import_module("radar." + path[:-3].replace("/", "."))

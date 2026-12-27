@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from radar.calculation import execute_calculation
-from radar.pipelines.execution import MissionRun
+from radar.pipelines.execution import MissionRun, resolve_mission
 from radar.core.profiles import DEFAULT_CATIMA_PROFILES
 from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
@@ -131,6 +131,7 @@ def calculate_project_file(
         )
     result = source_project_file.calculation_result
     if overwrite and result is not None:
+        mission = resolve_mission(source_project_file.calculation_config, mission)
         mission_pins = [
             (k, v) for e in result.log.entries for k, v in e.details
             if k in {"mission_gl4_sha256", "mission_grid", "irene_blocks_sha256"}

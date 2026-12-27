@@ -49,6 +49,7 @@ local_data/
 *.doc
 *.exe
 *.dll
+/src/radar/shielding/_gl4_native.so
 *.zip
 *.7z
 *.tar.gz

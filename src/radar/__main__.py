@@ -141,9 +141,14 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     belts.add_argument(
         "--profile", action="append", choices=tuple(_LEGACY_PROFILES), help=argparse.SUPPRESS,
     )
-    init_parser.add_argument(
+    window = init_parser.add_mutually_exclusive_group()
+    window.add_argument(
         "--irene-full-mission", action="store_true",
-        help="AE9/AP9: считать Mean по всем виткам САС (долго); без флага — обзор первых 10 витков",
+        help="AE9/AP9: считать Mean за весь САС (по умолчанию, может занять несколько часов)",
+    )
+    window.add_argument(
+        "--irene-preview", action="store_true",
+        help="AE9/AP9: только обзор первых 10 витков, не полный расчёт миссии",
     )
     init_parser.add_argument(
         "--assessment-mode",
@@ -373,6 +378,13 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         profile = ERB_PROJECT_PROFILES[args.erb_model[0]]
     elif args.profile:
         profile = _LEGACY_PROFILES[args.profile[0]]
+    if args.irene_preview and profile is not DEFAULT_ENGINEERING_PROFILE:
+        raise ValueError("--irene-preview требует модель ЕРПЗ AE9/AP9.")
+    # Only new public IRENE projects default to the full mission. Do not
+    # reinterpret old --profile engineering commands or saved projects.
+    full_mission = args.irene_full_mission or (
+        profile is DEFAULT_ENGINEERING_PROFILE and not args.profile and not args.irene_preview
+    )
     return CalculationConfig(
         mission=MissionConfig(
             launch_year=args.launch_year,
@@ -386,7 +398,8 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         kp=args.kp,
         ost_erb_longitude_deg=args.ost_erb_longitude_deg,
         ost_erb_steps_per_orbit=args.ost_erb_steps_per_orbit,
-        irene_full_mission=args.irene_full_mission,
+        irene_full_mission=full_mission,
+        mission_grid_v3=not args.profile and not args.irene_preview,
         assessment_mode=assessment_mode,
         dose_quantity=dose_quantity,
         dose_unit=dose_unit,
@@ -512,7 +525,9 @@ def _print_irene_window(config: CalculationConfig) -> None:
         else:
             print("Флюенс ЕРПЗ: интеграл Mean по времени за весь САС, включая неполный виток.")
         print("Расчётная орбита без манёвров и удержания долготы.")
-    elif config.assessment_mode is AssessmentMode.PEAK:
+        return
+    print("Обзор IRENE: предварительная оценка, не полный расчёт миссии.")
+    if config.assessment_mode is AssessmentMode.PEAK:
         print("Пик ЕРПЗ: огибающая Mean за первые 10 витков, не экстремум за САС.")
         print("Максимумы разных энергий могут приходиться на разные моменты.")
     else:

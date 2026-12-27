@@ -46,6 +46,8 @@ py-modules = [
     "radar.shielding.let_combined",
     "radar.shielding.mission_gl4",
     "radar.shielding.mission_grids",
+    "radar.shielding.mission_local",
+    "radar.shielding.mission_native",
     "radar.shielding.point_let",
     "radar.shielding.primary_let",
     "radar.shielding.primary_transport",

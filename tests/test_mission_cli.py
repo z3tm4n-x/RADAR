@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,28 @@ from radar.project_io import calculate_project_file, save_project_file
 from radar.shielding.mission_gl4 import MissionGL4
 from radar.shielding.resources import proton_table_identity
 from scripts.check_mission_project import Curve, check_sum
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_reference_audit_still_requires_pins_for_both_grid_generations(
+    tmp_path: Path, recorded: bool,
+) -> None:
+    from radar.core.types import AssessmentMode
+    from radar.validation.stage4_spectra import (
+        STAGE4_REFERENCE_SCENARIOS,
+        build_stage4_reference_config,
+    )
+    from scripts import check_mission_project as check
+
+    cfg = build_stage4_reference_config(
+        STAGE4_REFERENCE_SCENARIOS[0], AssessmentMode.PEAK,
+        profile=MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,
+    )
+    cfg = replace(cfg, mission_grid_v3=recorded)
+    path = tmp_path / "input.json"
+    save_project_file(path, cfg, calculation_result=CalculationResult(cfg))
+    with pytest.raises(ValueError, match="Missing mission pins"):
+        check.audit(path, ({}, {}, {}, {}), None)
 
 
 def test_mission_sum_reports_overlap_residual_and_excludes_zero_pairs() -> None:
