@@ -12,6 +12,7 @@ from radar.core.types import (
     SpectrumLocation, SpectrumQuantity, TemporalBasis,
 )
 from radar.core.units import Unit
+from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
 from radar.validation.stage4_spectra import STAGE4_REFERENCE_SCENARIOS, build_stage4_reference_config
 
 
@@ -40,6 +41,17 @@ def test_time_and_source_scope(tool: ModuleType, source: str, mode: str) -> None
                    mission_duration_s=157788000. if c else None)
     kind = tool.expected_kind(source, mode)
     tool.validate(s, source, mode, kind)  # genuine all-zero ordinate is not missing
+    if source == "gcr":
+        assert tool.VERSIONS[source] == "ost_134_1044_2007_change_2_appendix_v_v4"
+        live = replace(s, model_reference=ModelReference("test", OST_GCR_SOURCE_VERSION))
+        tool.validate(live, source, mode, kind, current_gcr=True)
+        with pytest.raises(ValueError, match="Unexpected"):
+            tool.validate(s, source, mode, kind, current_gcr=True)
+        with pytest.raises(ValueError, match="Unexpected"):
+            tool.validate(live, source, mode, kind)
+    else:
+        with pytest.raises(ValueError, match="requires a GCR source"):
+            tool.validate(s, source, mode, kind, current_gcr=True)
     if source == "erb":
         current = replace(s, model_reference=ModelReference("test", "ost_appendix_a_v4"))
         tool.validate(current, source, mode, kind, rebuild_erb=True)

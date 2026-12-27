@@ -10,7 +10,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Mapping
 
-PROTON_REST_ENERGY_MEV = 938.0
+from radar.physics.ost_rigidity import OST_PROTON_REST_ENERGY_MEV
+
+PROTON_REST_ENERGY_MEV = OST_PROTON_REST_ENERGY_MEV
 
 SEP_PROTON_EVENT_COUNTS = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512)
 SEP_PROTON_PROBABILITIES = (0.9, 0.75, 0.5, 0.25, 0.1, 0.01, 0.001)

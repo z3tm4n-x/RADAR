@@ -33,7 +33,9 @@ def test_real_fe_crossing_has_verified_adjacent_limits_and_exact_endpoint_union(
     event = result.boundaries[0]
     assert event.mission_month_index == 59 and event.annual_boundary_month_coordinate == 48
     assert (event.left_wolf_number, event.right_wolf_number) == (21.3, 11.7)
-    assert event.left_energy_mev_per_nucleon == pytest.approx(28.26381748260237, rel=1e-14)
+    assert (event.left_energy_mev_per_nucleon, event.right_energy_mev_per_nucleon) == (
+        28.271775997032396, 28.2717759970324,
+    )
     assert event.adjacent_energy_floats and event.local_predicate_monotonic
     assert event.width_mev_per_nucleon > 0 and result.coordinate_evaluations < 150
     for e, side in ((event.left_energy_mev_per_nucleon, False),
@@ -98,16 +100,20 @@ def test_local_float_reversal_keeps_a_real_narrow_bracket_not_a_false_adjacent_r
     assert hi-lo <= 40*ulp(1.) and nextafter(lo, inf) != hi
 
 
-@pytest.mark.parametrize("symbol,energy", [("H", 1549.7223969581864),
-                                         ("Fe", 487.61461563918243),
-                                         ("Mn", 469.35463675687015)])
-def test_real_full_domain_month17_float_reversals_have_verified_wide_brackets(
-    symbol: str, energy: float,
+# With the printed 938 MeV, the old Fe month-17 crossing is monotone;
+# month 31 still exhibits a real floating-point reversal for the same ion.
+@pytest.mark.parametrize("symbol,month,energy", [
+    ("H", 17, 1549.89188376348),
+    ("Fe", 31, 1.681886044396794),
+    ("Mn", 17, 469.44537330602),
+])
+def test_real_full_domain_float_reversals_have_verified_wide_brackets(
+    symbol: str, month: int, energy: float,
 ) -> None:
     args = arguments() | {
         "literal_mass_to_charge": get_ost_gcr_ion_parameters()[symbol].mass_to_charge,
         "energy_bounds_mev_per_nucleon": (1., 79432.82347242821),
-        "mission_month_indices": (17,),
+        "mission_month_indices": (month,),
     }
     search = find_ost_lag_boundaries(**args)
     event = next(e for e in search.boundaries if e.annual_boundary_month_coordinate == 12)
@@ -117,8 +123,8 @@ def test_real_full_domain_month17_float_reversals_have_verified_wide_brackets(
     lo, hi = event.left_energy_mev_per_nucleon, event.right_energy_mev_per_nucleon
     for _ in range(8):
         for node, expected in ((lo, False), (hi, True)):
-            coordinate = 17.5 - ost_gcr_delay_months_for_timeline_energy(
-                solar_activity=args["solar_activity"], mission_month_index=17,
+            coordinate = month + 0.5 - ost_gcr_delay_months_for_timeline_energy(
+                solar_activity=args["solar_activity"], mission_month_index=month,
                 energy_mev_per_nucleon=node, mass_to_charge=args["literal_mass_to_charge"],
             )
             assert (coordinate >= 12) is expected
@@ -130,7 +136,7 @@ def test_float_guard_cap_is_a_failure_not_a_partial_event(monkeypatch: pytest.Mo
     with pytest.raises(ValueError, match="guard budget"):
         find_ost_lag_boundaries(**(arguments() | {
             "energy_bounds_mev_per_nucleon": (1., 79432.82347242821),
-            "mission_month_indices": (17,),
+            "mission_month_indices": (31,),
         }))
 
 

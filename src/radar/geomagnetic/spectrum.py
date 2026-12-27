@@ -7,7 +7,8 @@ from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
 from radar.core.types import Particle, SpectrumLocation, SpectrumQuantity
 from radar.core.units import Unit
 from radar.geomagnetic.penetration import PenetrationFunction
-from radar.physics.rigidity import (
+from radar.physics.ost_rigidity import (
+    OST_PROTON_REST_ENERGY_MEV,
     ion_kinetic_energy_per_nucleon_to_rigidity_gv,
     proton_kinetic_energy_to_rigidity_gv,
 )
@@ -45,6 +46,7 @@ def _penetration_transformation(
         version=penetration.model_version,
         parameters=(
             ("penetration_model", penetration.model),
+            ("zh2_rest_energy_mev", f"{OST_PROTON_REST_ENERGY_MEV:g}"),
             ("kp", str(penetration.kp)),
             *particle_parameters,
             *((f"operator_{key}", value) for key, value in penetration.parameters),

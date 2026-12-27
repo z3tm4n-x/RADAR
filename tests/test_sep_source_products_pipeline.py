@@ -15,7 +15,7 @@ from radar.geomagnetic.ost_penetration import (
 )
 from radar.geomagnetic.rigidity import RigidityGrid
 from radar.geomagnetic.spectrum import apply_proton_penetration
-from radar.physics.rigidity import proton_kinetic_energy_to_rigidity_gv
+from radar.physics.ost_rigidity import proton_kinetic_energy_to_rigidity_gv
 from radar.core.spectra import Spectrum1D
 from radar.core.types import (
     Particle,
@@ -24,6 +24,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.sep.hze_spectrum import OstSepHzeIonRecord
 from radar.sep.model import OstSepModel, SepModelInput, StaticSepModel
 from radar.sep.proton_spectrum import (
     SepProtonCoefficientName,
@@ -119,9 +120,7 @@ def _simple_ost_sep_proton_coefficient_records() -> tuple[SepProtonCoefficientRe
 
 
 
-def _simple_hze_ion_records():
-    from radar.sep.hze_spectrum import OstSepHzeIonRecord
-
+def _simple_hze_ion_records() -> tuple[OstSepHzeIonRecord, ...]:
     return (
         OstSepHzeIonRecord(
             model="ost_134_1044_2007",

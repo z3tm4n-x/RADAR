@@ -562,7 +562,7 @@ def test_gcr_lower_extension_on_common_exit_window_at_every_stage4_depth(
                     shielding_tables, thickness_g_cm2, production_spectrum.bin_edges[0],
                 )
                 if symbol == "He" and thickness_g_cm2 == 0.01:
-                    assert band / lower_extended_integral == pytest.approx(0.005216966, abs=1e-9)
+                    assert band / lower_extended_integral == pytest.approx(0.005215723, abs=1e-9)
                 lower_extended_integral -= band
                 assert lower_extended_integral == pytest.approx(production_integral, rel=1e-12)
             assert lower_extended_integral > 0.0
@@ -589,7 +589,7 @@ def test_legacy_native_grid_retains_unresolved_exit_interval(
     assert before.bin_edges[0] < after.bin_edges[0] < 1.0
     assert before.completeness is after.completeness is SpectrumCompleteness.INCOMPLETE
     change = before.integral_conserved() / after.integral_conserved() - 1
-    assert change == pytest.approx(0.00355278, abs=1e-8)
+    assert change == pytest.approx(0.00355253, abs=1e-8)
 
 
 def test_gcr_protected_grid_converges_with_refinement(
@@ -613,7 +613,7 @@ def test_gcr_protected_grid_converges_with_refinement(
         assert abs(baseline[label] - value) / value < 0.01, label
     for kind in _ASSESSMENT_KINDS:
         key = f"{kind.value}/He/0.01"
-        assert baseline[key] / refined[key] - 1 == pytest.approx(0.00282501, abs=1e-8)
+        assert baseline[key] / refined[key] - 1 == pytest.approx(0.00282493, abs=1e-8)
 
     # Strict criterion for the next pair across all HZE results and both modes,
     # not a claim about a new production grid or the physical LET data.

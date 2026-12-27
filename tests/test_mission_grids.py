@@ -1,4 +1,4 @@
-"""Reproduce the fixed stage 4.5 source nodes without loading mission archives."""
+"""Pin current source nodes separately from the historical Stage 4.5 grids."""
 
 from dataclasses import asdict, replace
 from functools import partial
@@ -25,7 +25,9 @@ from radar.core.units import Unit
 from radar.erb.irene import AP9_MEV, IreneMissionErbModel
 from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
 from radar.erb.shielding import calculate_erb_proton_shielding_spectrum
+from radar.gcr import kinematics
 from radar.gcr.shielding import calculate_gcr_proton_shielding_spectrum
+from radar.physics import ost_rigidity
 from radar.sep.model import ost_sep_required_hze_ions
 from radar.shielding.catima_dataset import CatimaHzeDataset
 from radar.shielding.hze_policy import CatimaHzeTransportOptions
@@ -45,26 +47,35 @@ def _digest(obj: object) -> str:
     return sha256(data.encode()).hexdigest()
 
 
+@pytest.mark.parametrize("historical", [False, True], ids=("ost-938", "archive-938.2720813"))
 @pytest.mark.parametrize(
-    ("level", "expected", "protons", "shape"),
+    ("level", "current_digest", "archive_digest", "protons", "shape"),
     [
         (
             2,
+            "4548e90741b1528861ec1dbe00543274669abfa1d050f9df664bc43fec0c4f0b",
             "fd2299a3755b87887fdfefe454c88bed6fe5568884cd6eb13274656f12e47f36",
             449,
             (161, 165, 329),
         ),
         (
             4,
+            "2520c109a14d36b189f65de62dfef941af3a31ff51d6c0316d2cfb0691359e46",
             "6b75f37fd1b34291c7062de48b4d9d5d98ff2563a404e31c838175b0ca2e8f63",
             609,
             (321, 329, 657),
         ),
     ],
 )
-def test_all_117_source_grids_and_lag_trace_match_mission_archive(
-    level: int, expected: str, protons: int, shape: tuple[int, int, int]
+def test_all_117_source_grids_and_lag_trace_match_mass_specific_controls(
+    level: int, current_digest: str, archive_digest: str, protons: int,
+    shape: tuple[int, int, int], historical: bool, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Isolate the cause of the grid change. Only the historical control uses
+    # the old mass for both R and beta; the current case is never patched.
+    if historical:
+        for module in (ost_rigidity, kinematics):
+            monkeypatch.setattr(module, "OST_PROTON_REST_ENERGY_MEV", 938.2720813)
     cfg = ref.build_stage4_reference_config(
         ref.STAGE4_REFERENCE_SCENARIOS[0],
         AssessmentMode.PEAK,
@@ -84,17 +95,18 @@ def test_all_117_source_grids_and_lag_trace_match_mission_archive(
     assert plan is not None and len(plan.ions) == 92
     assert len(plan.ions[0].energy_grid_mev_per_nucleon) == protons
 
-    # s45_v3_guards.json.gz, SHA-256 944316b3…22cd07d8: LEO, peak,
+    # Archive only: s45_v3_guards.json.gz, SHA-256 944316b3…22cd07d8: LEO, peak,
     # on_orbit_sources keyed by source:Z, recording (x, GCR guard step or null).
-    archive: dict[str, object] = {
+    grids: dict[str, object] = {
         f"gcr:{z}": (p.energy_grid_mev_per_nucleon, asdict(p.transformation))
         for z, p in enumerate(plan.ions, start=1)
     }
-    archive["sep:1"] = (sep.energy_grid_mev, None)
+    grids["sep:1"] = (sep.energy_grid_mev, None)
     for z, _ in ost_sep_required_hze_ions():
-        archive[f"sep:{z}"] = (sep.hze_energy_grid_mev_per_nucleon, None)
-    assert len(archive) == 117
-    assert _digest(archive) == expected
+        grids[f"sep:{z}"] = (sep.hze_energy_grid_mev_per_nucleon, None)
+    assert len(grids) == 117
+    assert current_digest != archive_digest
+    assert _digest(grids) == (archive_digest if historical else current_digest)
 
 
 def test_source_levels_are_nested_and_do_not_change_exit_histograms() -> None:

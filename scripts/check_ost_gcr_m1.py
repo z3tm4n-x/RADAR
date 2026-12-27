@@ -1,4 +1,4 @@
-"""Independent Appendix V check for the OST v7 external GCR spectrum (step 4.8 M1).
+"""Independent Appendix V check for the OST v8 external GCR spectrum (step 4.8 M1).
 
 Run with python -m scripts.check_ost_gcr_m1. The reference does not call
 production formula, units, parameter-table or solar-calendar helpers.
@@ -144,7 +144,7 @@ CYCLES = {
     ),
 }
 GRID = (1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 10000.0, 100000.0)
-VERSION = "ost_134_1044_2007_change_2_appendix_v_v7"
+VERSION = "ost_134_1044_2007_change_2_appendix_v_v8"
 
 
 class Ion(NamedTuple):
@@ -240,7 +240,7 @@ class Sample(NamedTuple):
 
 
 def reference(
-    p: Ion, energy: float, month: int, n: int, level: SolarActivityLevel, mass: float = 938.2720813
+    p: Ion, energy: float, month: int, n: int, level: SolarActivityLevel, mass: float = 938.0
 ) -> Sample:
     """Independent log-domain spectrum with a rigidity Jacobian, E in MeV/u."""
     cycle = CYCLES[level]
@@ -383,7 +383,7 @@ def check_cycle(n: int, level: SolarActivityLevel, stats: dict[str, Stats]) -> N
 
 
 def mass_sensitivity() -> None:
-    """Compare two self-consistent source calculations on shared base nodes only."""
+    """Compare old / printed (938) - 1 on shared nodes; validate production against 938."""
     from radar.shielding.mission_grids import mission_grids
 
     grid = mission_grids().gcr_base
@@ -423,17 +423,17 @@ def mass_sensitivity() -> None:
                 continue
             baseline, printed = [], []
             for month in range(72, 132):  # Jan 2026 through Dec 2030
-                x = reference(p, energy, month, 25, SolarActivityLevel.MEAN)
-                y = reference(p, energy, month, 25, SolarActivityLevel.MEAN, 938.0)
+                x = reference(p, energy, month, 25, SolarActivityLevel.MEAN, mass=938.2720813)
+                y = reference(p, energy, month, 25, SolarActivityLevel.MEAN)
                 changed += int(x.lagged_w != y.lagged_w)
                 record("monthly main", x.main, y.main, p.symbol, energy, month)
                 record("monthly total", x.total, y.total, p.symbol, energy, month)
                 baseline.append(x.total)
                 printed.append(y.total)
-            checked.add(actual[p.symbol, peak][energy], max(baseline), (p.symbol, energy, peak))
+            checked.add(actual[p.symbol, peak][energy], max(printed), (p.symbol, energy, peak))
             checked.add(
                 actual[p.symbol, fluence][energy],
-                fsum(baseline) * 31557600 / 12,
+                fsum(printed) * 31557600 / 12,
                 (p.symbol, energy, fluence),
             )
             if abs(fsum(baseline) / fsum(printed) - 1) >= 0.01:

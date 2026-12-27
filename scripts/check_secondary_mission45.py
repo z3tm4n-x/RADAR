@@ -39,7 +39,7 @@ def _product(record: Row, mode: AssessmentMode, level: int, guarded: bool, opera
     raw = record["product"]
     kind = RadiationProductKind(raw["kind"])
     s = saved.spectrum_from_json(raw["spectrum"])
-    validate(s, "gcr", mode.value, kind.value)
+    validate(s, "gcr", mode.value, kind.value, current_gcr=True)
     product = SpectrumProduct(kind, s, raw["label"])
     steps = s.transformation_chain
     names = ("gcr_source_spectrum",) + ((matrix.GCR_LAG_GRID_STEP,) if guarded else ())

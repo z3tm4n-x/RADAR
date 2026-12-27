@@ -20,6 +20,7 @@ from typing import Any
 from radar.core.spectra import Spectrum1D
 from radar.core.types import AssessmentMode
 from radar.erb.model import ErbModelInput, OstErbModel
+from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
 from radar.pipelines.execution import build_pipeline_source_models
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.validation.proton_grid_sources import spectrum_from_json
@@ -48,8 +49,14 @@ def expected_kind(src: str, mode: str) -> str:
 
 def validate(
     s: Spectrum1D, src: str, mode: str, kind: str, *, rebuild_erb: bool = False,
+    current_gcr: bool = False,
 ) -> None:
+    """Keep the pinned v4 replay separate from the current mission matrix."""
     version = CURRENT_ERB if rebuild_erb and src == "erb" else VERSIONS.get(src)
+    if current_gcr:
+        if src != "gcr" or rebuild_erb:
+            raise ValueError("Current GCR validation requires a GCR source.")
+        version = OST_GCR_SOURCE_VERSION
     cumulative = mode == "cumulative"
     if (kind != expected_kind(src, mode) or s.assessment_mode != mode or s.source != src
             or s.particle != "proton" or s.species is None or s.species.atomic_number != 1

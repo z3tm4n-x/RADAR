@@ -59,6 +59,7 @@ from radar.gcr.parameters import (
     get_ost_gcr_ion_parameters,
     get_ost_nek_parameter,
 )
+from radar.physics.ost_rigidity import OST_PROTON_REST_ENERGY_MEV
 
 GOST_GCR_SOURCE_SPECTRA_MODEL: Final[str] = "gost_gcr_source_outside_magnetosphere"
 OST_GCR_SOURCE_SPECTRA_MODEL: Final[str] = "ost_gcr_source_outside_magnetosphere"
@@ -75,7 +76,7 @@ _ANGULAR_CONVERSION: Final = {
     GCR_TOTAL_COMPONENT: "sum_of_omnidirectional_components",
 }
 
-OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v7"
+OST_GCR_SOURCE_VERSION: Final[str] = "ost_134_1044_2007_change_2_appendix_v_v8"
 GOST_GCR_SOURCE_VERSION: Final[str] = "gost_r_25645_150_2025_main_plus_ost_appendix_v_v6"
 GCR_WOLF_DATASET_REF: Final[str] = "ost_134_1044_2007/table_g_1_wolf_numbers.csv"
 GOST_GCR_HYBRID_INCOMPLETE_REASON: Final[str] = (
@@ -625,6 +626,7 @@ def _build_ion_source_spectra(
     main_metadata = (
         (
             ("ost_v1_main_normalization", "engineering_m2_per_gev"),
+            ("ost_v2_v3_rest_energy_mev", f"{OST_PROTON_REST_ENERGY_MEV:g}"),
             ("ost_v1_main_conversion_to_omni_cm2_per_mev", "4*pi*1e-7"),
             ("normative_release_blocker", "OST V.1 coefficient area convention is an engineering interpretation"),
         )

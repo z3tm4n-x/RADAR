@@ -4,14 +4,21 @@ import pytest
 
 from radar.physics.particles import PROTON_CHARGE_NUMBER, PROTON_REST_ENERGY_MEV
 from radar.physics.rigidity import (
+    ion_kinetic_energy_per_nucleon_to_rigidity_gv,
     proton_kinetic_energy_to_rigidity_gv,
     proton_rigidity_to_kinetic_energy_mev,
 )
 
 
 def test_proton_constants_are_positive() -> None:
-    assert PROTON_REST_ENERGY_MEV > 0.0
+    assert PROTON_REST_ENERGY_MEV == 938.2720813
     assert PROTON_CHARGE_NUMBER == 1
+
+
+@pytest.mark.parametrize("mass", [0.0, -938.0, math.nan, math.inf])
+def test_ion_rigidity_rejects_invalid_energy_scale(mass: float) -> None:
+    with pytest.raises(ValueError, match="Rest energy"):
+        ion_kinetic_energy_per_nucleon_to_rigidity_gv(10.0, 2.0, rest_energy_mev=mass)
 
 
 def test_zero_energy_has_zero_rigidity() -> None:

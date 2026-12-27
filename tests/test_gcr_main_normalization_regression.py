@@ -1,15 +1,14 @@
 """Absolute source-flux regressions; no stopping, orbit or mission-time factors.
 
-For OST main the reference is the public source builder from git snapshot
-56f078d53a4605bd22b1ffeac5ac7c8ab2599760 (before the area-unit regression).
+OST main: independent 55-digit Decimal evaluation of V.1–V.7 with E0 = 0.938 GeV,
+M = +1, W_lagged = 11.7 and the engineering 4*pi / 10^7 conversion.
+Inputs (A/Z, c, gamma, alpha): H (1, 13200, 2.93, 2.85), C (2, 63.4, 2.64, 3.18).
 NEK controls use V.10–V.12 directly at W=7.1, Q(C)=6, evaluated with
 55-digit Decimal arithmetic and no angular multiplier.
 AKL uses V.13 directly at t=2 years, C(carbon)=4.6e-6, without 4*pi.
 The GOST main controls use Tables 1–2 and sections 5.9–5.15 of
 GOST R 25645.150-2025 (E0 = 0.938 GeV, alpha(C) = 3.60), not the old snapshots.
-The H/OST values were also checked by a separate 55-digit Decimal
-evaluation of Appendix V.1 with the historical m^-2 -> cm^-2 conversion.
-These values check software history and units, not absolute physical accuracy.
+These values check the source equations and units, not absolute physical accuracy.
 """
 
 import pytest
@@ -54,16 +53,16 @@ def source(request: pytest.FixtureRequest) -> tuple[str, GcrSourceSpectra]:
 
 _MAIN = {
     ("ost", "H"): (
-        3.374196793016378e-5,
-        8.088043627663950e-4,
-        1.006081698680728e-3,
-        1.325407581661384e-5,
+        3.3740845157602413e-5,
+        8.0895827416139409e-4,
+        1.0063427710366477e-3,
+        1.3254969955453535e-5,
     ),
     ("ost", "C"): (
-        3.312496817336634e-7,
-        4.367245471061957e-6,
-        2.959724796251224e-6,
-        4.370795478326467e-8,
+        3.3128891340063181e-7,
+        4.3688152495544133e-6,
+        2.9606141215047704e-6,
+        4.3710719771004898e-8,
     ),
     ("gost", "H"): (
         6.074281032412336e-5,

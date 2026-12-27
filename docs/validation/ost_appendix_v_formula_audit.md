@@ -7,6 +7,9 @@ This is a limited formula/provenance audit, not validation of all RADAR or
 an official errata sheet. No numerical formula, coefficient, angular factor,
 rest-energy constant or gamma guard was changed by this audit.
 
+Historical snapshot only. For the current use of 938 MeV (V.2–V.3 and
+Zh.2), NEK and AKL normalization, see the [M1 verification](ost_gcr_m1.md).
+
 ## Formula-to-code checks
 
 | Formula / printed page | Code mapping and evidence | Status / limits |

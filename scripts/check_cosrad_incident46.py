@@ -25,7 +25,7 @@ from radar.core.units import Unit
 from radar.gcr.model import GcrModelInput, OstGcrModel
 from radar.geomagnetic.ost import ost_earth_shadow_factor
 from radar.model_registry import source_model_instances_for_pipeline_config
-from radar.physics.rigidity import proton_kinetic_energy_to_rigidity_gv as rigidity
+from radar.physics.ost_rigidity import proton_kinetic_energy_to_rigidity_gv as rigidity
 from radar.report_io import write_new_json_report
 from radar.pipelines.gcr import _apply_normative_source_domain_contract
 from radar.sep.model import SepModelInput, OstSepModel

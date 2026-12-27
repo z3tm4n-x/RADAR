@@ -553,7 +553,7 @@ def test_actual_opt_in_models_preserve_sep_and_re_evaluate_gcr_guard_values(
             assert len(s.x) > len(old.spectrum.x)
             assert tuple(s.y[s.x.index(e)] for e in old.spectrum.x) == old.spectrum.y
             assert s.incomplete_reasons == old.spectrum.incomplete_reasons
-    left, right = 28.263817482602366, 28.26381748260237
+    left, right = 28.271775997032396, 28.2717759970324
     # A boundary in a monthly lag state need not create a jump in the
     # maximum of total flux over 60 months. Evaluate each guard as an explicit
     # ordinary source node and compare both physical mission products exactly.

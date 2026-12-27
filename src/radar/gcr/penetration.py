@@ -25,7 +25,7 @@ from radar.geomagnetic.spectrum import (
 from radar.gcr.charge import AKL_CHARGE_POLICY, gcr_akl_mass_to_charge, gcr_values_with_access
 from radar.gcr.parameters import get_gost_gcr_ion_parameters
 from radar.gcr.products import GCR_FINITE_DOMAIN_INTEGRATION_STEP
-from radar.physics.rigidity import (
+from radar.physics.ost_rigidity import (
     ion_kinetic_energy_per_nucleon_to_rigidity_gv,
     proton_kinetic_energy_to_rigidity_gv,
 )

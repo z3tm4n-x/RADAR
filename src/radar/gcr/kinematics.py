@@ -5,8 +5,10 @@ from __future__ import annotations
 from math import isfinite, pi, sqrt
 from typing import Final
 
-from radar.physics.particles import PROTON_REST_ENERGY_MEV
-from radar.physics.rigidity import ion_kinetic_energy_per_nucleon_to_rigidity_gv
+from radar.physics.ost_rigidity import (
+    OST_PROTON_REST_ENERGY_MEV,
+    ion_kinetic_energy_per_nucleon_to_rigidity_gv,
+)
 
 MEV_PER_GEV: Final[float] = 1000.0
 OMNIDIRECTIONAL_4PI_FACTOR: Final[float] = 4.0 * pi
@@ -64,9 +66,9 @@ def gcr_beta_from_mev_per_nucleon(
 
     numerator = sqrt(
         kinetic_energy_mev_per_nucleon
-        * (kinetic_energy_mev_per_nucleon + 2.0 * PROTON_REST_ENERGY_MEV)
+        * (kinetic_energy_mev_per_nucleon + 2.0 * OST_PROTON_REST_ENERGY_MEV)
     )
-    denominator = kinetic_energy_mev_per_nucleon + PROTON_REST_ENERGY_MEV
+    denominator = kinetic_energy_mev_per_nucleon + OST_PROTON_REST_ENERGY_MEV
 
     return numerator / denominator
 

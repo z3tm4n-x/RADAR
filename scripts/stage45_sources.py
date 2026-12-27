@@ -18,7 +18,10 @@ from scripts import stage45_erb_inputs as erb
 from scripts.stage4_secondary_batch_inputs import VERSIONS, validate
 from scripts.stage4_secondary_batch_operator import Row, digest
 
-GUARDS_SHA = "944316b343f9a823c0426e99f66d2370c1be405910a144ed14b0e5e922cd07d8"
+# GCR v8 and Zh.2 v4. The v4/v3 source matrix remains an archive, not a
+# fallback: identical scenario labels do not imply identical proton inputs.
+GUARDS_FILE = "s48_m1_v8_guards.json.gz"
+GUARDS_SHA = "f52b15d62e3df1bd9f58dc507120da35a3d3e7d0ea8ee37943086576ebba65b9"
 
 
 def _sep(record: Row, mode: AssessmentMode, level: int, operator: Row) -> SpectrumProduct:
@@ -76,7 +79,7 @@ def _sep(record: Row, mode: AssessmentMode, level: int, operator: Row) -> Spectr
 def load_rows(folder: Path = erb.OUTPUTS, *, guards_sha: str = GUARDS_SHA) -> list[Row]:
     """Keep 2/4 for refined source energies and 1 for a single native ERB grid."""
     data = saved._read_report(
-        folder / "validation/s45_v3_guards.json.gz",
+        folder / "validation" / GUARDS_FILE,
         guards_sha,
         saved.MAX_COMPRESSED_BYTES,
         saved.MAX_DECODED_BYTES,

@@ -1,5 +1,7 @@
 """Block time provenance must not reset phases or confer mission qualification."""
 
+from typing import Any
+
 import pytest
 
 from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig
@@ -71,7 +73,9 @@ def test_config_builder_refuses_invalid_start_index(start_index: object) -> None
 
 
 @pytest.mark.parametrize("years", [1, 5])
-def test_default_config_uses_exact_lifetime_and_same_dimensionless_access_in_both_modes(years):
+def test_default_config_uses_exact_lifetime_and_same_dimensionless_access_in_both_modes(
+    years: int,
+) -> None:
     orbit = OrbitConfig.circular(35786, 0)
     grid = RigidityGrid((0.05, 0.3, 10.))
     peak, cumulative = (
@@ -86,7 +90,7 @@ def test_default_config_uses_exact_lifetime_and_same_dimensionless_access_in_bot
         )
     )
     assert peak == cumulative
-    assert peak.model_version == "appendix_zh_mission_access_v3"
+    assert peak.model_version == "appendix_zh_mission_access_v4"
     assert 0 < peak.values[0] < peak.values[1] < peak.values[2] < 1
     assert peak.incomplete_reasons and any("Zh.9" in r for r in peak.incomplete_reasons)
     assert any("Zh.6" in r for r in peak.incomplete_reasons)
@@ -105,7 +109,7 @@ def test_default_config_uses_exact_lifetime_and_same_dimensionless_access_in_bot
     {"max_samples": 100}, {"start_sample_index": 1}, {"steps_per_orbit": 3},
     {"sample_weights": (1.,)}, {"magnetic_local_times_hours": (0.,)},
 ])
-def test_full_mission_never_truncates_or_discards_explicit_inputs(opts):
+def test_full_mission_never_truncates_or_discards_explicit_inputs(opts: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         build_ost_penetration_function_for_config(
             CalculationConfig(MissionConfig(2026, 5), OrbitConfig.circular(400., 51.6)),
@@ -113,7 +117,7 @@ def test_full_mission_never_truncates_or_discards_explicit_inputs(opts):
         )
 
 
-def test_cache_does_not_confuse_boolean_with_valid_numeric_argument():
+def test_cache_does_not_confuse_boolean_with_valid_numeric_argument() -> None:
     orbit, grid = OrbitConfig.circular(400., 51.6), RigidityGrid((0.2, 1.))
     mission_access(orbit, grid, duration_s=1., steps_per_orbit=4, kp=1)
     with pytest.raises(ValueError):

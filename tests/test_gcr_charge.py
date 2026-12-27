@@ -17,7 +17,6 @@ from radar.gcr.penetration import (
     gcr_values_with_access,
 )
 from radar.geomagnetic.penetration import PenetrationFunction
-from radar.physics.particles import PROTON_REST_ENERGY_MEV
 from radar.solar_activity.model import build_mission_solar_activity
 from radar.solar_activity.ost import ost_wolf_number_cycle_table
 
@@ -29,6 +28,18 @@ _IONS = {
     "Ne": (10, 20.2, 20),
     "Ar": (18, 39.9, 40),
 }
+
+
+@pytest.mark.parametrize("model_type", [OstGcrModel, GostGcrModel])
+def test_zh2_proton_grid_uses_model_rest_energy(
+    model_type: type[OstGcrModel] | type[GostGcrModel],
+) -> None:
+    energies = (10., 100., 1000.)
+    model = model_type(energy_grid_mev_per_nucleon=energies, symbols=("H",))
+    source = model.calculate(GcrModelInput(MissionConfig(launch_year=2026, lifetime_years=1)))
+    grid = gcr_rigidity_grid_for_products(source.products)
+    expected = tuple(sqrt(e * (e + 2 * 938.0)) / 1000 for e in energies)
+    assert grid.values_gv == pytest.approx(expected, rel=1e-14, abs=0)
 
 
 @pytest.mark.parametrize("model_type", [OstGcrModel, GostGcrModel])
@@ -59,7 +70,8 @@ def test_access_then_monthly_sum_then_peak_or_fluence(
         ions = [month.ion(symbol) for month in months]
         expected: list[list[float]] = [[], [], []]
         for i, energy in enumerate(ions[0].total.x):
-            momentum = sqrt(energy**2 + 2 * energy * PROTON_REST_ENERGY_MEV)
+            # Zh.2 applies the same 938 MeV to both charge states.
+            momentum = sqrt(energy**2 + 2 * energy * 938.0)
             r = (mass / z) * momentum / 1000
             rq = akl_mass * momentum / 1000
             assert r in grid.values_gv and rq in grid.values_gv

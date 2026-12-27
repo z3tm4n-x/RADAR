@@ -14,15 +14,18 @@ from radar.gcr.kinematics import (
     main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev,
     mev_per_nucleon_to_gev_per_nucleon,
 )
-from radar.physics.particles import PROTON_REST_ENERGY_MEV
 from radar.physics.rigidity import proton_kinetic_energy_to_rigidity_gv
 
 
-def test_gcr_rigidity_matches_existing_proton_conversion_for_a_over_z_one() -> None:
-    assert gcr_rigidity_gv_from_mev_per_nucleon(
-        kinetic_energy_mev_per_nucleon=1000.0,
+@pytest.mark.parametrize("energy", [1.0, 1000.0, 100_000.0])
+def test_gcr_rigidity_uses_ost_rest_energy_not_general_proton_mass(energy: float) -> None:
+    model = gcr_rigidity_gv_from_mev_per_nucleon(
+        kinetic_energy_mev_per_nucleon=energy,
         mass_to_charge=1.0,
-    ) == pytest.approx(proton_kinetic_energy_to_rigidity_gv(1000.0))
+    )
+    expected = sqrt(energy * (energy + 2 * 938.0)) / 1000
+    assert model == pytest.approx(expected, rel=1e-14, abs=0)
+    assert model < proton_kinetic_energy_to_rigidity_gv(energy)
 
 
 def test_gcr_rigidity_scales_with_mass_to_charge() -> None:
@@ -52,13 +55,11 @@ def test_gcr_rigidity_rejects_bad_inputs() -> None:
         )
 
 
-def test_gcr_beta_matches_relativistic_formula() -> None:
-    energy = 1000.0
-    expected = sqrt(energy * (energy + 2.0 * PROTON_REST_ENERGY_MEV)) / (
-        energy + PROTON_REST_ENERGY_MEV
-    )
+@pytest.mark.parametrize("energy", [1.0, 1000.0, 100_000.0])
+def test_gcr_beta_matches_relativistic_formula(energy: float) -> None:
+    expected = sqrt(energy * (energy + 2 * 938.0)) / (energy + 938.0)
 
-    assert gcr_beta_from_mev_per_nucleon(energy) == pytest.approx(expected)
+    assert gcr_beta_from_mev_per_nucleon(energy) == pytest.approx(expected, rel=1e-14, abs=0)
 
 
 def test_gcr_beta_is_zero_at_zero_energy_and_below_one_for_positive_energy() -> None:

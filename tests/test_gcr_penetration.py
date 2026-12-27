@@ -17,7 +17,7 @@ from radar.gcr.penetration import (
     gcr_rigidity_grid_for_products,
 )
 from radar.gcr.products import GcrFluxTimeBin, calculate_gcr_mission_products
-from radar.physics.rigidity import (
+from radar.physics.ost_rigidity import (
     ion_kinetic_energy_per_nucleon_to_rigidity_gv,
     proton_kinetic_energy_to_rigidity_gv,
 )

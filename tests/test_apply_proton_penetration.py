@@ -1,5 +1,7 @@
 ﻿import pytest
 
+from math import hypot
+
 from radar.core.spectra import Spectrum1D
 from radar.core.types import Particle, RadiationSource, SpectrumQuantity
 from radar.core.units import Unit
@@ -11,7 +13,11 @@ from radar.geomagnetic.spectrum import (
     hze_penetration_factors,
     proton_penetration_factors,
 )
-from radar.physics.rigidity import proton_rigidity_to_kinetic_energy_mev
+
+
+def _energy_from_zh2(rigidity_per_mass_to_charge_gv: float) -> float:
+    """Independent inverse of Zh.2, not the general physical-mass conversion."""
+    return hypot(938.0, 1000 * rigidity_per_mass_to_charge_gv) - 938.0
 
 
 def _penetration() -> PenetrationFunction:
@@ -24,7 +30,7 @@ def _penetration() -> PenetrationFunction:
 
 def _proton_spectrum_for_rigidities(rigidities_gv: tuple[float, ...]) -> Spectrum1D:
     return Spectrum1D(
-        x=tuple(proton_rigidity_to_kinetic_energy_mev(value) for value in rigidities_gv),
+        x=tuple(_energy_from_zh2(value) for value in rigidities_gv),
         y=tuple(10.0 for _ in rigidities_gv),
         x_unit=Unit.MEV,
         y_unit=Unit.DIFFERENTIAL_FLUENCE,
@@ -43,7 +49,7 @@ def _hze_spectrum_for_rigidities(
 ) -> Spectrum1D:
     return Spectrum1D(
         x=tuple(
-            proton_rigidity_to_kinetic_energy_mev(value / mass_to_charge)
+            _energy_from_zh2(value / mass_to_charge)
             for value in rigidities_gv
         ),
         y=tuple(10.0 for _ in rigidities_gv),
@@ -95,6 +101,7 @@ def test_apply_proton_penetration_multiplies_spectrum_values() -> None:
     assert attenuated.particle is Particle.PROTON
     assert attenuated.source is RadiationSource.SEP
     assert attenuated.model == "attenuated_test_spectrum"
+    assert dict(attenuated.transformation_chain[-1].parameters)["zh2_rest_energy_mev"] == "938"
 
 
 def test_apply_proton_penetration_preserves_original_spectrum() -> None:

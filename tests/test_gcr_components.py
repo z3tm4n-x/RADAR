@@ -23,10 +23,6 @@ from radar.gcr.components import (
     ost_nek_differential_flux_directional_cm2_s_sr_mev,
     ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
 )
-from radar.gcr.kinematics import (
-    gcr_beta_from_mev_per_nucleon,
-    gcr_rigidity_gv_from_mev_per_nucleon,
-)
 from radar.gcr.parameters import (
     GcrIonParameters,
     get_gost_gcr_ion_parameters,
@@ -170,13 +166,9 @@ def test_ost_main_gcr_formula_matches_manual_calculation() -> None:
         after_polarity_reversal=True,
     )
     energy_gev = 1.0
-    energy_mev = 1000.0
-
-    rigidity = gcr_rigidity_gv_from_mev_per_nucleon(
-        kinetic_energy_mev_per_nucleon=energy_mev,
-        mass_to_charge=parameters.mass_to_charge,
-    )
-    beta = gcr_beta_from_mev_per_nucleon(energy_mev)
+    momentum = (energy_gev * (energy_gev + 2 * 0.938)) ** 0.5
+    rigidity = momentum * parameters.mass_number / parameters.z
+    beta = momentum / (energy_gev + 0.938)
     r0 = 0.28 * state.wolf_lagged**0.09 + 4.0e-4 * state.wolf_lagged**1.45
     ratio = (state.wolf_current - state.wolf_min) / (state.wolf_max - state.wolf_min)
     drift_m = -1.0 * (1.0 - ratio**2.7)
@@ -197,7 +189,7 @@ def test_ost_main_gcr_formula_matches_manual_calculation() -> None:
         kinetic_energy_gev_per_nucleon=energy_gev,
         parameters=parameters,
         solar_state=state,
-    ) == pytest.approx(expected)
+    ) == pytest.approx(expected, rel=1e-14, abs=0)
 
 
 def test_ost_main_gcr_documents_engineering_area_interpretation() -> None:

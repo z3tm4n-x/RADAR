@@ -131,7 +131,7 @@ def test_guards_are_re_evaluated_and_old_differential_nodes_are_exact() -> None:
             assert tuple(spectrum.y[spectrum.x.index(e)] for e in base) == previous.y
     assert new_by_identity[("Fe", SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)].x != new_by_identity[("Mn", SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)].x
     fe = new_by_identity[("Fe", SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)]
-    left, right = 28.263817482602366, 28.26381748260237
+    left, right = 28.271775997032396, 28.2717759970324
     # This boundary changes W(t - delay) in month 59. Keep the jump check
     # on the monthly main component; the peak of main+NEK+AKL need not jump.
     direct = OstGcrModel(energy_grid_mev_per_nucleon=(left, right), symbols=("Fe",))

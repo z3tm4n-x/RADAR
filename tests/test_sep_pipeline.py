@@ -515,7 +515,7 @@ def test_sep_pipeline_geometric_qualification_blocks_each_selected_mode(
         assert not any("representative of the mission" in r for r in spectrum.incomplete_reasons)
         step = next(s for s in spectrum.transformation_chain if s.name == "geomagnetic_penetration")
         params = dict(step.parameters)
-        assert step.version == "appendix_zh_mission_access_v3"
+        assert step.version == "appendix_zh_mission_access_v4"
         assert params["operator_orbit_window_scope"] == "full_mission_fixed_source"
         assert float(params["operator_orbit_window_s"]) == config.mission.lifetime_years * 31557600
         assert params["time_multiplier"] == "none"

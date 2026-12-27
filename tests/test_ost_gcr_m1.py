@@ -114,15 +114,15 @@ def test_si_march_2028_mass_shifts_lag_across_annual_step() -> None:
         reference_cycle_number=25,
     )
     si, e = IONS[13], 7.400828044922854
-    current = reference(si, e, 98, 25, level)
-    printed = reference(si, e, 98, 25, level, mass=938.0)
-    assert current.delay < 14.5 < printed.delay
-    assert (current.lagged_w, printed.lagged_w) == (55.1, 82.0)
-    assert current.main / printed.main == pytest.approx(2.2896633983590664)
+    old = reference(si, e, 98, 25, level, mass=938.2720813)
+    printed = reference(si, e, 98, 25, level)
+    assert old.delay < 14.5 < printed.delay
+    assert (old.lagged_w, printed.lagged_w) == (55.1, 82.0)
+    assert old.main / printed.main == pytest.approx(2.2896633983590664)
     state = ost_gcr_solar_state_for_timeline_energy(
         solar_activity=solar,
         mission_month_index=26,
         energy_mev_per_nucleon=e,
         mass_to_charge=28.1 / 14,
     )
-    assert state.wolf_lagged == current.lagged_w
+    assert state.wolf_lagged == printed.lagged_w

@@ -33,7 +33,7 @@ from radar.geomagnetic.ost_penetration import (
     build_ost_penetration_function_from_samples,
 )
 from radar.geomagnetic.rigidity import RigidityGrid
-from radar.physics.rigidity import ion_kinetic_energy_per_nucleon_to_rigidity_gv
+from radar.physics.ost_rigidity import ion_kinetic_energy_per_nucleon_to_rigidity_gv
 from radar.pipelines.execution import build_pipeline_source_models
 from radar.pipelines.sep_source_products import (
     _hze_ion_record_for_product, _load_ost_sep_hze_ion_records_for_penetration,

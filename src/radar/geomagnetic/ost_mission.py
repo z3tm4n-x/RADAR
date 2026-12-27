@@ -31,7 +31,8 @@ from radar.geomagnetic.rigidity import RigidityGrid
 Array = NDArray[np.float64]
 MISSION_STEPS_PER_ORBIT = 120
 MISSION_MLT_NODES = 24
-MISSION_ACCESS_VERSION = "appendix_zh_mission_access_v3"
+# v4: the energy grid and interpolation now both use Zh.2 with 938 MeV.
+MISSION_ACCESS_VERSION = "appendix_zh_mission_access_v4"
 _BLOCK = 65536
 _TABLE = np.asarray(OST_VERTICAL_CUTOFF_RIGIDITY_GV)
 

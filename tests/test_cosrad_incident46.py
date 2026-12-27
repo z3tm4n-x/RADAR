@@ -7,7 +7,7 @@ import pytest
 
 from radar.core.project import OrbitConfig
 from radar.geomagnetic.rigidity import RigidityGrid
-from radar.physics.rigidity import proton_kinetic_energy_to_rigidity_gv
+from radar.physics.ost_rigidity import proton_kinetic_energy_to_rigidity_gv
 from radar.shielding.mission_grids import mission_grids
 from scripts import check_cosrad_incident46 as incident
 from scripts.compare_cosrad_cutoff import CutoffTable

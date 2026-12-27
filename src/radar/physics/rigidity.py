@@ -30,6 +30,8 @@ def proton_kinetic_energy_to_rigidity_gv(kinetic_energy_mev: float) -> float:
 def ion_kinetic_energy_per_nucleon_to_rigidity_gv(
     kinetic_energy_mev_per_nucleon: float,
     mass_to_charge: float,
+    *,
+    rest_energy_mev: float = PROTON_REST_ENERGY_MEV,
 ) -> float:
     """Convert ion kinetic energy per nucleon to magnetic rigidity in GV.
 
@@ -53,9 +55,12 @@ def ion_kinetic_energy_per_nucleon_to_rigidity_gv(
         msg = "Ion mass-to-charge ratio must be positive."
         raise ValueError(msg)
 
+    if not isfinite(rest_energy_mev) or rest_energy_mev <= 0.0:
+        raise ValueError("Rest energy per nucleon must be positive and finite.")
+
     momentum_mev_c_per_nucleon = sqrt(
         kinetic_energy_mev_per_nucleon**2
-        + 2.0 * kinetic_energy_mev_per_nucleon * PROTON_REST_ENERGY_MEV
+        + 2.0 * kinetic_energy_mev_per_nucleon * rest_energy_mev
     )
 
     return mass_to_charge * momentum_mev_c_per_nucleon / 1000.0

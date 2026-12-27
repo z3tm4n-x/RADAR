@@ -16,7 +16,6 @@ from radar.core.types import Particle, RadiationSource, SpectrumCompleteness, Sp
 from radar.core.units import Unit
 from radar.geomagnetic.penetration import PenetrationFunction
 from radar.geomagnetic.rigidity import RigidityGrid
-from radar.physics.rigidity import proton_rigidity_to_kinetic_energy_mev
 from radar.pipelines.sep_protons import (
     GEOMAGNETIC_PENETRATION_COMPONENT,
     SEP_MODEL_COMPONENT,
@@ -47,7 +46,7 @@ def _annual_sep_spectrum() -> Spectrum1D:
 
     return Spectrum1D(
         x=tuple(
-            proton_rigidity_to_kinetic_energy_mev(rigidity)
+            (938.0**2 + (1000 * rigidity)**2)**0.5 - 938.0
             for rigidity in rigidities_gv
         ),
         y=(1.0, 2.0, 3.0),

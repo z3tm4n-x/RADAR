@@ -24,7 +24,12 @@ from radar.gcr.components import (
     ost_main_gcr_differential_flux_directional_m2_s_sr_gev,
     ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon,
 )
-from radar.gcr.model import GcrModelInput, GostGcrModel, OstGcrModel
+from radar.gcr.model import (
+    GcrModelInput,
+    GostGcrModel,
+    OstGcrModel,
+    ost_gcr_delay_months_for_timeline_energy,
+)
 from radar.gcr.parameters import (
     get_gost_gcr_ion_parameters,
     get_ost_akl_parameters,
@@ -39,6 +44,8 @@ from radar.sep.proton_spectrum import (
     lookup_sep_proton_coefficients_interpolated,
 )
 from radar.solar_activity.gost import GostWolfSeries
+from radar.solar_activity.model import build_mission_solar_activity
+from radar.solar_activity.ost import ost_wolf_number_cycle_table
 
 _GRID = (10.0, 100.0, 1000.0)
 _YEAR = 365.25 * 86400
@@ -70,7 +77,7 @@ def _monthly_flux(
     else:
         ion = get_ost_gcr_ion_parameters()[symbol]
         # V.8–V.9: only the Wolf number in tau is read 16 months earlier.
-        rigidity = sqrt(energy * (energy + 2 * 938.2720813)) * ion.mass_number / ion.z / 1000
+        rigidity = sqrt(energy * (energy + 2 * 938.0)) * ion.mass_number / ion.z / 1000
         tau = ((_wolf(midpoint - 16) - 7.1) / 107.4) ** 0.2
         if cycle % 2:
             tau = -tau
@@ -95,6 +102,24 @@ def _monthly_flux(
             years_from_cycle_start=min(phase + 0.5, 131.5 - phase) / 12,
         )
     return 4 * pi * main * 1e-7 + nek_flux + akl
+
+
+def test_ost_delay_uses_model_rigidity_before_calendar_lookup() -> None:
+    """A small change in the lag can disappear in the annual G.1 lookup."""
+    mission = MissionConfig(launch_year=2026, lifetime_years=1)
+    solar = build_mission_solar_activity(
+        mission=mission, cycle_table=ost_wolf_number_cycle_table(mission.solar_activity_level),
+        reference_start_year=2020, reference_cycle_number=25,
+    )
+    # January 2026 minus 16 months: September 2024, W = 107.4, cycle 25.
+    tau = -((107.4 - 7.1) / 107.4) ** 0.2
+    r = 2 * sqrt(10 * (10 + 2 * 938.0)) / 1000
+    expected = (16.5 * r**-0.1 * (1 + tau) + 7.5 * r**-0.45 * (1 - tau)) / 2
+    actual = ost_gcr_delay_months_for_timeline_energy(
+        solar_activity=solar, mission_month_index=0,
+        energy_mev_per_nucleon=10.0, mass_to_charge=2.0,
+    )
+    assert actual == pytest.approx(expected, rel=1e-14, abs=0)
 
 
 @pytest.mark.parametrize("start,years", [(2026, 1), (2026, 5), (2030, 1), (2030, 5)])

@@ -16,7 +16,7 @@ from radar.core.products import SpectrumProduct
 from radar.core.types import AssessmentMode, RadiationProductKind, RadiationSource, SpectrumQuantity
 from radar.gcr.penetration import gcr_product_mass_to_charge
 from radar.geomagnetic.rigidity import RigidityGrid
-from radar.physics.rigidity import ion_kinetic_energy_per_nucleon_to_rigidity_gv
+from radar.physics.ost_rigidity import ion_kinetic_energy_per_nucleon_to_rigidity_gv
 
 
 @pytest.fixture(scope="module")

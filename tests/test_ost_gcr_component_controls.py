@@ -28,7 +28,7 @@ _STATE = OstGcrSolarState(
 
 def _check_units_and_version(spectrum: Spectrum1D, *, proton: bool = False) -> None:
     assert spectrum.model_reference is not None
-    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v7"
+    assert spectrum.model_reference.version == "ost_134_1044_2007_change_2_appendix_v_v8"
     assert spectrum.transformation_chain[0].version == spectrum.model_reference.version
     assert spectrum.angular_basis is AngularBasis.OMNIDIRECTIONAL_4PI
     assert spectrum.x_unit is (Unit.MEV if proton else Unit.MEV_PER_NUCLEON)
@@ -51,14 +51,16 @@ def test_v1_rigidity_density_to_energy_density_all_species() -> None:
     for ion in source.ions:
         p = ions[ion.symbol]
         _check_units_and_version(ion.main, proton=p.z == 1)
+        for spectrum in (ion.main, ion.total):
+            assert dict(spectrum.transformation_chain[0].parameters)["ost_v2_v3_rest_energy_mev"] == "938"
         assert ion.main.completeness is SpectrumCompleteness.COMPLETE
         assert ion.main.x == energies
         for energy, actual in zip(energies, ion.main.y, strict=True):
             if p.c == 0:
                 assert actual == 0.0
                 continue
-            # GeV per nucleon; the rounded GOST value 0.938 is not used in OST.
-            kinetic, mass = energy / 1000, 0.9382720813
+            # V.2–V.3: the model specifies E0 = 0.938 GeV per nucleon.
+            kinetic, mass = energy / 1000, 0.938
             momentum = sqrt(kinetic * (kinetic + 2 * mass))
             beta = momentum / (kinetic + mass)
             rigidity = momentum * p.mass_number / p.z

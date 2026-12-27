@@ -21,7 +21,7 @@ from radar.geomagnetic.ost_penetration import build_ost_penetration_function_for
 from radar.geomagnetic.penetration import PenetrationFunction
 from radar.geomagnetic.rigidity import RigidityGrid
 from radar.geomagnetic.spectrum import apply_hze_penetration, apply_proton_penetration
-from radar.physics.rigidity import (
+from radar.physics.ost_rigidity import (
     ion_kinetic_energy_per_nucleon_to_rigidity_gv,
     proton_kinetic_energy_to_rigidity_gv,
 )
