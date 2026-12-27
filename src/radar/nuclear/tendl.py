@@ -457,8 +457,20 @@ def _parse_tab2(
 def _parse_list(
     lines: Sequence[str],
     index: int,
+    *,
+    law1_context: str | None = None,
 ) -> tuple[_EndfList, int]:
     c1, c2, l1, l2, nw, n2 = _parse_cont(lines[index])
+    if law1_context is not None:
+        # Each outgoing energy has E', f0 and NA angular parameters. Check
+        # NW before reading the payload so a bad count cannot eat the next LIST.
+        na, nep = l2, n2
+        if na < 0 or nep <= 0 or nw != (na + 2) * nep:
+            raise ValueError(
+                f"{law1_context} at incident energy {c2:g} eV: invalid "
+                f"NA={na}, NW={nw}, NEP={nep}; require NA >= 0, NEP > 0 "
+                "and NW = (NA + 2) * NEP."
+            )
     index += 1
     values, index = _parse_values(lines, index, nw)
 
@@ -575,21 +587,13 @@ def _parse_mf6_products_for_mt(
 
         if law == 1:
             tab2, index = _parse_tab2(lines, index)
+            context = f"MF=6 MT={mt} product={product_index} LAW=1 LIST"
 
             for _ in range(tab2.nz):
-                endf_list, index = _parse_list(lines, index)
+                endf_list, index = _parse_list(lines, index, law1_context=context)
                 angular_coefficients = endf_list.l2
                 emitted_point_count = endf_list.n2
                 group_size = angular_coefficients + 2
-
-                if emitted_point_count <= 0:
-                    continue
-
-                if group_size * emitted_point_count != endf_list.nw:
-                    group_size = endf_list.nw // emitted_point_count
-
-                if group_size <= 1 or group_size * emitted_point_count != endf_list.nw:
-                    continue
 
                 incident_energy_mev = endf_list.c2 / EV_PER_MEV
 

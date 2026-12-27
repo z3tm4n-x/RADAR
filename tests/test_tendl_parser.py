@@ -56,6 +56,8 @@ def _sample_tendl(
     mf6_yield_interpolation: int = 2,
     mf6_incident_interpolation: int = 2,
     mf6_outgoing_interpolation: int = 1,
+    first_list_counts: tuple[int, int, int] = (0, 4, 2),  # NA, NW, NEP
+    first_pdf: tuple[float, ...] = (1.0e5, 2.0e-6, 2.0e5, 3.0e-6),
 ) -> None:
     lines = [
         _line((13027.0, 26.98, 0, 0, 0, 0), mf=3, mt=5, ns=1),
@@ -68,8 +70,8 @@ def _sample_tendl(
         _line((1.0e6, 0.5, 2.0e6, 0.75), mf=6, mt=5, ns=4),
         _line((0.0, 0.0, 2, mf6_outgoing_interpolation, 1, 2), mf=6, mt=5, ns=5),
         _line((2, mf6_incident_interpolation), mf=6, mt=5, ns=6),
-        _line((0.0, 1.0e6, 0, 0, 4, 2), mf=6, mt=5, ns=7),
-        _line((1.0e5, 2.0e-6, 2.0e5, 3.0e-6), mf=6, mt=5, ns=8),
+        _line((0.0, 1.0e6, 0, *first_list_counts), mf=6, mt=5, ns=7),
+        _line(first_pdf, mf=6, mt=5, ns=8),
         _line((0.0, 2.0e6, 0, 0, 4, 2), mf=6, mt=5, ns=9),
         _line((1.0e5, 4.0e-6, 2.0e5, 5.0e-6), mf=6, mt=5, ns=10),
     ]
@@ -118,6 +120,35 @@ def test_parse_mf6_secondary_proton_points(tmp_path: Path) -> None:
         pdf_points[0].outgoing_energy_interpolation_law
         is EndfInterpolationLaw.HISTOGRAM_LEFT
     )
+
+
+@pytest.mark.parametrize(
+    ("na", "nw", "nep"),
+    [(1, 4, 2), (0, 4, 3), (0, 4, 0), (-1, 4, 2), (0, 100, 2)],
+)
+def test_mf6_invalid_list_cannot_be_reinterpreted_or_skipped(
+    tmp_path: Path, na: int, nw: int, nep: int,
+) -> None:
+    path = tmp_path / "invalid.endf"
+    _sample_tendl(path, first_list_counts=(na, nw, nep))
+    with pytest.raises(
+        ValueError, match=rf"MF=6 MT=5 product=0 LAW=1 LIST.*NA={na}, NW={nw}, NEP={nep}"
+    ):
+        parse_mf6_secondary_proton_points(path)
+
+
+def test_mf6_list_uses_declared_angular_stride(tmp_path: Path) -> None:
+    path = tmp_path / "angular.endf"
+    _sample_tendl(
+        path,
+        first_list_counts=(1, 6, 2),
+        first_pdf=(1.0e5, 2.0e-6, 0.1, 2.0e5, 3.0e-6, 0.2),
+    )
+    yields, pdf = parse_mf6_secondary_proton_points(path)
+    assert len(yields) == 2
+    assert [p.incident_energy_mev for p in pdf] == [1, 1, 2, 2]
+    assert [p.emitted_energy_mev for p in pdf] == pytest.approx([0.1, 0.2, 0.1, 0.2])
+    assert [p.pdf_per_mev for p in pdf] == pytest.approx([2, 3, 4, 5])
 
 
 @pytest.mark.parametrize(
