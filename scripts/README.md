@@ -11,6 +11,7 @@
 | Проверить IRENE на всём САС | [check_irene_full.py](check_irene_full.py) | [Две временные сетки и перенос за Al](../docs/validation/irene_engineering.md#mean-five-year-replay) |
 | Проверить карты AE8/AP8 и малые L | [verify_radbelt_maps.py](verify_radbelt_maps.py), [check_ap8_low_l.py](check_ap8_low_l.py) | [Сопоставление карт](../docs/validation/erb_orbit_sampling_convergence.md#low-l-substitution) |
 | Проверить нормировку ГКЛ ОСТ | [check_gcr_main_normalization_geo.py](check_gcr_main_normalization_geo.py) | [Сравнение единиц](../docs/validation/ost_main_gcr_normalization.md) |
+| Проверить три компоненты ГКЛ ОСТ | [check_ost_gcr_m1.py](check_ost_gcr_m1.py) | [Формулы В.1–В.13, единицы и коэффициенты](../docs/validation/ost_gcr_m1.md) |
 | Подготовить данные CATIMA для ТЗЧ | [build_catima_runtime_bundle.py](build_catima_runtime_bundle.py) | [Внешний комплект](../docs/validation/catima_runtime_integration.md#default) |
 | Проверить таблицы протонов CATIMA | [check_catima_proton_references.py](check_catima_proton_references.py) | [Границы энергий](../docs/validation/catima_protons.md) |
 
