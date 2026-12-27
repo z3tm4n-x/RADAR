@@ -33,8 +33,8 @@ def reporter() -> ModuleType:
 
 
 @pytest.fixture(scope="module")
-def controls() -> tuple[SourceControl, ...]:
-    catalog = build_source_catalog(Path(__file__).resolve().parents[1])
+def controls(srim_archive_root: Path) -> tuple[SourceControl, ...]:
+    catalog = build_source_catalog(srim_archive_root)
     return tuple(case for case in catalog if case.ion_z in (2, 6))
 
 

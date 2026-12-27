@@ -18,8 +18,8 @@ from test_srim_hze_transport import table
 
 
 @pytest.fixture(scope="module")
-def roster() -> tuple[dict[int, tuple[str, Decimal]], set[int]]:
-    entries = catalog.build_source_catalog(Path(__file__).resolve().parents[1])
+def roster(srim_archive_root: Path) -> tuple[dict[int, tuple[str, Decimal]], set[int]]:
+    entries = catalog.build_source_catalog(srim_archive_root)
     ions = {r.ion_z: (r.symbol, r.ion_mass_u) for r in entries}
     sep = {r["z"] for r in catalog._source_inventory()["projectiles"]
            if "SEP" in r["source_membership"]}
@@ -89,8 +89,9 @@ def reports(roster: tuple[dict[int, tuple[str, Decimal]], set[int]]) -> tuple[An
 
 
 @pytest.fixture
-def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, roster: Any,
+def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, roster: Any, srim_archive_root: Path,
           tables: Any, reports: Any) -> dict[str, Any]:
+    monkeypatch.setattr(subject, "ROOT", srim_archive_root)
     parent, upper = tmp_path / "parent.zip", tmp_path / "upper.zip"
     parent.write_bytes(b"parent")
     upper.write_bytes(b"upper")
@@ -117,7 +118,10 @@ def invoke(setup: dict[str, Any], **changes: Any) -> dict[str, Any]:
     return subject.compare(**args)
 
 
-def test_full_roster_reconstructs_exact_source_identity(roster: Any) -> None:
+def test_full_roster_reconstructs_exact_source_identity(
+    roster: Any, srim_archive_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subject, "ROOT", srim_archive_root)
     assert subject._full_roster() == roster
 
 

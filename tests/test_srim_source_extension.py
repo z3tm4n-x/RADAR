@@ -13,32 +13,32 @@ from radar.validation import srim_source_extension as subject
 
 
 D = Decimal
-ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(scope="module")
-def baseline() -> tuple[baseline_module.SourceControl, ...]:
-    return baseline_module.build_source_catalog(ROOT)
+def baseline(srim_archive_root: Path) -> tuple[baseline_module.SourceControl, ...]:
+    return baseline_module.build_source_catalog(srim_archive_root)
 
 
 @pytest.fixture(scope="module")
-def catalog() -> tuple[subject.ExtensionControl, ...]:
-    return subject.build_extension_catalog(ROOT)
+def catalog(srim_archive_root: Path) -> tuple[subject.ExtensionControl, ...]:
+    return subject.build_extension_catalog(srim_archive_root)
 
 
 @pytest.fixture
-def copied(tmp_path: Path) -> Path:
+def copied(tmp_path: Path, srim_archive_root: Path) -> Path:
     for relative in (subject.SOURCE_CATALOG_PATH, baseline_module.MANIFEST_PATH,
                      *baseline_module.SOURCE_HASHES):
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((ROOT / relative).read_bytes())
+        path.write_bytes((srim_archive_root / relative).read_bytes())
     return tmp_path
 
 
 def test_complete_nonshrinking_subset(
     catalog: tuple[subject.ExtensionControl, ...],
     baseline: tuple[baseline_module.SourceControl, ...],
+    srim_archive_root: Path,
 ) -> None:
     assert len(catalog) == 158
     assert len({c.ion_z for c in catalog}) == 79
@@ -55,7 +55,7 @@ def test_complete_nonshrinking_subset(
         assert control.name not in by_name
         for attr in ("ion_z", "symbol", "ion_mass_u", "target_z", "target_mass_u", "density_g_cm3"):
             assert getattr(control, attr) == getattr(base, attr)
-    assert baseline_module.build_source_catalog(ROOT) == baseline
+    assert baseline_module.build_source_catalog(srim_archive_root) == baseline
 
 
 def test_pilot_exact_fixed_names_endpoints_and_counts(
@@ -248,6 +248,7 @@ def test_parent_module_mutation_during_extension_is_detected(
 
 def test_independent_decimal_context_preserves_inputs_and_grid(
     catalog: tuple[subject.ExtensionControl, ...],
+    srim_archive_root: Path,
 ) -> None:
     case = next(c for c in catalog if c.name == "u238_si_upper225000")
     expected_input = subject.extension_input_bytes(case)
@@ -257,6 +258,6 @@ def test_independent_decimal_context_preserves_inputs_and_grid(
         context.Emax = 3
         for signal in context.traps:
             context.traps[signal] = True
-        assert subject.build_extension_catalog(ROOT) == catalog
+        assert subject.build_extension_catalog(srim_archive_root) == catalog
         assert subject.extension_input_bytes(case) == expected_input
         assert subject.expected_extension_grid(case) == expected_grid

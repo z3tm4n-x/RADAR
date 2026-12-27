@@ -11,8 +11,10 @@ restore the pinned local evidence and run the full suite, reporting skips.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from hashlib import sha256
 from math import inf, nextafter
 from pathlib import Path
+import subprocess
 from typing import Any
 
 import pytest
@@ -57,6 +59,7 @@ CATIMA = "research/ion_stopping_20261031/"
 ARCHIVE = STAR + "STAR.tar.gz"
 HEADER = CATIMA + "runtime/include/catima/data_ionisation_potential.h"
 MANIFEST = "outputs/stopping_mass_manifest_20261031.json"
+SRIM_REVISION = "d1580944d85b9aa08ce8b34bb4f80969470bd74f"
 RADEF = "research/iaea_stopping_20261031/javanainen_esa_2009.pdf"
 ASTAR_EVIDENCE = tuple(STAR + name for name in (
     "download.html", "programs.html", "readme.html", "composition_al.html",
@@ -118,10 +121,46 @@ TEST_ARTIFACTS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+def _srim_source_bytes(relative: str, archived: str, reviewed: dict[str, str]) -> bytes:
+    """Keep both revisions pinned. Never import or execute the archived Python files."""
+    data = (ROOT / relative).read_bytes()
+    digest = sha256(data).hexdigest()
+    if digest == archived:
+        return data
+    if digest != reviewed.get(relative):
+        raise ValueError(f"Unreviewed current SRIM source dependency: {relative}")
+    result = subprocess.run(
+        ["git", "--no-lazy-fetch", "cat-file", "blob", f"{SRIM_REVISION}:{relative}"],
+        cwd=ROOT, capture_output=True, timeout=30,
+    )
+    if result.returncode or sha256(result.stdout).hexdigest() != archived:
+        raise ValueError(f"Missing or invalid local SRIM source: {SRIM_REVISION}:{relative}")
+    return result.stdout
+
+
+@pytest.fixture(scope="session")
+def srim_archive_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Replay the retained manifest against its files and the live OST ion inventory."""
+    from radar.validation import srim_source_catalog as base, srim_source_extension as extension
+    from scripts.build_catima_runtime_bundle import REVIEWED_SOURCE_SHA256
+
+    directory = tmp_path_factory.mktemp("srim")
+    pins = {**base.SOURCE_HASHES, extension.SOURCE_CATALOG_PATH: extension.SOURCE_CATALOG_SHA256,
+            base.MANIFEST_PATH: base.MANIFEST_SHA256}
+    for relative, expected in pins.items():
+        payload = _srim_source_bytes(relative, expected, REVIEWED_SOURCE_SHA256)
+        path = directory / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    return directory
+
+
 def required_artifacts(module: str, function: str, fixtures: set[str],
                        params: dict[str, Any] | None = None) -> tuple[str, ...]:
     """Return explicit external dependencies only, not broad module-level skips."""
     result = set(TEST_ARTIFACTS.get(module, {}).get(function, ()))
+    if "srim_archive_root" in fixtures:
+        result.add(MANIFEST)
     for fixture, paths in FIXTURE_ARTIFACTS.get(module, {}).items():
         if fixture in fixtures:
             result.update(paths)

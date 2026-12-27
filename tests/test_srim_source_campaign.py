@@ -30,8 +30,8 @@ def runner() -> ModuleType:
 
 
 @pytest.fixture(scope="module")
-def catalog() -> tuple[SourceControl, ...]:
-    return build_source_catalog(Path(__file__).resolve().parents[1])
+def catalog(srim_archive_root: Path) -> tuple[SourceControl, ...]:
+    return build_source_catalog(srim_archive_root)
 
 
 def _text(case: SourceControl) -> bytes:

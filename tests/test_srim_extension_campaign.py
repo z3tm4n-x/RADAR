@@ -41,8 +41,8 @@ def reader() -> ModuleType:
 
 
 @pytest.fixture(scope="module")
-def catalog() -> tuple[ExtensionControl, ...]:
-    return build_extension_catalog(Path(__file__).resolve().parents[1])
+def catalog(srim_archive_root: Path) -> tuple[ExtensionControl, ...]:
+    return build_extension_catalog(srim_archive_root)
 
 
 def _text(case: SourceControl | ExtensionControl) -> bytes:
@@ -81,7 +81,7 @@ def test_fixed_catalog_nonshrinking_ceiling(catalog: tuple[ExtensionControl, ...
 
 @pytest.fixture
 def isolated(runner: ModuleType, reader: ModuleType, catalog: tuple[ExtensionControl, ...],
-             tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+             tmp_path: Path, monkeypatch: pytest.MonkeyPatch, srim_archive_root: Path) -> Any:
     root, source = tmp_path / "repo", tmp_path / "source"
     root.mkdir()
     source.mkdir()
@@ -109,7 +109,7 @@ def isolated(runner: ModuleType, reader: ModuleType, catalog: tuple[ExtensionCon
     baseline_sha = runner._sha(baseline_path.read_bytes())
     selected = tuple(c for c in catalog if c.ion_z in (7, 9, 10, 26, 92))
     pilots = pilot_extension_controls(catalog)
-    bases = {c.name: c for c in build_source_catalog(Path(__file__).resolve().parents[1])
+    bases = {c.name: c for c in build_source_catalog(srim_archive_root)
              if c.name in {e.base_source_name for e in selected}}
     native_baselines = {name: parse_srim_range_output(_text(case)) for name, case in bases.items()}
     monkeypatch.setattr(runner, "ROOT", root)

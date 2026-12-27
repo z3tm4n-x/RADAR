@@ -1,7 +1,9 @@
 """Publication gating never converts bad evidence or synthetic tests into skips."""
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -63,6 +65,36 @@ def test_existing_corrupt_bytes_are_not_a_reason_to_skip(tmp_path: Path) -> None
     path.write_bytes(b"wrong bytes -- original integrity test must fail")
     assert policy.missing_artifacts(("archive.zip",), tmp_path) == ()
     assert path.read_bytes() == b"wrong bytes -- original integrity test must fail"
+
+
+def test_srim_snapshot_is_offline_and_requires_both_revisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(policy, "ROOT", tmp_path)
+    name = "source.py"
+    expected = sha256(b"original").hexdigest()
+    reviewed = {name: sha256(b"reviewed").hexdigest()}
+    calls = []
+
+    def git(args: list[str], **kwargs: Any) -> SimpleNamespace:
+        calls.append(args)
+        assert kwargs["cwd"] == tmp_path
+        return SimpleNamespace(returncode=0, stdout=b"wrong blob")
+
+    monkeypatch.setattr(subprocess, "run", git)
+    path = tmp_path / name
+    path.write_bytes(b"original")
+    assert policy._srim_source_bytes(name, expected, reviewed) == b"original"
+    path.write_bytes(b"unreviewed")
+    with pytest.raises(ValueError, match="Unreviewed"):
+        policy._srim_source_bytes(name, expected, reviewed)
+    assert not calls
+    path.write_bytes(b"reviewed")
+    with pytest.raises(ValueError, match="invalid local SRIM source"):
+        policy._srim_source_bytes(name, expected, reviewed)
+    assert calls == [["git", "--no-lazy-fetch", "cat-file", "blob",
+                      f"{policy.SRIM_REVISION}:{name}"]]
+    assert path.read_bytes() == b"reviewed"
 
 
 def _item(module: str, function: str, fixtures: tuple[str, ...] = ()) -> tuple[pytest.Item, list[Any]]:

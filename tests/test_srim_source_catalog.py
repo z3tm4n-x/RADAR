@@ -14,20 +14,19 @@ from radar.validation import srim_source_catalog as subject
 
 
 D = Decimal
-ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(scope="module")
-def catalog() -> tuple[subject.SourceControl, ...]:
-    return subject.build_source_catalog(ROOT)
+def catalog(srim_archive_root: Path) -> tuple[subject.SourceControl, ...]:
+    return subject.build_source_catalog(srim_archive_root)
 
 
 @pytest.fixture
-def copied(tmp_path: Path) -> Path:
+def copied(tmp_path: Path, srim_archive_root: Path) -> Path:
     for relative in (subject.MANIFEST_PATH, *subject.SOURCE_HASHES):
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((ROOT / relative).read_bytes())
+        path.write_bytes((srim_archive_root / relative).read_bytes())
     return tmp_path
 
 
@@ -117,7 +116,9 @@ def test_pilot_rejects_invalid_catalog(
         subject.pilot_controls(altered)
 
 
-def test_context_does_not_change_catalog_grid_or_input(catalog: tuple[subject.SourceControl, ...]) -> None:
+def test_context_does_not_change_catalog_grid_or_input(
+    catalog: tuple[subject.SourceControl, ...], srim_archive_root: Path,
+) -> None:
     raw = subject.input_bytes(catalog[0])
     grid = subject.expected_control_grid(catalog[0])
     with localcontext() as context:
@@ -125,7 +126,7 @@ def test_context_does_not_change_catalog_grid_or_input(catalog: tuple[subject.So
         context.Emax = 3
         for signal in context.traps:
             context.traps[signal] = True
-        again = subject.build_source_catalog(ROOT)
+        again = subject.build_source_catalog(srim_archive_root)
         assert again == catalog
         assert subject.input_bytes(again[0]) == raw
         assert subject.expected_control_grid(again[0]) == grid
