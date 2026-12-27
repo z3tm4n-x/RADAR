@@ -1,4 +1,4 @@
-"""Launch the Step 4.6 CLI matrix into an exclusive local output directory."""
+"""Launch the archived 4.6 CLI matrix or repeat it with the current local API."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ from itertools import product
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
+from radar.erb.irene_cli import _database_path, verify_installation
 from radar.erb.irene_replay import _APPROVED_SHA256
 from radar.report_io import write_new_json_report
 from radar.validation.source_grid_matrix import _pins
+from scripts.check_local_mission import CASES, local_for, recalculate
 from scripts.check_mission_project import GL4
 
 ORBITS = {
@@ -92,12 +95,33 @@ def run(folder: Path, inputs: Path, case: tuple[str, str, str]) -> dict[str, obj
     return dict(case=key, seconds=elapsed, project=dst.name)
 
 
+def local_matrix(inputs: Path, folder: Path, workers: int) -> None:
+    """Run the current API with local GL4, not the historical 4.6 response file."""
+    # Fail before the expensive GL4 build if the installed CLI cannot use
+    # its modelData path from Python's temporary directory.
+    with TemporaryDirectory(prefix="radar_irene_") as work:
+        _database_path(verify_installation(), Path(work))
+    pins = _pins()
+    recalculate(inputs, folder, workers)
+    if _pins() != pins:
+        raise ValueError("Source or data drift during the local mission run.")
+    gl4 = local_for(folder / f"{CASES[0]}.json").fingerprint
+    results = [dict(case=k, project=f"{k}_out.json", local_gl4=gl4) for k in CASES]
+    write_new_json_report(folder / "inputs.json", pins)
+    write_new_json_report(folder / "runs.json", results)
+    print("Local GL4", gl4, flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--folder", type=Path, default=Path("outputs/validation"))
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)
+    parser.add_argument("--local", action="store_true", help="use the current local GL4 API")
     args = parser.parse_args()
+    if args.local:
+        local_matrix(args.folder, args.output, args.workers)
+        raise SystemExit(0)
     args.output.mkdir(parents=True, exist_ok=False)
     pins = _pins()
     write_new_json_report(args.output / "inputs.json", pins)

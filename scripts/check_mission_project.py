@@ -26,6 +26,8 @@ from radar.validation.stage4_spectra import (
     build_stage4_reference_config,
 )
 from scripts import check_stage45_identity as control
+from scripts.check_local_mission import local_for
+from scripts.check_mission_gl4 import ARCHIVE_MATRIX
 
 CHECKS = "767b0a8890fc2e879bf46de41c9c1b2254ac1251d51c83177e6c9685a3ad8669"
 GL4 = "77e6843eadbb4c5914f1402519e17a77f10f9d98e0cdd033245fb7d970753e56"
@@ -57,11 +59,19 @@ def compare(actual: float, expected: float, label: str) -> float:
     return abs(actual - expected) / expected if expected else 0.0
 
 
-def check_sum(total: Curve, inputs: list[Curve]) -> dict[str, int | float | None]:
+def check_sum(
+    total: Curve, inputs: list[Curve], *, require_union: bool = False,
+) -> dict[str, int | float | None]:
     """Compare counts by interval overlap. Two zero counts have no relative error."""
     edges, y = total
     if edges[0] != max(e[0] for e, _ in inputs) or edges[-1] != min(e[-1] for e, _ in inputs):
         raise ValueError("Wrong common support.")
+    if require_union:
+        # Item 9 convergence is evaluated on these exact intervals. An equal
+        # number of bins and an equal integral do not identify their edges.
+        knots = {x for axis, _ in inputs for x in axis if edges[0] <= x <= edges[-1]}
+        if edges != tuple(sorted(knots)):
+            raise ValueError("Wrong proton sum edges inside the common support.")
     both_zero = 0
     errors = []
     for a, b, v in zip(edges[:-1], edges[1:], y, strict=True):
@@ -82,18 +92,37 @@ def check_sum(total: Curve, inputs: list[Curve]) -> dict[str, int | float | None
     )
 
 
-def references(folder: Path) -> References:
-    data = (folder / "s45_all_checks.json").read_bytes()
-    if sha256(data).hexdigest() != CHECKS:
+def references(
+    folder: Path, *, local_checks: Path | None = None, checks_sha256: str = CHECKS,
+) -> References:
+    """Select a complete source + transport pair; never mix a new grid with 4.5 totals."""
+    data = (local_checks or folder / "s45_all_checks.json").read_bytes()
+    if sha256(data).hexdigest() != checks_sha256:
         raise ValueError("Wrong direct GL4 control.")
+    report = json.loads(data)
+    if local_checks is not None:
+        from scripts.stage4_secondary_batch_operator import digest
+        from scripts.stage45_sources import load_rows
+
+        if (report["schema"] != "radar.stage45.all_sources_checks.v1"
+                or report["source_digest"] != digest(load_rows(folder.parent))
+                or report["normative_export_allowed"] is not False
+                or report["physical_accuracy_verified"] is not False
+                or report["status"] != "INCOMPLETE"
+                or report["zero_secondary_checks"] != 36
+                or len(report["comparisons"]) != 780
+                or report["time_factor"] != "none" or len(report["combined"]) != 720):
+            raise ValueError("Direct controls do not match current mission sources.")
     totals = {
         (r["orbit"], r["mode"], r["source"], r["shield_g_cm2"]): r
-        for r in json.loads(data)["combined"]
+        for r in report["combined"]
         if r["run"] == "base" and r["level"] == (2 if r["source"] in ("sep", "gcr") else 1)
     }
+    if len(totals) != 120:
+        raise ValueError("Expected 120 base proton spectra.")
     archive = saved._read_report(
-        folder / "s45_v3_guards.json.gz",
-        control.MATRIX,
+        folder / (control.MATRIX_FILE if local_checks else "s45_v3_guards.json.gz"),
+        control.MATRIX if local_checks else ARCHIVE_MATRIX,
         saved.MAX_COMPRESSED_BYTES,
         saved.MAX_DECODED_BYTES,
     )
@@ -112,10 +141,10 @@ def references(folder: Path) -> References:
     return totals, sources, let, control._belts()
 
 
-def audit(path: Path, refs: References, tables: Any) -> Row:
+def audit(path: Path, refs: References, tables: Any, *, gl4: str = GL4) -> Row:
     project = read_project_file(path)
     config, result = project.calculation_config, project.calculation_result
-    if not result or result.is_release_ready():
+    if not result or result.is_release_ready() or result.has_errors():
         raise ValueError("Missing result or unexpected normative permission.")
     profile = config.methodology.profile
     model = {
@@ -133,8 +162,10 @@ def audit(path: Path, refs: References, tables: Any) -> Row:
     key = (orbit.name, mode)
     peak = mode == "peak"
     pins = {k: v for e in result.log.entries for k, v in e.details}
-    if pins.get("mission_gl4_sha256") != GL4 or pins.get("mission_grid") != "v3_level2":
+    if pins.get("mission_gl4_sha256") != gl4 or pins.get("mission_grid") != "v3_level2":
         raise ValueError("Missing mission pins.")
+    if gl4 != GL4 and not config.mission_grid_v3:
+        raise ValueError("Local GL4 requires an explicit mission grid.")
     if pins.get("irene_blocks_sha256") != (_APPROVED_SHA256 if model == "9" else None):
         raise ValueError("Wrong IRENE block replay.")
     by_id = {t.table_id: t for t in result.output_tables}
@@ -252,7 +283,7 @@ def audit(path: Path, refs: References, tables: Any) -> Row:
     by_key = {(r["thickness"], r["item"]): r for r in report}
     for d in config.shielding.thicknesses_g_cm2:
         for i, parts in ((9, (6, 7, 8)), (16, (11, 12))):
-            stats = check_sum(curves[d, i], [curves[d, n] for n in parts])
+            stats = check_sum(curves[d, i], [curves[d, n] for n in parts], require_union=i == 9)
             by_key[d, i].update(stats)
             if i == 9:
                 # Unlike item 16, item 9 has no separate full-range integral reference.
@@ -276,10 +307,15 @@ if __name__ == "__main__":
         "--matrix", type=Path, help="directory with the complete pinned 12-project run"
     )
     cli.add_argument("--folder", type=Path, default=Path("outputs/validation"))
+    cli.add_argument("--local-checks", type=Path, help="current direct proton matrix, local API only")
+    cli.add_argument("--checks-sha256", help="SHA-256 of --local-checks")
     cli.add_argument("--output", type=Path, required=True)
     opt = cli.parse_args()
     if bool(opt.projects) == bool(opt.matrix):
         cli.error("Supply individual projects or one --matrix directory.")
+    if bool(opt.local_checks) != bool(opt.checks_sha256) or (opt.local_checks and not opt.matrix):
+        cli.error("--local-checks and --checks-sha256 require a complete --matrix.")
+    gl4 = GL4
     if opt.matrix:
         pins_file = opt.matrix / "inputs.json"
         if json.loads(pins_file.read_bytes()) != _pins():
@@ -294,11 +330,16 @@ if __name__ == "__main__":
         if len(runs) != 12 or {r["case"] for r in runs} != cases:
             raise ValueError("Expected 12 successful CLI runs.")
         opt.projects = [opt.matrix / f"{c}_out.json" for c in sorted(cases)]
-    refs = references(opt.folder)
+        if opt.local_checks:
+            gl4 = local_for(opt.matrix / "HEO_8_peak.json").fingerprint
+            if any(r.get("local_gl4") != gl4 or r.get("project") != r["case"] + "_out.json"
+                   for r in runs):
+                raise ValueError("Local GL4 manifest differs from the current response recipe.")
+    refs = references(opt.folder, local_checks=opt.local_checks, checks_sha256=opt.checks_sha256 or CHECKS)
     tables = load_normative_shielding_tables(include_hze=False)
     projects = []
     for path in opt.projects:
-        v = audit(path, refs, tables)
+        v = audit(path, refs, tables, gl4=gl4)
         projects.append(v)
         print(
             path.name,
@@ -317,9 +358,9 @@ if __name__ == "__main__":
         opt.output,
         dict(
             projects=projects,
-            gl4=GL4,
-            checks=CHECKS,
-            inputs=control.MATRIX,
+            gl4=gl4,
+            checks=opt.checks_sha256 or CHECKS,
+            inputs=control.MATRIX if opt.local_checks else ARCHIVE_MATRIX,
             runtime=_pins(),
             complete_matrix=bool(opt.matrix),
         ),

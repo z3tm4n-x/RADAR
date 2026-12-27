@@ -4,13 +4,17 @@ from dataclasses import replace
 
 import pytest
 
-from radar.core.spectra import Spectrum1D
+from radar.core.spectra import ModelReference, Spectrum1D, TransformationStep
+from radar.core.types import RadiationSource
 from radar.core.units import Unit
 from radar.erb.shielding import calculate_erb_proton_shielding_spectrum
+from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
+from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
 from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
 from radar.validation.source_grid_matrix import LET_THRESHOLDS, SHIELDS
 from scripts import check_stage45_identity as check
 from scripts.check_stage45_matrix import combined
+from scripts.stage4_secondary_batch_inputs import VERSIONS
 from scripts.stage4_secondary_batch_operator import Row, digest
 
 
@@ -33,6 +37,44 @@ def _binned(particle: str, peak: bool) -> Spectrum1D:
             incomplete_reasons=["archived warning"],
         )
     )
+
+
+@pytest.mark.parametrize("source", [RadiationSource.GCR, RadiationSource.SEP])
+def test_m1_requires_current_proton_source_and_zh2(source: RadiationSource) -> None:
+    gcr = source is RadiationSource.GCR
+    version = OST_GCR_SOURCE_VERSION if gcr else VERSIONS["sep"]
+    first = TransformationStep(
+        "gcr_source_spectrum" if gcr else "sep_normative_source_spectrum",
+        version,
+        (("ost_v2_v3_rest_energy_mev", "938"),) if gcr else (),
+    )
+    orbit = TransformationStep(
+        "geomagnetic_penetration", MISSION_ACCESS_VERSION, (("zh2_rest_energy_mev", "938"),),
+    )
+    s = replace(
+        _binned("proton", True), source=source, model_reference=ModelReference("test", version),
+        transformation_chain=(first, orbit),
+    )
+    check._check_m1_proton(s)
+    for wrong in (
+        replace(orbit, version="appendix_zh_mission_access_v3"),
+        replace(orbit, parameters=()),
+        replace(orbit, parameters=(("zh2_rest_energy_mev", "938.2720813"),)),
+    ):
+        with pytest.raises(ValueError, match="Zh.2"):
+            check._check_m1_proton(replace(s, transformation_chain=(first, wrong)))
+    if gcr:
+        old = "ost_134_1044_2007_change_2_appendix_v_v7"
+        for stale in (
+            replace(s, model_reference=ModelReference("test", old)),
+            replace(s, transformation_chain=(replace(first, version=old), orbit)),
+            replace(s, transformation_chain=(replace(first, parameters=()), orbit)),
+            replace(s, transformation_chain=(
+                replace(first, parameters=(("ost_v2_v3_rest_energy_mev", "938.2720813"),)), orbit,
+            )),
+        ):
+            with pytest.raises(ValueError, match="M1 GCR"):
+                check._check_m1_proton(stale)
 
 
 @pytest.mark.parametrize("particle", ["proton", "electron"])

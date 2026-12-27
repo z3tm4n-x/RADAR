@@ -33,6 +33,8 @@ from radar.erb.shielding import (
     calculate_erb_proton_shielding_spectrum as trapped,
 )
 from radar.gcr.shielding import calculate_gcr_proton_shielding_spectrum as gcr
+from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
+from radar.geomagnetic.ost_mission import MISSION_ACCESS_VERSION
 from radar.shielding.primary_transport import _source_integral, _source_support
 from radar.shielding.proton_al import shield_proton_spectrum_primary_through_al as csda
 from radar.shielding.proton_al_survival import (
@@ -49,8 +51,10 @@ from scripts import stage45_sources
 from scripts.check_irene_mean_al import SECONDS, _sources
 from scripts.stage4_secondary_batch_operator import Row, digest
 
-MATRIX = "944316b343f9a823c0426e99f66d2370c1be405910a144ed14b0e5e922cd07d8"
-FLOOR = "5ded5b7eda793802399fddf93fd363eecc9a99e3ac27ddea2152aa0255d43228"
+MATRIX_FILE = stage45_sources.GUARDS_FILE
+MATRIX = stage45_sources.GUARDS_SHA
+FLOOR_FILE = "s48_m1_floor_guards.json"
+FLOOR = "e210a70c7e4394cf0251eb99a1ae3fc97150cc51c68995b11bc321ea6fd74c2b"
 MISSING = {84, 85, 86, 87, 88, 89, 91}
 IONS = {"gcr": set(range(2, 93)), "sep": {2, *range(6, 29)}}
 Key = tuple[str, str, str, int]
@@ -122,20 +126,43 @@ def _ion(row: Row, source: Row) -> bool:
     return True
 
 
+def _check_m1_proton(s: Spectrum1D) -> None:
+    """Require the model convention at both the source and the orbital step."""
+    steps = s.transformation_chain
+    if (
+        s.source not in (RadiationSource.GCR, RadiationSource.SEP)
+        or s.particle is not Particle.PROTON
+        or len(steps) < 2
+        or steps[-1].name != "geomagnetic_penetration"
+        or steps[-1].version != MISSION_ACCESS_VERSION
+        or dict(steps[-1].parameters).get("zh2_rest_energy_mev") != "938"
+    ):
+        raise ValueError("Expected M1 proton access using Zh.2 with 938 MeV.")
+    if s.source is RadiationSource.GCR and (
+        s.model_reference is None
+        or s.model_reference.version != OST_GCR_SOURCE_VERSION
+        or steps[0].name != "gcr_source_spectrum"
+        or steps[0].version != OST_GCR_SOURCE_VERSION
+        or dict(steps[0].parameters).get("ost_v2_v3_rest_energy_mev") != "938"
+    ):
+        raise ValueError("Expected current M1 GCR source using V.2-V.3 with 938 MeV.")
+
+
 def _mission(folder: Path) -> tuple[dict[Key, Spectrum1D], Row]:
     archive = saved._read_report(
-        folder / "s45_v3_guards.json.gz",
+        folder / MATRIX_FILE,
         MATRIX,
         saved.MAX_COMPRESSED_BYTES,
         saved.MAX_DECODED_BYTES,
     )
-    raw = (folder / "s45_floor_guards.json").read_bytes()
+    raw = (folder / FLOOR_FILE).read_bytes()
     if sha256(raw).hexdigest() != FLOOR:
         raise ValueError("Wrong CATIMA subfloor archive.")
     floor = json.loads(raw)
     if (
         archive["implementation_and_input_sha256"] != _pins()
         or floor["matrix_sha256"] != MATRIX
+        or floor["he_recomputed_on_mission"] is not True
         or floor["bundle_sha256"] != archive["bundle_sha256"]
         or archive["time_multiplier"] != "none"
         or archive["gcr_lag_boundary_grid"] is not True
@@ -169,6 +196,7 @@ def _mission(folder: Path) -> tuple[dict[Key, Spectrum1D], Row]:
                 for r in source.values():
                     if r["product"]["spectrum"]["particle"] == "proton":
                         s = saved.spectrum_from_json(r["product"]["spectrum"])
+                        _check_m1_proton(s)
                         assert s.assessment_mode is not None
                         inputs[s.source.value, orbit, s.assessment_mode.value, level] = s
     wanted = {
@@ -177,7 +205,8 @@ def _mission(folder: Path) -> tuple[dict[Key, Spectrum1D], Row]:
         for orbit, mode, z, d in product(erb.ORBITS, erb.PRODUCTS, ions, SHIELDS)
     }
     if (
-        set(witness) != wanted
+        len(floor["individual"]) != len(wanted)
+        or set(witness) != wanted
         or seen != {(level, *k) for level in (1, 2, 4) for k in wanted}
         or (supported, zero, pairs) != (11664, 1944, 3888)
     ):
@@ -519,6 +548,9 @@ def build_report() -> Row:
         physical_accuracy_verified=False,
         ap8_index=erb.AP8_INDEX,
         ap9_index=erb.AP9_INDEX,
+        gcr_version=OST_GCR_SOURCE_VERSION,
+        orbit_access_version=MISSION_ACCESS_VERSION,
+        ost_v2_v3_zh2_rest_energy_mev=938.0,
         mission_s=SECONDS,
         time_multiplier="none",
         scope="Primary spectra only. Positive proton outputs include survival, not secondaries. "

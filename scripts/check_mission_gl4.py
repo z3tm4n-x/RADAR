@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from radar.core.spectra import Spectrum1D
 from radar.core.types import Particle, SpectrumCompleteness
+from radar.report_io import write_new_json_report
 from radar.shielding.mission_gl4 import MissionGL4
 from radar.shielding.proton_al_secondary import combine_primary_and_secondary_proton_spectra
 from radar.shielding.proton_let_diagnostic import calculate_proton_let_diagnostic
@@ -20,6 +22,9 @@ from scripts.stage4_secondary_batch_operator import SHIELDS, Row, digest
 
 BUNDLE = "77e6843eadbb4c5914f1402519e17a77f10f9d98e0cdd033245fb7d970753e56"
 CHECKS = "767b0a8890fc2e879bf46de41c9c1b2254ac1251d51c83177e6c9685a3ad8669"
+# Only the old grid is paired with this frozen GL4 bundle, not the current
+# source matrix used by check_stage45_identity for new calculations.
+ARCHIVE_MATRIX = "944316b343f9a823c0426e99f66d2370c1be405910a144ed14b0e5e922cd07d8"
 REL_TOL = 2e-12
 
 
@@ -55,11 +60,11 @@ def _read(path: Path, expected: str) -> Row:
     return document
 
 
-def _inputs(folder: Path) -> dict[primary.Key, Spectrum1D]:
+def _inputs(folder: Path, *, current: bool = False) -> dict[primary.Key, Spectrum1D]:
     # Replay frozen spectra, not the current release's upstream generators.
     archive = saved._read_report(
-        folder / "s45_v3_guards.json.gz",
-        primary.MATRIX,
+        folder / (primary.MATRIX_FILE if current else "s45_v3_guards.json.gz"),
+        primary.MATRIX if current else ARCHIVE_MATRIX,
         saved.MAX_COMPRESSED_BYTES,
         saved.MAX_DECODED_BYTES,
     )
@@ -74,6 +79,8 @@ def _inputs(folder: Path) -> dict[primary.Key, Spectrum1D]:
                 if raw["particle"] != "proton":
                     continue
                 s = saved.spectrum_from_json(raw)
+                if current:
+                    primary._check_m1_proton(s)
                 if s.assessment_mode is None:
                     raise ValueError("Missing mode")
                 key = s.source.value, scenario["scenario"], s.assessment_mode.value, level
@@ -96,10 +103,21 @@ def _key(r: Row) -> primary.Key:
     return r["source"], r["orbit"], r["mode"], r["level"]
 
 
-def check(folder: Path) -> Row:
-    gl4 = MissionGL4.load(folder / "s46_mission_gl4.json.gz", BUNDLE)
-    checks = _read(folder / "s45_all_checks.json", CHECKS)
-    inputs = _inputs(folder)
+def check(folder: Path, *, current_bundle: str | None = None, current_checks: str | None = None) -> Row:
+    if (current_bundle is None) != (current_checks is None):
+        raise ValueError("Both current GL4 and direct controls must be pinned.")
+    current = current_bundle is not None
+    gl4 = MissionGL4.load(
+        folder / ("s48_m1_basis.json.gz" if current else "s46_mission_gl4.json.gz"),
+        current_bundle if current_bundle is not None else BUNDLE,
+    )
+    checks = _read(
+        folder / ("s48_m1_checks.json" if current else "s45_all_checks.json"),
+        current_checks if current_checks is not None else CHECKS,
+    )
+    inputs = _inputs(folder, current=current)
+    if checks.get("normative_export_allowed") is not False or checks["time_factor"] != "none":
+        raise ValueError("Wrong qualification or time policy.")
     tables = load_normative_shielding_tables(include_hze=False)
     baseline = [r for r in checks["combined"] if r["run"] == "base"]
     totals = {(r["shield_g_cm2"], _key(r)): r for r in baseline}
@@ -121,7 +139,8 @@ def check(folder: Path) -> Row:
     }
     for d in SHIELDS[1:]:
         name = f"{d:g}_base.json"
-        job = _read(folder / "s45_all_mission" / name, checks["files"][name]["sha256"])["job"]
+        jobs = folder / ("s48_m1_protons" if current else "s45_all_mission")
+        job = _read(jobs / name, checks["files"][name]["sha256"])["job"]
         edges = tuple(job["edges_mev"])
         if (
             job["shield_g_cm2"] != d
@@ -184,9 +203,9 @@ def check(folder: Path) -> Row:
     if totals:
         raise ValueError("Missing cases")
     return dict(
-        bundle_sha256=BUNDLE,
-        checks_sha256=CHECKS,
-        matrix_sha256=primary.MATRIX,
+        bundle_sha256=gl4.fingerprint,
+        checks_sha256=current_checks if current_checks is not None else CHECKS,
+        matrix_sha256=primary.MATRIX if current else ARCHIVE_MATRIX,
         cases=len(baseline),
         relative_tolerance=REL_TOL,
         physical_accuracy_verified=False,
@@ -196,4 +215,13 @@ def check(folder: Path) -> Row:
 
 
 if __name__ == "__main__":
-    print(json.dumps(check(Path("outputs/validation")), indent=2, allow_nan=False))
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--folder", type=Path, default=Path("outputs/validation"))
+    cli.add_argument("--m1-bundle-sha256")
+    cli.add_argument("--m1-checks-sha256")
+    cli.add_argument("--output", type=Path)
+    args = cli.parse_args()
+    result = check(args.folder, current_bundle=args.m1_bundle_sha256, current_checks=args.m1_checks_sha256)
+    if args.output:
+        write_new_json_report(args.output, result)
+    print(json.dumps(result, indent=2, allow_nan=False))
