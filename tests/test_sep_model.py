@@ -736,6 +736,35 @@ def test_gost_sep_w1_matches_ost_sep_when_expected_event_count_is_equal() -> Non
         assert gost_product.spectrum.y_unit is ost_product.spectrum.y_unit
 
 
+@pytest.mark.parametrize("years", [1, 5])
+def test_ost_b1_peak_and_fluence_are_independent_spectra_at_fixed_event_count(years: int) -> None:
+    """Printed B.1–B.8, row N=8, column q=0.1. Both sides of the two knees."""
+    months = 12 * years
+    model = OstSepModel(
+        energy_grid_mev=(10.0, 30.0),
+        monthly_smoothed_wolf_numbers=(8 / (months * 0.0135),) * months,
+    )
+    result = model.calculate(SepModelInput(mission=_mission(years)))
+    spectra = {p.kind: p.spectrum for p in result.products}
+    peak = spectra[RadiationProductKind.PEAK_FLUX]
+    fluence = spectra[RadiationProductKind.MISSION_FLUENCE]
+    # p(E)^2 in the high-energy branch; only the peak table is per sr.
+    p2 = 30 * (30 + 1876)
+    assert peak.y == pytest.approx((
+        4 * math.pi * 10**2.800 * (10 / 18.50)**-1.353,
+        4 * math.pi * 10**2.800 * (p2 / (18.50 * (18.50 + 1876)))**-2.760,
+    ), rel=1e-12)
+    assert fluence.y == pytest.approx((
+        10**8.820 * (10 / 16.50)**-1.392,
+        10**8.820 * (p2 / (16.50 * (16.50 + 1876)))**-2.870,
+    ), rel=1e-12)
+    assert peak.y_unit is Unit.DIFFERENTIAL_FLUX
+    assert fluence.y_unit is Unit.DIFFERENTIAL_FLUENCE
+    assert spectra[RadiationProductKind.MEAN_FLUX].y == pytest.approx(
+        tuple(f / (years * 365.25 * 86400) for f in fluence.y), rel=1e-12
+    )
+
+
 def test_ost_sep_model_uses_real_coefficient_tables() -> None:
     model = OstSepModel(
         energy_grid_mev=(10.0, 20.0),

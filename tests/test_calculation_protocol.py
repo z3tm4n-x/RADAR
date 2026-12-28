@@ -124,3 +124,7 @@ def test_calculation_protocol_text_is_human_readable() -> None:
     assert "Модели источников излучения" in text
     assert "СКЛ: ГОСТ СКЛ" in text
     assert "ГКЛ: ГОСТ ГКЛ" in text
+    assert "НЭК и АКЛ — по приложению В ОСТ 134-1044-2007" in text
+    assert "Режим расчёта: Флюенс" in text
+    assert "Тип орбиты" not in text
+    assert "Kp: 4 (постоянный сценарий" in text

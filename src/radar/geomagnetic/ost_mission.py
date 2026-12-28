@@ -7,6 +7,7 @@ import math
 import numpy as np
 from numpy.typing import NDArray
 
+from radar.core.constants import DEFAULT_KP
 from radar.core.project import OrbitConfig
 from radar.geomagnetic.ost import (
     EARTH_RADIUS_KM,
@@ -96,7 +97,7 @@ def _pass_indices(quiet: Array, grid: Array, coefficients: tuple[float, float, f
 @lru_cache(maxsize=24, typed=True)
 def mission_access(
     orbit: OrbitConfig, grid: RigidityGrid, *, duration_s: float, steps_per_orbit: int,
-    raan_deg: float = 0., kp: int = 3, mlt_sample_count: int = MISSION_MLT_NODES,
+    raan_deg: float = 0., kp: int = DEFAULT_KP, mlt_sample_count: int = MISSION_MLT_NODES,
     shadow: str = "geometric", apply_disturbance: bool = True,
 ) -> tuple[float, ...]:
     """Mean of shadow times strict access, never a fluence or a maximum.

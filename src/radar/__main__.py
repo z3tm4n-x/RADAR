@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
 
-from radar.calculation_protocol import erb_model_title
+from radar.calculation_protocol import (
+    assessment_mode_title, erb_model_title, gcr_model_title, spectral_settings_lines,
+)
 from radar.core.constants import DEFAULT_KP, DEFAULT_SEP_EXCEEDANCE_PROBABILITY
 from radar.core.profiles import (
     DEFAULT_CATIMA_PROFILES, DEFAULT_ENGINEERING_PROFILE, DEFAULT_METHODOLOGY_PROFILE,
@@ -61,7 +63,18 @@ def _solar_cycle_level_title(level: SolarActivityLevel) -> str:
     return _SOLAR_CYCLE_LEVEL_TITLES[level]
 
 
+def _mode_code(value: str) -> str:
+    normalized = value.strip().casefold()
+    for mode in AssessmentMode:
+        if normalized in (mode.value, assessment_mode_title(mode).casefold()):
+            return mode.value
+    raise argparse.ArgumentTypeError("Выберите «Максимальный поток» (peak) или «Флюенс» (cumulative).")
 
+
+def _print_spectral_settings(config: CalculationConfig) -> None:
+    print(f"ГКЛ: {gcr_model_title(config.source_model_selection.gcr_model_family)}")
+    for line in spectral_settings_lines(config):
+        print(line)
 
 
 def _input_data_value_title(key: str) -> str:
@@ -152,9 +165,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     init_parser.add_argument(
         "--assessment-mode",
+        type=_mode_code,
         choices=tuple(mode.value for mode in AssessmentMode),
         default=AssessmentMode.CUMULATIVE.value,
-        help="режим расчёта спектров: cumulative (суммарный) или peak (пиковый)",
+        help="Максимальный поток (peak) или Флюенс за САС (cumulative, по умолчанию)",
     )
     init_parser.add_argument(
         "--solar-cycle-level",
@@ -167,14 +181,13 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     init_parser.add_argument(
         "--orbit",
         choices=("geo", "circular", "elliptic", "elliptical"),
-        default="geo",
-        help="тип орбиты: geo, circular или elliptic",
+        help=argparse.SUPPRESS,  # Legacy command lines only.
     )
     init_parser.add_argument(
         "--altitude-km",
         type=float,
         default=None,
-        help="высота круговой орбиты, км; для geo по умолчанию 35786 км",
+        help="одинаковые высоты перигея и апогея, км (вместо пары высот; по умолчанию 35786)",
     )
     init_parser.add_argument(
         "--inclination-deg",
@@ -186,13 +199,13 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "--perigee-km",
         type=float,
         default=None,
-        help="высота перигея эллиптической орбиты, км",
+        help="высота перигея, км; задаётся вместе с --apogee-km",
     )
     init_parser.add_argument(
         "--apogee-km",
         type=float,
         default=None,
-        help="высота апогея эллиптической орбиты, км",
+        help="высота апогея, км; задаётся вместе с --perigee-km",
     )
     init_parser.add_argument(
         "--argument-of-perigee-deg",
@@ -214,7 +227,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "--kp",
         type=int,
         default=DEFAULT_KP,
-        help="индекс Kp; по умолчанию %(default)s",
+        help="постоянный сценарий Kp для СКЛ и ГКЛ, целое 0–9; "
+             "по умолчанию %(default)s (допущение RADAR, не требование ОСТ)",
     )
 
     init_parser.add_argument(
@@ -317,43 +331,39 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _orbit_from_init_args(args: argparse.Namespace) -> OrbitConfig:
+    """Infer geometry from heights without changing old explicit --orbit commands."""
+    has_pair = args.perigee_km is not None or args.apogee_km is not None
+    legacy_ellipse = args.orbit in ("elliptic", "elliptical")
+    if has_pair or legacy_ellipse:
+        if args.orbit in ("geo", "circular") or args.altitude_km is not None:
+            raise ValueError("Задайте либо пару высот, либо одну высоту через --altitude-km.")
+        if args.perigee_km is None or args.apogee_km is None:
+            raise ValueError("Для задания пары высот нужны одновременно --perigee-km и --apogee-km.")
+        if args.perigee_km != args.apogee_km or legacy_ellipse:
+            return OrbitConfig(
+                orbit_type=OrbitType.ELLIPTIC,
+                perigee_altitude_km=args.perigee_km,
+                apogee_altitude_km=args.apogee_km,
+                inclination_deg=args.inclination_deg,
+                argument_of_perigee_deg=args.argument_of_perigee_deg,
+            )
+        altitude = args.perigee_km
+    else:
+        altitude = args.altitude_km
+        if altitude is None:
+            if args.orbit == "circular":
+                raise ValueError("Для круговой орбиты укажите --altitude-km.")
+            altitude = _GEO_ALTITUDE_KM
+    if args.argument_of_perigee_deg != 0.0:
+        raise ValueError("При равных высотах аргумент перигея должен быть нулевым.")
+    return OrbitConfig.circular(altitude_km=altitude, inclination_deg=args.inclination_deg)
+
+
 def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationConfig:
     """Create calculation configuration from init command arguments."""
 
-    if args.orbit in ("elliptic", "elliptical"):
-        if args.altitude_km is not None:
-            msg = "Для эллиптической орбиты задайте перигей и апогей вместо высоты."
-            raise ValueError(msg)
-        if args.perigee_km is None or args.apogee_km is None:
-            msg = "Для эллиптической орбиты нужны одновременно --perigee-km и --apogee-km."
-            raise ValueError(msg)
-        orbit = OrbitConfig(
-            orbit_type=OrbitType.ELLIPTIC,
-            perigee_altitude_km=args.perigee_km,
-            apogee_altitude_km=args.apogee_km,
-            inclination_deg=args.inclination_deg,
-            argument_of_perigee_deg=args.argument_of_perigee_deg,
-        )
-    else:
-        if args.perigee_km is not None or args.apogee_km is not None:
-            msg = "Для круговой и GEO-орбиты задайте --altitude-km вместо перигея и апогея."
-            raise ValueError(msg)
-        if args.argument_of_perigee_deg != 0.0:
-            msg = "Аргумент перигея применим только к эллиптической орбите."
-            raise ValueError(msg)
-
-        altitude_km = args.altitude_km
-        if args.orbit == "geo":
-            altitude_km = _GEO_ALTITUDE_KM if altitude_km is None else altitude_km
-
-        if altitude_km is None:
-            msg = "Для круговой орбиты укажите --altitude-km."
-            raise ValueError(msg)
-
-        orbit = OrbitConfig.circular(
-            altitude_km=altitude_km,
-            inclination_deg=args.inclination_deg,
-        )
+    orbit = _orbit_from_init_args(args)
 
     shielding = (
         ShieldingConfig(thicknesses_g_cm2=tuple(args.shield_thicknesses))
@@ -413,6 +423,7 @@ def _run_init_command(args: argparse.Namespace) -> int:
     project_file = save_project_file(args.output, config)
 
     print(f"Файл проекта RADAR создан: {args.output}")
+    _print_spectral_settings(config)
     print(f"ЕРПЗ: {erb_model_title(config.source_model_selection.erb_model_family)}")
     _print_irene_window(config)
     print(f"Версия схемы: {project_file.schema_version}")
@@ -478,6 +489,7 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
+    _print_spectral_settings(project_file.calculation_config)
     if args.mission_gl4 is not None:
         print(f"Миссия GL4 (инженерная проверка), SHA256: {args.mission_gl4_sha256}")
     family = project_file.calculation_config.source_model_selection.erb_model_family
@@ -559,11 +571,11 @@ def _print_project_summary(project_file: ProjectFile) -> None:
         f"{_solar_cycle_level_title(config.mission.solar_activity_level)}"
     )
     print(f"Вероятность превышения СКЛ: {config.mission.sep_exceedance_probability}")
-    print(f"Тип орбиты: {config.orbit.orbit_type.value}")
     print(f"Перигей, км: {config.orbit.perigee_altitude_km}")
     print(f"Апогей, км: {config.orbit.apogee_altitude_km}")
     print(f"Наклонение, град: {config.orbit.inclination_deg}")
-    print(f"Kp: {config.kp}")
+    print(f"Аргумент перигея, град: {config.orbit.argument_of_perigee_deg}")
+    _print_spectral_settings(config)
     if config.ost_erb_longitude_deg is not None:
         print(f"ЕРПЗ ОСТ Е.1: 10 витков, начальная долгота узла "
               f"{config.ost_erb_longitude_deg}°, отрезков на виток: "
@@ -590,7 +602,6 @@ def _print_project_summary(project_file: ProjectFile) -> None:
         print("Перенос ТЗЧ: прежние встроенные таблицы (без внешнего комплекта)")
     elif config.methodology.profile in DEFAULT_CATIMA_PROFILES:
         print("Перенос ТЗЧ по умолчанию: CATIMA (Al и Si), без нормативного допуска.")
-    print(f"Режим расчёта: {config.assessment_mode.value}")
     print(f"Дозовая величина: {config.dose_quantity.value}")
     print(f"Единица дозы: {config.dose_unit.value}")
 
@@ -688,7 +699,7 @@ def _run_show_command(args: argparse.Namespace) -> int:
         if coverage is None:
             print("В файле нет сохранённого реестра спектров. Для его получения нужен новый расчёт.")
             return 0
-        mode = project_file.calculation_config.assessment_mode.value
+        mode = assessment_mode_title(project_file.calculation_config.assessment_mode)
         print(f"Спектральные выходы по ТЗ; режим: {mode}")
         statuses = {
             "available": "доступен", "incomplete": "неполный", "missing": "нет таблицы",

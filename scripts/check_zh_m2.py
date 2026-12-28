@@ -8,6 +8,7 @@ No new model is selected by this script.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from hashlib import sha256
 import math
 from pathlib import Path
@@ -176,6 +177,49 @@ def measure(x: Vec, baseline: Vec, alternative: Vec) -> Row:
     )
 
 
+def kp_sweep() -> Row:
+    """Vary Kp alone. Check paired time statistics before Al on the working grid."""
+    products = matrix._selected(matrix._source_products(2, gcr_lag_boundary_grid=True))
+    matrix._assert_roster(products)
+    orbits: Row = {}
+    for case in STAGE4_REFERENCE_SCENARIOS:
+        config = build_stage4_reference_config(case, AssessmentMode.PEAK)
+        if (config.mission.launch_year, config.mission.lifetime_years,
+                config.mission.sep_exceedance_probability) != (2026, 5, 0.1):
+            raise ValueError("Unexpected M2 reference mission.")
+        cases: Row = {}
+        for kp in range(10):
+            print(case.name, "Kp", kp, flush=True)
+            orbital, _ = matrix._on_orbit(products, replace(config, kp=kp))
+            matrix._assert_roster(orbital)
+            indexed = matrix._index(orbital)
+            integrals: Row = {}
+            channels = nonzero = 0
+            for key, product in indexed.items():
+                s = product.spectrum
+                if key.startswith("gcr:peak:"):
+                    f = indexed[key.replace(":peak:", ":cumulative:")].spectrum
+                    if s.x != f.x or f.mission_duration_s != MONTH * MONTHS:
+                        raise ValueError(f"Incompatible fluence for {key}")
+                    if np.any(np.asarray(f.y) > np.asarray(s.y) * f.mission_duration_s * (1 + 1e-12)):
+                        raise ValueError(f"Mission mean exceeds maximum for {key}")
+                    channels += len(f.y)
+                    nonzero += int(np.count_nonzero(s.y))
+                if key.endswith(":1"):
+                    # Do not silently drop part of an interval at the threshold.
+                    integrals[key] = {"upper_mev": s.x[-1], "above_mev": {
+                        str(e): float(trapezoid(s.y[s.x.index(e):], s.x[s.x.index(e):]))
+                        for e in (1, 10, 100)
+                    }}
+            cases[str(kp)] = dict(protons=integrals, spectra=len(orbital),
+                                  gcr_pairs=channels, gcr_positive_maxima=nonzero)
+        orbits[case.name] = cases
+    return dict(status="INCOMPLETE", normative_export_allowed=False, orbits=orbits,
+                duration_s=MONTH * MONTHS, launch_year=2026, probability=0.1,
+                scope="Constant Kp; before Al; integral of channel envelope in cm^-2 s^-1 "
+                      "or mission fluence in cm^-2, trapezoids up to the last energy centre.")
+
+
 def build(steps: int, hours: int) -> Row:
     products = matrix._selected(matrix._source_products(2, gcr_lag_boundary_grid=True))
     matrix._assert_roster(products)
@@ -288,10 +332,14 @@ def build(steps: int, hours: int) -> Row:
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--steps", type=int, choices=(120, 240), default=120)
-    cli.add_argument("--hours", type=int, choices=(24, 48), default=24)
+    cli.add_argument("--steps", type=int, choices=(120, 240))
+    cli.add_argument("--hours", type=int, choices=(24, 48))
+    cli.add_argument("--kp-sweep", action="store_true",
+                     help="Compare Kp=0..9 on the production grid only, before Al.")
     cli.add_argument("--output", type=Path, required=True)
     opt = cli.parse_args()
     if opt.output.exists():
         cli.error("Choose a new report path.")
-    write_new_json_report(opt.output, build(opt.steps, opt.hours))
+    if opt.kp_sweep and (opt.steps or opt.hours):
+        cli.error("--kp-sweep uses the production grid; do not specify --hours or --steps.")
+    write_new_json_report(opt.output, kp_sweep() if opt.kp_sweep else build(opt.steps or 120, opt.hours or 24))

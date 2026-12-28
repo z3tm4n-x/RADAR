@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from radar.core.profiles import MethodologyProfile, SourceModelFamily
 from radar.core.project import CalculationConfig
+from radar.core.types import AssessmentMode
 from radar.project_metadata import PROJECT_PROGRAM_NAME, PROJECT_SCHEMA_VERSION
 from radar.version import __version__
 
@@ -69,10 +70,42 @@ def methodology_profile_title(profile: MethodologyProfile) -> str:
     return _METHODOLOGY_PROFILE_TITLES.get(profile, profile.value)
 
 
+def assessment_mode_title(mode: AssessmentMode) -> str:
+    """Display names only; serialized mode identifiers remain unchanged."""
+    return {
+        AssessmentMode.PEAK: "Максимальный поток",
+        AssessmentMode.CUMULATIVE: "Флюенс",
+    }[mode]
+
+
 def source_model_family_title(model_family: SourceModelFamily) -> str:
     """Return Russian title for source model family."""
 
     return _SOURCE_MODEL_FAMILY_TITLES.get(model_family, model_family.value)
+
+
+def gcr_model_title(family: SourceModelFamily) -> str:
+    title = source_model_family_title(family)
+    if family in (SourceModelFamily.OST_134_1044_2007, SourceModelFamily.GOST_GCR):
+        title += " (основная компонента); НЭК и АКЛ — по приложению В ОСТ 134-1044-2007"
+    return title
+
+
+def spectral_settings_lines(config: CalculationConfig) -> list[str]:
+    """Share the interpretation between the CLI and the readable protocol."""
+    lines = [
+        f"Режим расчёта: {assessment_mode_title(config.assessment_mode)}",
+        f"Kp: {config.kp} (постоянный сценарий для СКЛ и ГКЛ, не прогноз)",
+    ]
+    if config.mission_grid_v3:
+        lines.append("СКЛ и ГКЛ: среднее проникновение на орбиту за САС.")
+        if config.assessment_mode is AssessmentMode.PEAK:
+            lines.append("СКЛ: статистический максимум; ГКЛ: максимум по модельным месяцам.")
+    if config.assessment_mode is AssessmentMode.PEAK:
+        lines.append("Максимумы по каналам в секунду, не одновременный максимум на орбите.")
+    else:
+        lines.append("Флюенс за САС, без деления на длительность миссии.")
+    return lines
 
 
 def erb_model_title(family: SourceModelFamily) -> str:
@@ -265,6 +298,8 @@ def calculation_protocol_text(config: CalculationConfig) -> str:
     current_section = ""
 
     for entry in calculation_protocol_entries(config):
+        if entry.parameter == "Тип орбиты":
+            continue  # Derived from the two heights; retained in the file protocol.
         if entry.section != current_section:
             current_section = entry.section
             if lines:
@@ -274,6 +309,11 @@ def calculation_protocol_text(config: CalculationConfig) -> str:
         value = entry.value
         if entry.parameter == "ЕРПЗ":
             value = erb_model_title(config.source_model_selection.erb_model_family)
+        elif entry.parameter == "ГКЛ":
+            value = gcr_model_title(config.source_model_selection.gcr_model_family)
+        elif entry.parameter == "Kp":
+            lines.extend(spectral_settings_lines(config))
+            continue
         lines.append(f"{entry.parameter}: {value}")
 
     return "\n".join(lines)

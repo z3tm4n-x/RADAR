@@ -223,6 +223,50 @@ def test_main_init_accepts_peak_mode_and_sep_probability(tmp_path) -> None:
     assert config.mission.sep_exceedance_probability == pytest.approx(0.1)
 
 
+@pytest.mark.parametrize(
+    "apogee,geometry,title,code",
+    [
+        ("400", OrbitType.CIRCULAR, "Максимальный поток", "peak"),
+        ("39700", OrbitType.ELLIPTIC, "Флюенс", "cumulative"),
+    ],
+)
+def test_init_infers_geometry_and_keeps_stable_mode_codes(
+    tmp_path, capsys, apogee, geometry, title, code,
+) -> None:
+    path = str(tmp_path / "input.radar.json")
+    assert main([
+        "init", path, "--launch-year", "2026", "--lifetime-years", "5",
+        "--perigee-km", "400", "--apogee-km", apogee, "--inclination-deg", "51.6",
+        "--assessment-mode", title, "--kp", "2",
+    ]) == 0
+    config = read_project_file(path).calculation_config
+    assert config.orbit.orbit_type is geometry
+    assert config.assessment_mode.value == code
+    assert config.kp == 2
+    assert f"Режим расчёта: {title}" in capsys.readouterr().out
+    assert main(["show", path]) == 0
+    output = capsys.readouterr().out
+    assert "Тип орбиты" not in output
+    assert f"Режим расчёта: {title}" in output
+    assert "Kp: 2 (постоянный сценарий" in output
+    assert "НЭК и АКЛ — по приложению В ОСТ 134-1044-2007" in output
+    assert "среднее проникновение на орбиту за САС" in output
+    assert ("СКЛ: статистический максимум; ГКЛ: максимум по модельным месяцам" in output) == (code == "peak")
+
+
+@pytest.mark.parametrize("options", [
+    ["--apogee-km", "400"],
+    ["--perigee-km", "400", "--apogee-km", "399"],
+    ["--perigee-km", "400", "--apogee-km", "401", "--altitude-km", "400"],
+    ["--perigee-km", "400", "--apogee-km", "400", "--argument-of-perigee-deg", "90"],
+])
+def test_init_rejects_ambiguous_or_incomplete_heights(tmp_path, options) -> None:
+    path = tmp_path / "invalid.radar.json"
+    assert main(["init", str(path), "--launch-year", "2026", "--lifetime-years", "5",
+                 *options]) == 1
+    assert not path.exists()
+
+
 def test_main_init_accepts_elliptic_orbit_inputs(tmp_path) -> None:
     output_path = tmp_path / "elliptic.radar.json"
 

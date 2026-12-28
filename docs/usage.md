@@ -5,10 +5,17 @@
 ## Базовые методические решения
 
 - Выбор ЕРПЗ при создании проекта: **AE9/AP9 (IRENE)** или **оригинальные AE8/AP8 (RADBELT)**.
-- СКЛ и ГКЛ в обоих вариантах — по ОСТ 134-1044-2007.
+- СКЛ и ГКЛ в обоих вариантах — по ОСТ 134-1044-2007. НЭК и АКЛ
+  сохраняют источник (приложение В ОСТ) и при смене основной модели ГКЛ.
+- Укажите перигей и апогей без выбора типа орбиты. Для равных высот
+  можно задать одну через `--altitude-km`. Без высот принято 35 786 км.
+  Это свободное движение, не удержание долготы. Ненулевой аргумент
+  перигея задаётся только для разных высот.
 - САС: только целое число лет.
 - Единица дозы: рад.
-- Геомагнитный индекс по умолчанию: Kp = 3.
+- `--kp` — постоянный сценарий для СКЛ и ГКЛ (целое 0–9). По умолчанию
+  Kp = 3 для повторяемости, не прогноз и не требование ОСТ.
+  [Расчёт и чувствительность к Kp](mathematical_basis.md).
 - Для СКЛ и ГКЛ [средний доступ на орбиту](validation/geomagnetic_mission.md)
   рассчитывается за весь САС, начальная фаза относительно Гринвича — 0°.
   На ГСО результат зависит от начальной долготы. Пик источника с учётом
@@ -27,7 +34,14 @@
 | `--erb-model AE9/AP9 --irene-preview` | Предварительная оценка по первым 10 виткам | IRENE 1.58.001 |
 | `--erb-model AE8/AP8` | Четыре исходные карты RADBELT, L Мак-Илвейна, JC60 и GSFC 12/66 | SpacePy 0.8.0 с IRBEM |
 
-Параметр `--assessment-mode` независимо выбирает пик или флюенс. Оба расчёта
+Параметр `--assessment-mode` принимает `"Максимальный поток"` (`peak`)
+или `Флюенс` (`cumulative`, по умолчанию). Пример:
+
+```powershell
+python -m radar init heo.json --perigee-km 500 --apogee-km 39700 --inclination-deg 63.4 --launch-year 2026 --lifetime-years 5 --assessment-mode "Максимальный поток" --kp 3
+```
+
+Оба расчёта
 автономны. Отсутствие нужной модели останавливает расчёт, подстановки другой нет.
 Выбор по умолчанию относится к `radar init`: сохранённые профили не меняются.
 Старая команда `init --profile engineering` без дополнительных флагов по-прежнему
@@ -130,7 +144,7 @@ python -m radar show result.radar.json
 IRENE и пакет `aep8` для этого варианта не нужны.
 
 ```text
-python -m radar init maps.json --erb-model AE8/AP8 --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
+python -m radar init maps.json --erb-model AE8/AP8 --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode Флюенс
 python -m radar run maps.json --output maps-result.json
 python -m radar show maps-result.json --spectral-coverage
 ```
@@ -155,7 +169,7 @@ python -m radar show maps-result.json --spectral-coverage
 
 ```powershell
 $env:RADAR_IRENE_HOME = 'C:\Models\Irene'
-python -m radar init leo.radar.json --erb-model AE9/AP9 --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
+python -m radar init leo.radar.json --erb-model AE9/AP9 --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode Флюенс
 python -m radar run leo.radar.json --output leo-result.radar.json
 python -m radar show leo-result.radar.json
 ```
@@ -171,7 +185,7 @@ python -m radar show leo-result.radar.json
 и применимы только к AE9/AP9.
 
 ```powershell
-python -m radar init leo-preview.json --irene-preview --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
+python -m radar init leo-preview.json --irene-preview --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode Флюенс
 python -m radar run leo-preview.json --output leo-preview-result.json
 ```
 

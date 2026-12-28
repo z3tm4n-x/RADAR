@@ -14,7 +14,7 @@ RADAR рассчитывает радиационные условия на ор
 | Задача | Открыть |
 |---|---|
 | Выполнить расчёт, выбрать модель, повторить проект | [Руководство по запуску](docs/usage.md) |
-| Разобраться в формулах и ограничениях | [Карта документации](docs/README.md) · [ТЗ](docs/requirements.md) |
+| Разобраться в формулах и ограничениях | [Математическое обеспечение](docs/mathematical_basis.md) · [Карта документации](docs/README.md) · [ТЗ](docs/requirements.md) |
 | Найти код конкретной операции | [Архитектура и путь от входа к результату](docs/architecture.md) |
 | Проверить расчёт или данные | [Инструменты разработчика](scripts/README.md) · [Контрольные расчёты](docs/validation/checks.md) |
 | Собрать и проверить устанавливаемый пакет | [Состав поставки и тесты](docs/release.md) |
@@ -30,7 +30,7 @@ C11: при установке собирается библиотека GL4 д�
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install .
-python -m radar init leo.radar.json --orbit circular --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode cumulative
+python -m radar init leo.radar.json --perigee-km 400 --apogee-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode Флюенс
 python -m radar show leo.radar.json
 ```
 
@@ -51,7 +51,8 @@ python -m radar show leo-result.radar.json --spectral-coverage
 - **ЕРПЗ:** [AE9/AP9](docs/usage.md#автономный-расчёт-с-irene) через локальную IRENE
   или [AE8/AP8](docs/usage.md#автономный-расчёт-с-исходными-картами-ae8ap8)
   по картам RADBELT с SpacePy/IRBEM. Автоматической подмены нет.
-- **Режим:** `peak` — поток в секунду, `cumulative` — флюенс за САС.
+- **Режим:** «Максимальный поток» (`peak`) по каналам в секунду или «Флюенс»
+  (`cumulative`) за САС. [Смысл максимума и выбор Kp](docs/mathematical_basis.md).
   По умолчанию новый проект использует IRENE Mean за **весь САС**. Это может
   занять часы. Для обзора первых 10 витков добавьте к `init` флаг `--irene-preview`.
 - **Сетки и перенос:** обычный `init` для обеих моделей включает `mission_grid_v3`.
