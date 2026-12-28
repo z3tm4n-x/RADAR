@@ -149,6 +149,19 @@ def test_mf6_list_uses_declared_angular_stride(tmp_path: Path) -> None:
     assert [p.incident_energy_mev for p in pdf] == [1, 1, 2, 2]
     assert [p.emitted_energy_mev for p in pdf] == pytest.approx([0.1, 0.2, 0.1, 0.2])
     assert [p.pdf_per_mev for p in pdf] == pytest.approx([2, 3, 4, 5])
+    assert [p.angular_parameters for p in pdf] == [(0.1,), (0.2,), (), ()]
+    assert all(p.angular_lang == 2 for p in pdf)
+
+
+@pytest.mark.parametrize("factor", [-0.01, 1.01])
+def test_invalid_precompound_fraction_is_not_clipped(tmp_path: Path, factor: float) -> None:
+    path = tmp_path / "bad-angular.endf"
+    _sample_tendl(
+        path, first_list_counts=(1, 6, 2),
+        first_pdf=(1.0e5, 2.0e-6, factor, 2.0e5, 3.0e-6, 0.2),
+    )
+    with pytest.raises(ValueError, match="Kalbach-Mann"):
+        parse_mf6_secondary_proton_points(path)
 
 
 @pytest.mark.parametrize(

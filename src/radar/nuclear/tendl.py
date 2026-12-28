@@ -170,6 +170,12 @@ class TendlMf6ProtonPdfPoint:
     outgoing_energy_interpolation_law: EndfInterpolationLaw = (
         EndfInterpolationLaw.HISTOGRAM_LEFT
     )
+    # Keep LAW=1 angular data attached to the original energy knot. These
+    # parameters are dimensionless for LANG=2; do not scale them with the PDF.
+    reference_frame_lct: int | None = None
+    angular_lang: int | None = None
+    angular_parameters: tuple[float, ...] = ()
+    discrete: bool = False
 
 
 @dataclass(frozen=True)
@@ -557,7 +563,7 @@ def _parse_mf6_products_for_mt(
     if not lines:
         return ()
 
-    _, _, _, _, product_count, _ = _parse_cont(lines[0])
+    _, _, _, lct, product_count, _ = _parse_cont(lines[0])
     index = 1
     products: list[_ParsedMf6Product] = []
 
@@ -601,6 +607,15 @@ def _parse_mf6_products_for_mt(
                     offset = emitted_index * group_size
                     emitted_energy_mev = endf_list.values[offset] / EV_PER_MEV
                     pdf_per_mev = endf_list.values[offset + 1] * EV_PER_MEV
+                    parameters = endf_list.values[offset + 2 : offset + group_size]
+                    if int(round(zap)) == target_zap and tab2.l1 == 2 and parameters:
+                        if (
+                            len(parameters) > 2
+                            or not all(isfinite(x) for x in parameters)
+                            or not 0.0 <= parameters[0] <= 1.0
+                            or (len(parameters) == 2 and parameters[1] < 0.0)
+                        ):
+                            raise ValueError(f"{context}: invalid Kalbach-Mann parameters.")
 
                     if emitted_energy_mev < 0.0:
                         msg = f"MF=6 MT={mt} contains negative emitted energy."
@@ -617,6 +632,10 @@ def _parse_mf6_products_for_mt(
                             incident_energy_mev=incident_energy_mev,
                             emitted_energy_mev=emitted_energy_mev,
                             pdf_per_mev=pdf_per_mev,
+                            reference_frame_lct=lct,
+                            angular_lang=tab2.l1,
+                            angular_parameters=parameters,
+                            discrete=emitted_index < endf_list.l1,
                         )
                     )
         else:
