@@ -11,11 +11,15 @@ from time import monotonic
 
 import numpy as np
 
+from radar.core.project import fast_irene_group
+from radar.erb import ErbModelInput
 from radar.erb import irene as model
 from radar.erb.irene_cli import run_irene
 from radar.erb.irene_io import read_irene_samples
 from radar.erb.irene_mission import cell_widths, turn_design
 from radar.erb.irene_fast import select
+from radar.erb.workers import erb_workers
+from radar.local_cache import local_cache
 from radar.report_io import write_new_json_report
 from radar.shielding.mission_local import LocalMissionGL4
 from radar.shielding.resources import load_normative_shielding_tables
@@ -248,21 +252,25 @@ def paired_case(fresh, archived_data):
 
 def compare_cases(data, paired=None):
     name = data["name"]
-    cfg, _, seconds = _setup(name)
     cases = validated_cases(data) if paired is None else [paired_case(data, paired)]
+    return compare_designs(name, cases, (2, 1))
+
+
+def compare_designs(name, cases, scales):
+    cfg, _, seconds = _setup(name)
     tables = replace(
         load_normative_shielding_tables(include_hze=False),
         mission_gl4=LocalMissionGL4.for_config(cfg),
     )
     matrix = _read(OUTPUTS / "irene_43_matrix_v3.json", AP9_INDEX)
     results = []
-    for scale in (2, 1):
+    for scale in scales:
         key = matrix["runs"][name + str(scale)]
         run = _read(OUTPUTS / f"irene_43_{name}_{scale}_v3.json", key, canonical=True)
         if scale == 2:
             _irene(run, name)
         if (
-            run["orbit"] != data["orbit"]
+            run["orbit"] != asdict(cfg.orbit)
             or run["mission"] != asdict(cfg.mission)
             or run["model"] != model.IreneMissionErbModel.version
             or run["scale"] != scale
@@ -295,6 +303,28 @@ def compare_cases(data, paired=None):
     return results
 
 
+def fast_project(name, cache):
+    """Recompute the current engineering default, including both LEO selections."""
+    cfg, _, _ = _setup(name)
+    cfg = replace(
+        cfg, irene_fast=True, irene_full_mission=False, mission_grid_v3=True,
+        irene_fast_group=fast_irene_group(cfg.orbit),
+    )
+    with local_cache(cache), erb_workers(6):
+        run = model.IreneMissionErbModel().calculate(ErbModelInput(cfg))
+    metadata = dict(run.method_metadata)
+    spectra = {}
+    for product in run.products:
+        if product.kind.value not in ("maximum_flux", "mission_fluence"):
+            continue
+        s = product.spectrum
+        spectra.setdefault(s.particle.value, {"x": list(s.x)})[product.kind.value] = list(s.y)
+    case = dict(count=int(metadata["irene_selected_turns"]),
+                balanced=metadata["irene_turn_selection"], spectra=spectra)
+    return dict(name=name, group=cfg.irene_fast_group, metadata=metadata,
+                candidate_sha256=_signature(case), results=compare_designs(name, [case], (2,)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
@@ -306,8 +336,21 @@ def main():
     parser.add_argument(
         "--fresh", action="store_true", help="Recompute selected turns from the full pool."
     )
-    parser.add_argument("--count", type=int, choices=(128, 256, 512), default=128)
+    parser.add_argument("--count", type=int, choices=(128, 256, 512))
+    parser.add_argument("--fast-project", action="store_true", help="Check the current fast default.")
+    parser.add_argument("--cache-dir", type=Path, help="Trusted local cache for --fast-project.")
     args = parser.parse_args()
+    if args.fast_project:
+        if args.fresh or args.compare_only or args.count is not None or args.pair_archive:
+            parser.error("--fast-project selects the production design without overrides")
+        for name in args.orbit:
+            output = args.folder / f"{name}_fast.json"
+            if output.exists():
+                raise FileExistsError(output)
+            write_new_json_report(output, fast_project(name, args.cache_dir))
+        return
+    if args.cache_dir:
+        parser.error("--cache-dir requires --fast-project")
     paired = None
     pair_sha = None
     if args.pair_archive:
@@ -335,7 +378,7 @@ def main():
             continue
         if path.exists():
             raise FileExistsError(path)
-        result = experiment(name, args.fresh, args.count)
+        result = experiment(name, args.fresh, args.count or 128)
         write_new_json_report(path, dict(result, sha256=_signature(result)))
         print(path, "saved", flush=True)
 

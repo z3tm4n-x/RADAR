@@ -632,7 +632,7 @@ class IreneMissionErbModel(IreneErbModel):
         if config.irene_fast:
             from radar.erb.irene_fast import clip_brackets, combine_probes, representative_turns
 
-            sample = representative_turns(config.orbit, seconds)
+            sample = representative_turns(config.orbit, seconds, group=config.irene_fast_group)
 
         def checked() -> Iterator[tuple[Array, Array, Array]]:
             if sample is not None:
@@ -732,6 +732,8 @@ class IreneMissionErbModel(IreneErbModel):
             ("irene_track", "radius_dependent_cell_midpoints_node_0_deg"),
             ("irene_orbit_assumptions", "secular_motion_no_station_keeping"),
             ("irene_window", "representative_turns" if sample is not None else "full_mission"),
+            *((("irene_fast_group", str(config.irene_fast_group)),)
+              if config.irene_fast_group != 1 else ()),
             *((
                 ("irene_turn_selection", sample.method),
                 ("irene_selected_turns", str(len(sample.ids))),

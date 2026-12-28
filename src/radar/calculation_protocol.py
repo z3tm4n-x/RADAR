@@ -273,6 +273,8 @@ def calculation_protocol_entries(
         *((_entry("ЕРПЗ IRENE", "Охват времени Mean",
                   "быстрая оценка по выборке витков за САС; отклонение до 10% не гарантировано"),)
           if config.irene_fast else ()),
+        *((_entry("ЕРПЗ IRENE", "Исходных ячеек в интервале (до)", config.irene_fast_group),)
+          if config.irene_fast_group != 1 else ()),
         *((_entry("Параметры расчёта", "Сетки миссии",
                   "v3, СКЛ и ГКЛ — уровень 2; IRENE — выборка, уровень 1; вторичные протоны GL4"
                   if config.irene_fast else "v3, уровень 2; вторичные протоны GL4"),)

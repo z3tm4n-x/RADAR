@@ -331,6 +331,11 @@ class MethodologyConfig:
             raise ValueError(msg)
 
 
+def fast_irene_group(orbit: OrbitConfig) -> int:
+    """Parent time cells per estimate in newly created fast projects."""
+    return 2 if orbit.apogee_altitude_km < 2000 else 4
+
+
 @dataclass(frozen=True)
 class CalculationConfig:
     """Complete calculation configuration."""
@@ -349,6 +354,7 @@ class CalculationConfig:
     # Older projects did not opt into the refined source grids and GL4 transport.
     mission_grid_v3: bool = False
     irene_fast: bool = False
+    irene_fast_group: int = 1  # Previous projects used individual parent cells.
 
     @property
     def source_model_selection(self) -> SourceModelSelectionConfig:
@@ -365,6 +371,11 @@ class CalculationConfig:
             raise ValueError("irene_full_mission must be a boolean.")
         if type(self.irene_fast) is not bool:
             raise ValueError("irene_fast must be a boolean.")
+        if type(self.irene_fast_group) is not int or (
+            self.irene_fast_group != 1
+            and (not self.irene_fast or self.irene_fast_group != fast_irene_group(self.orbit))
+        ):
+            raise ValueError("Invalid irene_fast_group for the selected orbit or mode.")
         if self.irene_fast and (
             self.irene_full_mission or not self.mission_grid_v3
             or self.methodology.profile is not MethodologyProfile.OST_WITH_IRENE_ERB

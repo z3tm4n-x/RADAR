@@ -1,4 +1,4 @@
-"""Opt-in IRENE Mean estimate on representative turns, never an all-turn result."""
+"""IRENE Mean estimate on representative turns, separate from the all-turn mode."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ class TurnSample:
     membership: NDArray[np.int8] | None = None
 
 
-def representative_turns(orbit: OrbitConfig, seconds: float) -> TurnSample:
+def representative_turns(orbit: OrbitConfig, seconds: float, *, group: int = 1) -> TurnSample:
     period = _period(orbit)
     complete = floor(seconds / period)
     count = 512 if orbit.apogee_altitude_km < 2000 else 128
@@ -97,7 +97,13 @@ def representative_turns(orbit: OrbitConfig, seconds: float) -> TurnSample:
             )
             ids = union
             method = "paired_time_longitude_sobol_20261220"
+    if type(group) is not int or group not in (1, 2, 4):
+        raise ValueError("Invalid fast IRENE time grouping.")
     widths = cell_widths(orbit)
+    if group != 1:
+        # Regroup within a turn only. Include a short final group and
+        # recalculate its midpoint, never reuse the first parent's flux.
+        widths = np.add.reduceat(widths, np.arange(0, len(widths), group))
     step = period / int(widths.sum())
     dt = widths * step
     mid = ids[:, None] * period + (np.cumsum(dt) - dt / 2)

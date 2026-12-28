@@ -27,7 +27,8 @@ def test_model_choice_round_trip(tmp_path, capsys, mode, name, profile, model):
     cfg = project.calculation_config
     assert cfg.methodology.profile is profile
     assert profile in DEFAULT_CATIMA_PROFILES
-    assert cfg.irene_full_mission is (name == "AE9/AP9")
+    assert cfg.irene_fast is (name == "AE9/AP9")
+    assert not cfg.irene_full_mission
     assert type(build_pipeline_source_models(cfg).erb_model) is model
     selection = cfg.source_model_selection
     assert selection.sep_model_family is SourceModelFamily.OST_134_1044_2007
@@ -51,7 +52,7 @@ def test_legacy_commands_keep_their_implementation(tmp_path, legacy, profile, mo
     assert main(["init", str(path), *MISSION, "--profile", legacy]) == 0
     cfg = read_project_file(path).calculation_config
     assert cfg.methodology.profile is profile
-    assert not cfg.irene_full_mission
+    assert not cfg.irene_full_mission and not cfg.irene_fast
     assert type(build_pipeline_source_models(cfg).erb_model) is model
     if legacy == "ost":
         assert "AE8/AP8" not in calculation_protocol_text(cfg)
@@ -69,7 +70,7 @@ def test_only_two_public_choices_and_default(tmp_path, capsys):
     assert main(["init", str(path), *MISSION]) == 0
     cfg = read_project_file(path).calculation_config
     assert cfg.methodology.profile is MethodologyProfile.OST_WITH_IRENE_ERB
-    assert cfg.irene_full_mission
+    assert cfg.irene_fast and not cfg.irene_full_mission
 
 
 @pytest.mark.parametrize("mode", ["peak", "cumulative"])
@@ -80,12 +81,13 @@ def test_irene_window_from_new_project_survives_reload(tmp_path, capsys, mode, p
     assert main(["init", str(p), *MISSION, "--assessment-mode", mode, *args]) == 0
     created = capsys.readouterr().out
     cfg = read_project_file(p).calculation_config
-    assert cfg.irene_full_mission is not preview
+    assert cfg.irene_fast is not preview
+    assert not cfg.irene_full_mission
     expected = IreneErbModel if preview else IreneMissionErbModel
     assert type(build_pipeline_source_models(cfg).erb_model) is expected
     assert main(["show", str(p)]) == 0
     for text in (created, capsys.readouterr().out):
-        assert ("весь САС" in text) is not preview
+        assert ("Быстрая оценка IRENE" in text) is not preview
         assert ("первые 10 витков" in text) is preview
         assert ("Обзор IRENE" in text) is preview
         assert ("Пик ЕРПЗ" in text) == (mode == "peak")
@@ -99,6 +101,8 @@ def test_irene_window_from_new_project_survives_reload(tmp_path, capsys, mode, p
     ["--profile", "ost", "--erb-model", "AE9/AP9"],
     ["--irene-preview", "--irene-full-mission"],
     ["--irene-full-mission", "--irene-preview"],
+    ["--irene-fast", "--irene-full-mission"],
+    ["--irene-fast", "--irene-preview"],
 ])
 def test_unknown_or_conflicting_selection_does_not_create_project(tmp_path, args):
     path = tmp_path / "invalid.json"
@@ -174,7 +178,7 @@ def test_full_mission_is_explicit_and_survives_reload(tmp_path, capsys, mode):
     assert type(build_pipeline_source_models(legacy).erb_model) is IreneErbModel
 
 
-@pytest.mark.parametrize("flag", ["--irene-full-mission", "--irene-preview"])
+@pytest.mark.parametrize("flag", ["--irene-full-mission", "--irene-preview", "--irene-fast"])
 def test_irene_window_cannot_change_ap8_or_ost(tmp_path, flag):
     for key, choice in (("--erb-model", "AE8/AP8"), ("--profile", "ost")):
         p = tmp_path / "wrong.json"

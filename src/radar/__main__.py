@@ -21,6 +21,7 @@ from radar.core.profiles import (
 )
 from radar.core.project import (
     CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig, ShieldingConfig,
+    fast_irene_group,
 )
 from radar.erb.irbem import IrbemError
 from radar.erb.irene_cli import IreneError
@@ -158,11 +159,11 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     window = init_parser.add_mutually_exclusive_group()
     window.add_argument(
         "--irene-full-mission", action="store_true",
-        help="AE9/AP9: считать Mean за весь САС (по умолчанию, может занять несколько часов)",
+        help="AE9/AP9: подробно считать Mean на всех витках за САС (может занять несколько часов)",
     )
     window.add_argument(
         "--irene-fast", action="store_true",
-        help="AE9/AP9: быстрая оценка по выборке витков за САС; допуск 10%% не гарантирован",
+        help="AE9/AP9: выборка витков за САС (по умолчанию); допуск 10%% не гарантирован",
     )
     window.add_argument(
         "--irene-preview", action="store_true",
@@ -402,11 +403,10 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         profile = _LEGACY_PROFILES[args.profile[0]]
     if args.irene_preview and profile is not DEFAULT_ENGINEERING_PROFILE:
         raise ValueError("--irene-preview требует модель ЕРПЗ AE9/AP9.")
-    # Only new public IRENE projects default to the full mission. Do not
-    # reinterpret old --profile engineering commands or saved projects.
-    full_mission = args.irene_full_mission or (
+    # Apply the default only at creation, not to legacy --profile commands or saved projects.
+    fast = args.irene_fast or (
         profile is DEFAULT_ENGINEERING_PROFILE and not args.profile
-        and not args.irene_preview and not args.irene_fast
+        and not args.irene_preview and not args.irene_full_mission
     )
     return CalculationConfig(
         mission=MissionConfig(
@@ -421,8 +421,9 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         kp=args.kp,
         ost_erb_longitude_deg=args.ost_erb_longitude_deg,
         ost_erb_steps_per_orbit=args.ost_erb_steps_per_orbit,
-        irene_full_mission=full_mission,
-        irene_fast=args.irene_fast,
+        irene_full_mission=args.irene_full_mission,
+        irene_fast=fast,
+        irene_fast_group=fast_irene_group(orbit) if fast else 1,
         mission_grid_v3=not args.profile and not args.irene_preview,
         assessment_mode=assessment_mode,
         dose_quantity=dose_quantity,
@@ -552,7 +553,12 @@ def _print_irene_window(config: CalculationConfig) -> None:
     if config.methodology.profile is not DEFAULT_ENGINEERING_PROFILE:
         return
     if config.irene_fast:
-        print("Быстрая оценка IRENE: выборка витков за САС, не все витки.")
+        print("Быстрая оценка IRENE: выборка витков за САС.")
+        if config.assessment_mode is AssessmentMode.PEAK:
+            print("Пик ЕРПЗ: поканальные максимумы Mean по выборке и дополнительным пробам.")
+            print("Максимумы разных энергий могут приходиться на разные моменты.")
+        else:
+            print("Флюенс ЕРПЗ: взвешенная сумма за САС, включая неполный виток.")
         print("Ориентир 10% не гарантирован. Для проверки используйте --irene-full-mission.")
         return
     if config.irene_full_mission:

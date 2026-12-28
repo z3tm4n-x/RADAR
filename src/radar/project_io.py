@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from radar.calculation import execute_calculation
 from radar.pipelines.execution import MissionRun, resolve_mission
 from radar.core.profiles import DEFAULT_CATIMA_PROFILES, SourceModelFamily
-from radar.core.project import CalculationConfig
+from radar.core.project import CalculationConfig, fast_irene_group
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
 from radar.project_transport import ProjectHzeSelection
@@ -118,7 +118,11 @@ def calculate_project_file(
             raise ValueError("Переключение доступно для проектов миссии AE9/AP9.")
         if output_path is None or overwrite or Path(output_path).exists():
             raise ValueError("При смене точности IRENE нужен новый отдельный файл --output.")
-        config = replace(config, irene_fast=irene_fast, irene_full_mission=not irene_fast)
+        if config.irene_fast != irene_fast:
+            config = replace(
+                config, irene_fast=irene_fast, irene_full_mission=not irene_fast,
+                irene_fast_group=fast_irene_group(config.orbit) if irene_fast else 1,
+            )
     if saved is not None:
         if not (uses_catima and selected is None and saved == ProjectHzeSelection.default_catima()):
             saved.check_replay(selected)
