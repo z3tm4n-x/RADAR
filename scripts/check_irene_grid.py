@@ -27,6 +27,22 @@ from scripts.sample_irene_grid import OFFSET, SCHEMA, grid
 from scripts.stage45_erb_inputs import AP9_INDEX, ORBITS, OUTPUTS, _irene, _read
 
 
+def fast_acceptable(rows):
+    """Engineering-only 10% screen, independent of the strict convergence test."""
+    scored = False
+    for row in rows:
+        if row["zero_switches"] or row["integral_switch"]:
+            return False
+        if row["channels"] == row["both_zero"]:
+            continue
+        for field in ("integral_pct", "channel_pct"):
+            value = row[field]
+            if value is None or not 0 <= value <= 10:
+                return False
+        scored = True
+    return scored
+
+
 def _transport(src, depth, tables):
     if depth == 0:
         return {"incident": src}

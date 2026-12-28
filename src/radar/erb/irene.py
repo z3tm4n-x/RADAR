@@ -349,7 +349,7 @@ class IreneErbModel:
 
     def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
         config = model_input.config
-        if config.irene_full_mission:
+        if config.irene_full_mission or config.irene_fast:
             raise ValueError("Full mission requested; refusing the IRENE ten-orbit preview.")
         epoch = (date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days
         steps = self.steps_per_orbit
@@ -421,10 +421,12 @@ class IreneErbModel:
         extra: IreneSamples | Block | None = None,
         *,
         utc_offset_s: float = 1.0,
+        peak_candidates: int = 1,
     ) -> list[SpectrumProduct]:
         # The CLI supplied an omnidirectional value at every time. AdiabatOut
         # at a single pitch angle cannot mask those values or change time weights.
         mission = isinstance(data, _MissionIntegral)
+        fast = dict(parameters).get("irene_window") == "representative_turns"
         if isinstance(data, _MissionIntegral):
             n, positive = data.rows, data.diagnostics["lm_positive_90"]
             fluence, peak = data.fluence, data.peak
@@ -433,6 +435,11 @@ class IreneErbModel:
                 "IRENE Mean: full mission on the modelled orbit; time resolution and "
                 "physical accuracy not certified. Not an OST ERB product."
             ]
+            if fast:
+                reasons = [
+                    "IRENE Mean: representative turns only; 10% target not guaranteed. "
+                    "Not an OST ERB product."
+                ]
         else:
             n, positive = len(data.flux), int(data.positive_lm90.sum())
             mean = data.flux.mean(axis=0)
@@ -494,7 +501,7 @@ class IreneErbModel:
                     issues.append("Local and UTC day probes added; unresolved peaks are possible.")
                     sampling += (
                         ("irene_peak_method", "mission_midpoints_local_and_utc_brackets"),
-                        ("irene_peak_candidates_per_channel", "1"),
+                        ("irene_peak_candidates_per_channel", str(peak_candidates)),
                         ("irene_peak_subdivisions", str(_PEAK_SUBDIVISIONS)),
                         ("irene_peak_utc_offset_s", str(utc_offset_s)),
                         ("irene_peak_extra_samples", str(size)),
@@ -535,7 +542,7 @@ class IreneErbModel:
                     "fast_hmin_net.mat",
                 ),
                 transformation_name="irene_orbit_spectrum",
-                sampling_parameters=(*sampling, ("irene_operator", operator)),
+                sampling_parameters=(*sampling, ("irene_operator", "fast_" + operator if fast else operator)),
                 completeness=SpectrumCompleteness.INCOMPLETE,
                 incomplete_reasons=tuple(issues),
             )
@@ -547,7 +554,7 @@ class IreneErbModel:
 
 @dataclass(frozen=True)
 class IreneMissionErbModel(IreneErbModel):
-    """Mean maps over every modelled revolution, not a Monte Carlo extreme."""
+    """Mission Mean maps; only explicit fast projects may select a subset of turns."""
 
     block_rows: int = 10000
     scale: int = 1
@@ -571,8 +578,10 @@ class IreneMissionErbModel(IreneErbModel):
 
     def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
         config = model_input.config
-        if not config.irene_full_mission:
+        if not (config.irene_full_mission or config.irene_fast):
             raise ValueError("The IRENE full mission requires an explicit project selection.")
+        if config.irene_fast and (self.scale != 1 or self.replay is not None):
+            raise ValueError("Fast IRENE cannot replay or relabel an all-turn trajectory.")
 
         # Keep the optional mission module off the ten-orbit preview path.
         from radar.erb.irene_mission import Array, bisect_mission_block, mission_blocks
@@ -619,8 +628,23 @@ class IreneMissionErbModel(IreneErbModel):
             return parts
 
         durations: list[float] = []
+        sample = None
+        if config.irene_fast:
+            from radar.erb.irene_fast import clip_brackets, combine_probes, representative_turns
+
+            sample = representative_turns(config.orbit, seconds)
 
         def checked() -> Iterator[tuple[Array, Array, Array]]:
+            if sample is not None:
+                n = len(sample.times)
+                # Balance across up to three pairs even on shorter trajectories.
+                count = min(n, 3 * ceil(n / (3 * self.block_rows)))
+                for indices in np.array_split(np.arange(n), count):
+                    times = sample.times[indices]
+                    dt = sample.weights[indices]
+                    durations.append(float(dt.sum()))
+                    yield _positions_at_seconds(config.orbit, epoch, times), dt, times
+                return
             right = 0.0
             # GEO times are MJD doubles; tolerate only their conversion noise.
             tolerance = max(1e-5, abs(float(np.spacing(epoch + seconds / 86400))) * 86400 * 4)
@@ -653,7 +677,14 @@ class IreneMissionErbModel(IreneErbModel):
             p, dt, times = data
             return times, reduced(p, dt)
 
-        if replay is not None:
+        brackets = [a.brackets for a in accumulators]
+        if sample is not None and sample.membership is not None:
+            from radar.erb.irene_fast import paired_midpoints
+
+            brackets = paired_midpoints(
+                sample, config.orbit, epoch, self.block_rows, reduced, accumulators, limit, durations
+            )
+        elif replay is not None:
             for index, (p, dt, times) in enumerate(checked()):
                 replay.observe(index, p, dt, times, species[0][3], species[1][3])
         else:
@@ -663,16 +694,28 @@ class IreneMissionErbModel(IreneErbModel):
         elapsed = fsum(durations)
         if not isclose(elapsed, seconds, abs_tol=1e-6, rel_tol=1e-12):
             raise ValueError("IRENE mission weights do not cover the requested lifetime.")
+        if sample is not None and any(a.rows != len(sample.times) for a in accumulators):
+            raise ValueError("IRENE did not cover all selected midpoints.")
 
         # Near a UTC day change the native Mean output can jump even on GEO.
         # Evaluate both sides independently of quadrature, never adding time.
-        offset = 1.0 / self.scale
-        times = _mission_peak_times(seconds, [acc.brackets for _, _, _, acc in species], offset)
+        if sample is not None:
+            for bracket in brackets:
+                clip_brackets(bracket, period, seconds)
+        offset = 0.5 if sample is not None else 1.0 / self.scale
+        times = _mission_peak_times(seconds, brackets, offset)
         if replay is not None:
             replay.check_count(len(durations), len(times))
         positions = _positions_at_seconds(config.orbit, epoch, times)
         probes: tuple[Block | IreneSamples, ...]
-        if replay is None:
+        if sample is not None:
+            def probe_part(p: Array) -> tuple[Block, Block]:
+                return reduced(p, None)
+
+            chunks = iter(np.array_split(positions, min(3, len(positions))))
+            groups = list(ordered_pairs(probe_part, chunks, limit))
+            probes = tuple(combine_probes([g[i] for g in groups]) for i in range(2))
+        elif replay is None:
             probes = reduced(positions, None)
         else:
             samples_pair = run_pair(positions)
@@ -688,7 +731,15 @@ class IreneMissionErbModel(IreneErbModel):
             ("irene_epoch_mjd", str(epoch)),
             ("irene_track", "radius_dependent_cell_midpoints_node_0_deg"),
             ("irene_orbit_assumptions", "secular_motion_no_station_keeping"),
-            ("irene_window", "full_mission"),
+            ("irene_window", "representative_turns" if sample is not None else "full_mission"),
+            *((
+                ("irene_turn_selection", sample.method),
+                ("irene_selected_turns", str(len(sample.ids))),
+                ("irene_selected_indices_zero_based", ",".join(map(str, sample.ids))),
+                ("irene_peak_hash_format", "sha256_of_ordered_block_digests"),
+                ("irene_fast_target_pct", "10"),
+                ("irene_fast_verified_for_project", "false"),
+            ) if sample is not None else ()),
             ("irene_window_seconds", str(seconds)),
             ("irene_complete_turns", str(complete)),
             ("irene_tail_seconds", str(seconds - complete * period)),
@@ -720,12 +771,13 @@ class IreneMissionErbModel(IreneErbModel):
                 *((f"irene_{key}", str(value)) for key, value in acc.diagnostics.items()),
                 ("irene_sha256_of_flux_file_digests", acc.flux_files.hexdigest()),
                 ("irene_sha256_of_adiabat_file_digests", acc.adiabat_files.hexdigest()),
-                _transport_parameter(particle, fallback=self.scale == 2),
+                _transport_parameter(particle, fallback=self.scale == 2 or config.irene_fast),
             )
             metadata.extend((f"{name}_{key}", val) for key, val in support)
             products.extend(
                 self._products(
                     particle, name, grid, acc, seconds, common + support, extra, utc_offset_s=offset,
+                    peak_candidates=len(brackets) // len(accumulators),
                 )
             )
         return ErbModelResult(

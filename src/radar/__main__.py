@@ -161,6 +161,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="AE9/AP9: считать Mean за весь САС (по умолчанию, может занять несколько часов)",
     )
     window.add_argument(
+        "--irene-fast", action="store_true",
+        help="AE9/AP9: быстрая оценка по выборке витков за САС; допуск 10%% не гарантирован",
+    )
+    window.add_argument(
         "--irene-preview", action="store_true",
         help="AE9/AP9: только обзор первых 10 витков, не полный расчёт миссии",
     )
@@ -275,6 +279,11 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
 
     run_parser.add_argument("--cache-dir", type=Path, help="доверенная локальная папка для повторного расчёта")
+    precision = run_parser.add_mutually_exclusive_group()
+    precision.add_argument("--irene-fast", action="store_const", const=True, dest="irene_fast",
+                           help="быстрая оценка AE9/AP9 в новом --output")
+    precision.add_argument("--irene-full-mission", action="store_const", const=False, dest="irene_fast",
+                           help="подробный расчёт AE9/AP9 на всех витках в новом --output")
     run_parser.add_argument("--workers", type=int, choices=range(1, 7), help=(
         "AE8/AP8 и IRENE Mean за весь САС: лимит процессов, 1 — последовательно, по умолчанию до 6"
     ))
@@ -396,7 +405,8 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
     # Only new public IRENE projects default to the full mission. Do not
     # reinterpret old --profile engineering commands or saved projects.
     full_mission = args.irene_full_mission or (
-        profile is DEFAULT_ENGINEERING_PROFILE and not args.profile and not args.irene_preview
+        profile is DEFAULT_ENGINEERING_PROFILE and not args.profile
+        and not args.irene_preview and not args.irene_fast
     )
     return CalculationConfig(
         mission=MissionConfig(
@@ -412,6 +422,7 @@ def _calculation_config_from_init_args(args: argparse.Namespace) -> CalculationC
         ost_erb_longitude_deg=args.ost_erb_longitude_deg,
         ost_erb_steps_per_orbit=args.ost_erb_steps_per_orbit,
         irene_full_mission=full_mission,
+        irene_fast=args.irene_fast,
         mission_grid_v3=not args.profile and not args.irene_preview,
         assessment_mode=assessment_mode,
         dose_quantity=dose_quantity,
@@ -460,7 +471,13 @@ def _run_project(args: argparse.Namespace) -> int:
             raise ValueError("--sphere-secondaries требует новый отдельный файл --output.")
     if args.irene_blocks is not None and args.mission_gl4 is None and not args.sphere_secondaries:
         raise ValueError("--irene-blocks требует --mission-gl4 или --sphere-secondaries.")
-    if args.mission_gl4 is not None or args.sphere_secondaries:
+    if args.irene_fast is not None:
+        if args.mission_gl4 is not None or args.sphere_secondaries or args.catima_hze_bundle is not None:
+            raise ValueError("Смену точности IRENE нельзя совмещать с заменой расчётных таблиц.")
+        project_file = calculate_project_file(
+            args.input, output_path=args.output, irene_fast=args.irene_fast,
+        )
+    elif args.mission_gl4 is not None or args.sphere_secondaries:
         replay = None
         if args.irene_blocks is not None:
             from radar.erb.irene_replay import IreneBlockReplay
@@ -533,6 +550,10 @@ def _print_ost_erb_coverage(project_file: ProjectFile) -> None:
 
 def _print_irene_window(config: CalculationConfig) -> None:
     if config.methodology.profile is not DEFAULT_ENGINEERING_PROFILE:
+        return
+    if config.irene_fast:
+        print("Быстрая оценка IRENE: выборка витков за САС, не все витки.")
+        print("Ориентир 10% не гарантирован. Для проверки используйте --irene-full-mission.")
         return
     if config.irene_full_mission:
         if config.assessment_mode is AssessmentMode.PEAK:

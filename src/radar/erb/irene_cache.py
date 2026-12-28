@@ -85,6 +85,11 @@ class Block:
         if self.fluence is not None:
             channels = np.flatnonzero(self.peak > acc.peak)
             acc.brackets.update(times, channels, np.asarray(self.argmax, dtype=np.intp)[channels])
+        self.add_values(acc)
+
+    def add_values(self, acc: _MissionIntegral) -> None:
+        """Merge a block once; paired subsets track their peak locations separately."""
+        if self.fluence is not None:
             acc.fluence += self.fluence
             acc.rows += self.size
             acc.diagnostics.update(self.counts)

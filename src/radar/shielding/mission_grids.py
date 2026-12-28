@@ -76,7 +76,9 @@ def mission_source_models(
         MethodologyProfile.OST_WITH_IRENE_ERB,
     ):
         raise ValueError("Mission grids require OST sources with McIlwain or full-mission IRENE.")
-    if profile is MethodologyProfile.OST_WITH_IRENE_ERB and not config.irene_full_mission:
+    if profile is MethodologyProfile.OST_WITH_IRENE_ERB and not (
+        config.irene_full_mission or config.irene_fast
+    ):
         raise ValueError("The IRENE mission grid requires --irene-full-mission, not ten orbits.")
     if replay is not None and profile is not MethodologyProfile.OST_WITH_IRENE_ERB:
         raise ValueError("Block replay requires the IRENE profile.")
@@ -105,5 +107,5 @@ def mission_source_models(
     else:
         if not isinstance(erb, IreneMissionErbModel):
             raise ValueError("Expected the full-mission IRENE model.")
-        erb = replace(erb, scale=2, replay=replay)
+        erb = replace(erb, scale=1 if config.irene_fast else 2, replay=replay)
     return sep, replace(gcr, lag_boundary_grid=True), erb

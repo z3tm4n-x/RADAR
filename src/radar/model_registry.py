@@ -402,7 +402,7 @@ def source_model_instances_for_config(
         gcr_kwargs=gcr_kwargs,
         erb_kwargs=erb_kwargs,
     )
-    if config.irene_full_mission:
+    if config.irene_full_mission or config.irene_fast:
         from radar.erb.irene import IreneMissionErbModel
 
         erb = IreneMissionErbModel()

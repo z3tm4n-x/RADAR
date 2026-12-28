@@ -33,6 +33,7 @@
 | Параметр `init` | Что рассчитывается | Требуется локально |
 |---|---|---|
 | `--erb-model AE9/AP9` (по умолчанию) | IRENE Mean за весь САС | IRENE 1.58.001 |
+| `--erb-model AE9/AP9 --irene-fast` | Быстрая оценка по выборке витков за САС | IRENE 1.58.001 |
 | `--erb-model AE9/AP9 --irene-preview` | Предварительная оценка по первым 10 виткам | IRENE 1.58.001 |
 | `--erb-model AE8/AP8` | Четыре исходные карты RADBELT, L Мак-Илвейна, JC60 и GSFC 12/66 | SpacePy 0.8.0 с IRBEM |
 
@@ -237,11 +238,28 @@ python -m radar show leo-result.radar.json
 Уже сохранённый профиль при запуске не меняется. Если локальный комплект
 не прошёл проверку, расчёт прекращается. Для `--erb-model AE8/AP8` IRENE не нужна.
 
-**Охват времени IRENE Mean выбирается при создании проекта.** В примере
+**Охват времени IRENE Mean.** В примере
 выше по умолчанию [рассчитываются все витки за САС](validation/irene_engineering.md#mean-full-mission).
 Это можно указать явно: `--irene-full-mission`. Для предварительного обзора
 создайте другой проект с `--irene-preview`. Эти флаги взаимоисключающие
 и применимы только к AE9/AP9.
+
+Для ускоренной инженерной оценки выбирайте `--irene-fast` при создании
+проекта. При запуске проекта миссии AE9/AP9 можно явно сменить точность
+через `run` с обязательным новым файлом `--output`. Без флага сохраняется
+записанный вариант. Старые проекты обзора и AE8/AP8 так не переключаются.
+
+```powershell
+python -m radar init geo-fast.json --irene-fast --launch-year 2026 --lifetime-years 5 --assessment-mode peak
+python -m radar run geo-fast.json --output geo-estimate.json --cache-dir cache-geo
+python -m radar run geo-estimate.json --irene-full-mission --output geo-detailed.json --cache-dir cache-geo
+```
+
+Это выборка за весь срок, не обзор первых десяти витков. Время, число
+витков и долготная геометрия влияют на точность. Цель **до 10%** —
+критерий [сопоставления с подробным расчётом](validation/performance_49.md#fast-irene),
+не гарантия произвольному проекту. Для проверки конкретной миссии
+запустите подробный вариант. Оба расчёта инженерные, не нормативные.
 
 ```powershell
 python -m radar init leo-preview.json --irene-preview --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode Флюенс

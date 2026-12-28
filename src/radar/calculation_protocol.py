@@ -270,7 +270,12 @@ def calculation_protocol_entries(
           if config.ost_erb_longitude_deg is not None else ()),
         *((_entry("ЕРПЗ IRENE", "Охват времени Mean", "весь САС, включая неполный виток"),)
           if config.irene_full_mission else ()),
-        *((_entry("Параметры расчёта", "Сетки миссии", "v3, уровень 2; вторичные протоны GL4"),)
+        *((_entry("ЕРПЗ IRENE", "Охват времени Mean",
+                  "быстрая оценка по выборке витков за САС; отклонение до 10% не гарантировано"),)
+          if config.irene_fast else ()),
+        *((_entry("Параметры расчёта", "Сетки миссии",
+                  "v3, СКЛ и ГКЛ — уровень 2; IRENE — выборка, уровень 1; вторичные протоны GL4"
+                  if config.irene_fast else "v3, уровень 2; вторичные протоны GL4"),)
           if config.mission_grid_v3 else ()),
         _entry("Параметры расчёта", "Kp", config.kp),
         _entry(

@@ -10,18 +10,17 @@ from pathlib import Path
 from time import monotonic
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from radar.erb import irene as model
 from radar.erb.irene_cli import run_irene
 from radar.erb.irene_io import read_irene_samples
 from radar.erb.irene_mission import cell_widths, turn_design
-from radar.geomagnetic.ost_orbit import OST_EARTH_ROTATION_RATE_RAD_S, _orbit_motion
+from radar.erb.irene_fast import select
 from radar.report_io import write_new_json_report
 from radar.shielding.mission_local import LocalMissionGL4
 from radar.shielding.resources import load_normative_shielding_tables
 from scripts.check_irene_full import SPECIES, _setup, _signature
-from scripts.check_irene_grid import compare_spectra
+from scripts.check_irene_grid import compare_spectra, fast_acceptable
 from scripts.check_irene_mean_al import _sources
 from scripts.sample_irene_grid import OFFSET
 from scripts.stage45_erb_inputs import AP9_INDEX, OUTPUTS, ORBITS, _irene, _read
@@ -41,39 +40,6 @@ def schedule(orbit, duration):
     dt = np.minimum(widths * step, duration - tail)
     valid = dt > 0
     return ids, widths * step, tail[valid] + dt[valid] / 2, dt[valid]
-
-
-def select(orbit, ids, count, balanced):
-    """Choose one turn per time stratum. Never consult flux or dense winners."""
-    if not 0 < count <= len(ids):
-        raise ValueError("Invalid sample size.")
-    if not balanced:
-        return np.argsort(ids[:count])
-    # Circular inclined: longitude of the ascending node nearest each
-    # nominal turn start. Elliptical: longitude at perigee (argument drifts).
-    motion = _orbit_motion(orbit)
-    times = ids * motion.orbital_period_s
-    if motion.eccentricity == 0 and orbit.inclination_deg != 0:
-        u = np.deg2rad(orbit.argument_of_perigee_deg) + times * motion.perigee_precession_rad_s
-        times = times - ((u + np.pi) % (2 * np.pi) - np.pi) / (
-            motion.mean_motion_rad_s + motion.perigee_precession_rad_s
-        )
-        longitude = times * (motion.node_precession_rad_s - OST_EARTH_ROTATION_RATE_RAD_S)
-    else:
-        pos = model._positions_at_seconds(orbit, 0, np.sort(times))
-        longitude = np.arctan2(pos[:, 2], pos[:, 1])[np.argsort(np.argsort(times))]
-    order = np.argsort(ids)
-    # Unequal strata differ by one turn. Pad each short group with its own
-    # last candidate to make a rectangular assignment, never an adjacent turn.
-    starts = np.arange(count + 1) * len(ids) // count
-    columns = np.arange(np.diff(starts).max())
-    groups = order[np.minimum(starts[:-1, None] + columns, starts[1:, None] - 1)]
-    # Minimum quadratic angular discrepancy to equally spaced longitude targets.
-    targets = (np.arange(count) + 0.5) / count
-    delta = (longitude[groups, None] / (2 * np.pi) - targets + 0.5) % 1 - 0.5
-    costs = delta**2
-    row, col = linear_sum_assignment(costs.min(axis=1))
-    return groups[row, costs[row, :, col].argmin(axis=1)]
 
 
 def archived(name, orbit, epoch, ids):
@@ -148,7 +114,7 @@ def reduce_turns(values, dt, ids, period, seconds, tail, tail_dt, tail_flux):
     return fluence, peak, brackets.instants(seconds)
 
 
-def designs_for(name, orbit, seconds, ids, fresh):
+def designs_for(name, orbit, seconds, ids, fresh, count=128):
     if not fresh:
         return ids, {
             (n, b): select(orbit, ids, n, b)
@@ -157,20 +123,20 @@ def designs_for(name, orbit, seconds, ids, fresh):
             if n < 512 or not b
         }
     if name == "GEO":
-        chosen = np.sort(ids[:128])
+        chosen = np.sort(ids[:count])
     else:
         pool = np.arange(floor(seconds / model._period(orbit)))
-        chosen = pool[select(orbit, pool, 128, True)]
-    return chosen, {(128, name != "GEO"): np.arange(128)}
+        chosen = pool[select(orbit, pool, count, True)]
+    return chosen, {(count, name != "GEO"): np.arange(count)}
 
 
-def experiment(name, fresh=False):
+def experiment(name, fresh=False, count=128):
     start = monotonic()
     cfg, epoch, seconds = _setup(name)
     orbit = cfg.orbit
     period = model._period(orbit)
     ids, dt, tail, tail_dt = schedule(orbit, seconds)
-    ids, designs = designs_for(name, orbit, seconds, ids, fresh)
+    ids, designs = designs_for(name, orbit, seconds, ids, fresh, count)
     if fresh:
         times = ids[:, None] * period + (np.cumsum(dt) - dt / 2)
         print(name, "native rows", times.size + len(tail), flush=True)
@@ -236,13 +202,15 @@ def experiment(name, fresh=False):
     )
 
 
-def compare_cases(data):
+def validated_cases(data):
     name = data["name"]
     cfg, epoch, seconds = _setup(name)
     if data["orbit"] != asdict(cfg.orbit) or data["seconds"] != seconds or data["epoch"] != epoch:
         raise ValueError("Mission mismatch")
     ids, dt, tail, _ = schedule(cfg.orbit, seconds)
-    ids, designs = designs_for(name, cfg.orbit, seconds, ids, data["archive_sha256"] is None)
+    ids, designs = designs_for(
+        name, cfg.orbit, seconds, ids, data["archive_sha256"] is None, data["cases"][0]["count"]
+    )
     for (count, balanced), case in zip(designs, data["cases"], strict=True):
         if (
             case["count"] != count
@@ -254,6 +222,34 @@ def compare_cases(data):
             or case["probes"] < len(model._utc_peak_times(seconds, OFFSET))
         ):
             raise ValueError("Unexpected selection, weights grid or probe count.")
+    return data["cases"]
+
+
+def paired_case(fresh, archived_data):
+    """Independent check of the LEO estimator: two complete estimates, equal weight."""
+    if fresh["name"] != "LEO" or archived_data["name"] != "LEO":
+        raise ValueError("Expected LEO studies.")
+    (a,) = validated_cases(fresh)
+    b = validated_cases(archived_data)[-1]
+    if a["count"] != 512 or b["count"] != 512 or not a["balanced"] or b["balanced"]:
+        raise ValueError("Expected two different 512-turn designs.")
+    spectra = {}
+    for key in SPECIES:
+        x, y = a["spectra"][key], b["spectra"][key]
+        if x["x"] != y["x"]:
+            raise ValueError("Mismatched paired energy grid.")
+        spectra[key] = dict(
+            x=x["x"],
+            maximum_flux=np.maximum(x["maximum_flux"], y["maximum_flux"]).tolist(),
+            mission_fluence=np.mean([x["mission_fluence"], y["mission_fluence"]], axis=0).tolist(),
+        )
+    return dict(count=len(set(a["turns"]) | set(b["turns"])), balanced="paired", spectra=spectra)
+
+
+def compare_cases(data, paired=None):
+    name = data["name"]
+    cfg, _, seconds = _setup(name)
+    cases = validated_cases(data) if paired is None else [paired_case(data, paired)]
     tables = replace(
         load_normative_shielding_tables(include_hze=False),
         mission_gl4=LocalMissionGL4.for_config(cfg),
@@ -273,8 +269,12 @@ def compare_cases(data):
         ):
             raise ValueError("Invalid reference")
         ref = _sources(name, run["spectra"])
-        for case in data["cases"]:
+        for case in cases:
             stats = compare_spectra(dict(seconds=seconds, spectra=case["spectra"]), ref, tables)
+            stats["within_fast_target"] = {
+                kind: fast_acceptable([r for r in stats["comparisons"] if r["kind"] == kind])
+                for kind in stats["by_mode"]
+            }
             results.append(
                 dict(
                     reference_scale=scale,
@@ -301,9 +301,22 @@ def main():
     parser.add_argument("--orbit", nargs="+", choices=ORBITS, default=ORBITS)
     parser.add_argument("--compare-only", action="store_true")
     parser.add_argument(
-        "--fresh", action="store_true", help="Recompute 128 turns from the full pool."
+        "--pair-archive", type=Path, help="LEO_turns.json from the archive comparison."
     )
+    parser.add_argument(
+        "--fresh", action="store_true", help="Recompute selected turns from the full pool."
+    )
+    parser.add_argument("--count", type=int, choices=(128, 256, 512), default=128)
     args = parser.parse_args()
+    paired = None
+    pair_sha = None
+    if args.pair_archive:
+        if not args.compare_only or args.orbit != ["LEO"]:
+            parser.error("--pair-archive requires --compare-only --orbit LEO")
+        paired = json.loads(args.pair_archive.read_bytes())
+        pair_sha = paired.pop("sha256")
+        if _signature(paired) != pair_sha:
+            raise ValueError("Invalid archive digest")
     for name in args.orbit:
         path = args.folder / f"{name}_turns.json"
         if args.compare_only:
@@ -312,13 +325,17 @@ def main():
             if _signature(data) != signature or data["name"] != name:
                 raise ValueError("Incompatible orbit sample")
             write_new_json_report(
-                args.folder / f"{name}_comparison.json",
-                dict(sha256_of_input=signature, results=compare_cases(data)),
+                args.folder / (f"{name}_paired.json" if paired else f"{name}_comparison.json"),
+                dict(
+                    sha256_of_input=signature,
+                    paired_sha256=pair_sha,
+                    results=compare_cases(data, paired),
+                ),
             )
             continue
         if path.exists():
             raise FileExistsError(path)
-        result = experiment(name, args.fresh)
+        result = experiment(name, args.fresh, args.count)
         write_new_json_report(path, dict(result, sha256=_signature(result)))
         print(path, "saved", flush=True)
 

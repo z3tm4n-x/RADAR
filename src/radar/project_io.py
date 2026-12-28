@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 import os
 from os import PathLike
@@ -99,6 +100,7 @@ def calculate_project_file(
     created_at: datetime | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionRun | None = None,
+    irene_fast: bool | None = None,
 ) -> ProjectFile:
     """Read a RADAR project file, execute calculation and save the result."""
 
@@ -108,6 +110,15 @@ def calculate_project_file(
     saved = source_project_file.hze_transport
     uses_catima = source_project_file.calculation_config.methodology.profile in DEFAULT_CATIMA_PROFILES
     overwrite = output_path is None or Path(input_path).resolve() == Path(output_path).resolve()
+    config = source_project_file.calculation_config
+    if irene_fast is not None:
+        if type(irene_fast) is not bool or not config.mission_grid_v3 or not (
+            config.irene_fast or config.irene_full_mission
+        ):
+            raise ValueError("Переключение доступно для проектов миссии AE9/AP9.")
+        if output_path is None or overwrite or Path(output_path).exists():
+            raise ValueError("При смене точности IRENE нужен новый отдельный файл --output.")
+        config = replace(config, irene_fast=irene_fast, irene_full_mission=not irene_fast)
     if saved is not None:
         if not (uses_catima and selected is None and saved == ProjectHzeSelection.default_catima()):
             saved.check_replay(selected)
@@ -161,7 +172,7 @@ def calculate_project_file(
 
     return calculate_and_save_project_file(
         path=output_path or input_path,
-        calculation_config=source_project_file.calculation_config,
+        calculation_config=config,
         created_at=timestamp,
         hze_transport=hze_transport,
         mission=mission,

@@ -113,6 +113,7 @@ def calculation_config_snapshot(config: CalculationConfig) -> dict[str, object]:
         ),
         "kp": config.kp,
         **({"irene_full_mission": True} if config.irene_full_mission else {}),
+        **({"irene_fast": True} if config.irene_fast else {}),
         **({"mission_grid_v3": True} if config.mission_grid_v3 else {}),
         **({"ost_erb_longitude_deg": config.ost_erb_longitude_deg}
            if config.ost_erb_longitude_deg is not None else {}),
@@ -433,6 +434,7 @@ def calculation_config_from_snapshot(data: Mapping[str, object]) -> CalculationC
         kp=_required_int(data, "kp"),
         irene_full_mission=(_required_bool(data, "irene_full_mission")
                             if "irene_full_mission" in data else False),
+        irene_fast=(_required_bool(data, "irene_fast") if "irene_fast" in data else False),
         mission_grid_v3=(_required_bool(data, "mission_grid_v3")
                          if "mission_grid_v3" in data else False),
         ost_erb_longitude_deg=(_required_float(data, "ost_erb_longitude_deg")

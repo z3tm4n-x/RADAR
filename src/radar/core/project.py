@@ -348,6 +348,7 @@ class CalculationConfig:
     irene_full_mission: bool = False
     # Older projects did not opt into the refined source grids and GL4 transport.
     mission_grid_v3: bool = False
+    irene_fast: bool = False
 
     @property
     def source_model_selection(self) -> SourceModelSelectionConfig:
@@ -362,6 +363,13 @@ class CalculationConfig:
 
         if type(self.irene_full_mission) is not bool:
             raise ValueError("irene_full_mission must be a boolean.")
+        if type(self.irene_fast) is not bool:
+            raise ValueError("irene_fast must be a boolean.")
+        if self.irene_fast and (
+            self.irene_full_mission or not self.mission_grid_v3
+            or self.methodology.profile is not MethodologyProfile.OST_WITH_IRENE_ERB
+        ):
+            raise ValueError("--irene-fast требует отдельный проект AE9/AP9 с сеткой миссии.")
         if (self.irene_full_mission
                 and self.source_model_selection.erb_model_family is not SourceModelFamily.IRENE_AE9_AP9):
             raise ValueError("--irene-full-mission требует модель ЕРПЗ AE9/AP9.")
@@ -374,7 +382,7 @@ class CalculationConfig:
             ):
                 raise ValueError("mission_grid_v3 требует AE8/AP8 Мак-Илвейна или AE9/AP9.")
             if (self.methodology.profile is MethodologyProfile.OST_WITH_IRENE_ERB
-                    and not self.irene_full_mission):
+                    and not (self.irene_full_mission or self.irene_fast)):
                 raise ValueError("mission_grid_v3 для AE9/AP9 требует --irene-full-mission.")
         if self.ost_erb_longitude_deg is not None:
             if self.source_model_selection.erb_model_family is not SourceModelFamily.OST_134_1044_2007:

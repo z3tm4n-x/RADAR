@@ -83,6 +83,9 @@ def _trace_qualifier(metadata: Mapping[str, str]) -> str:
         return " (только вклад участков с данными по Е.3)"
     if "irene_operator" in metadata:
         note = {
+            "fast_mission_time_weighted_mean": "быстрая оценка среднего Mean по выборке витков",
+            "fast_mission_sampled_mean_map_envelope": "быстрая оценка поканальных максимумов Mean по выборке витков",
+            "fast_mission_flux_time_integral": "быстрая оценка флюенса за САС по выборке витков",
             "mission_time_weighted_mean": "среднее Mean по времени за весь САС",
             "mission_sampled_mean_map_envelope": (
                 "поканальные максимумы Mean по сетке за весь САС, не одновременный спектр"
@@ -93,6 +96,8 @@ def _trace_qualifier(metadata: Mapping[str, str]) -> str:
                 "экстраполяция первых 10 витков на САС, представительность не подтверждена"
             ),
         }.get(metadata["irene_operator"], "среднее за первые 10 витков")
+        if metadata.get("irene_window") == "representative_turns":
+            note += f" ({metadata['irene_selected_turns']} из {metadata['irene_complete_turns']})"
         total = metadata["irene_total_samples"]
         if "irene_flux_samples" in metadata:
             count = metadata["irene_flux_samples"]
@@ -292,7 +297,7 @@ def erb_proton_let_output_table(
     )
     support = _orbit_support(result.total)
     if ("appendix_e_support" in support or "radbelt_map_support" in support
-            or support.get("irene_window") == "full_mission"):
+            or support.get("irene_window") in ("full_mission", "representative_turns")):
         return replace(table, title=table.title + _trace_qualifier(support))
     return table
 
