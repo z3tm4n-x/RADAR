@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
+from functools import cached_property
 import math
 from typing import Iterable
 
@@ -80,6 +82,55 @@ class RadbeltAscMap:
     def trara2_scaled_log_integral(self, *, start: int, il: int, ib: int) -> float:
         return self._trara2(start=start, il=il, ib=ib)[0]
 
+    @cached_property
+    def _row_index(self) -> dict[int, tuple[tuple[int, ...], tuple[int, ...]]]:
+        """Locate the first row strictly above IL without changing the map order.
+
+        One AE8MIN block contains 5647 followed by 5040. A direct binary
+        search in those rows is wrong. The first prefix maximum above IL
+        is exactly the first original row above IL, even at a reversal.
+        """
+        result = {}
+        data = self.map_values
+        block = 0
+        while block < len(data) and data[block] > 2:
+            begin, end = block + 2, block + data[block]
+            if end > len(data):
+                break
+            i = begin
+            peaks: list[int] = []
+            offsets: list[int] = []
+            while i + 1 < end and data[i] >= 2:
+                shell = data[i + 1]
+                peaks.append(max(peaks[-1], shell) if peaks else shell)
+                offsets.append(i - begin)
+                i += data[i]
+            if i == end and peaks:
+                result[begin + 1] = tuple(peaks), tuple(offsets)
+            block = end
+        return result
+
+    def _bracket(self, start: int, il: int) -> tuple[int, int, int, int]:
+        rows = self._row_index.get(start)
+        if rows is not None:
+            peaks, offsets = rows
+            j = bisect_right(peaks, il)
+            if j < len(offsets):
+                i1, i2 = offsets[j - 1] if j else 0, offsets[j]
+                return i1, i2, self._m(start, i1 + 1) if j else 0, self._m(start, i2 + 1)
+        return self._scan_bracket(start, il)
+
+    def _scan_bracket(self, start: int, il: int) -> tuple[int, int, int, int]:
+        i1 = i2 = l1 = 0
+        while True:
+            l2 = self._m(start, i2 + 1)
+            if self._m(start, i2 + 2) > il:
+                return i1, i2, l1, l2
+            if l2 <= 0:
+                raise ValueError("Invalid RADBELT row length.")
+            i1, l1 = i2, l2
+            i2 += l2
+
     def _trara2(self, *, start: int, il: int, ib: int) -> tuple[float, int]:
         """Evaluate the translated RADBELT TRARA2 helper.
 
@@ -91,17 +142,7 @@ class RadbeltAscMap:
         fnl = float(il)
         fnb = float(ib)
         itime = 0
-        i2 = 0
-        i1 = 0
-        l1 = 0
-
-        while True:
-            l2 = self._m(start, i2 + 1)
-            if self._m(start, i2 + 2) > il:
-                break
-            i1 = i2
-            l1 = l2
-            i2 += l2
+        i1, i2, l1, l2 = self._bracket(start, il)
 
         if (l1 < 4) and (l2 < 4):
             return 0.0, EMPTY_ROWS

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from math import floor
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
@@ -694,6 +695,15 @@ def ost_gcr_delay_months_for_timeline_energy(
     wolf_for_tau = solar_activity.wolf_number_at_mission_month_coordinate(
         month_coordinate - OST_GCR_TAU_WOLF_LAG_MONTHS,
     )
+    return _energy_delay(energy_mev_per_nucleon, mass_to_charge, wolf_for_tau,
+                         solar_activity.wolf_min, solar_activity.wolf_max, point.cycle_number)
+
+
+@lru_cache(maxsize=65536, typed=True)
+def _energy_delay(energy_mev_per_nucleon: float, mass_to_charge: float, wolf_for_tau: float,
+                  wolf_min: float, wolf_max: float, cycle_number: int) -> float:
+    # The same delay can recur across months. Never cache the shifted
+    # coordinate: its floor must be evaluated anew on each side of a jump.
     rigidity_gv = gcr_rigidity_gv_from_mev_per_nucleon(
         kinetic_energy_mev_per_nucleon=energy_mev_per_nucleon,
         mass_to_charge=mass_to_charge,
@@ -701,9 +711,9 @@ def ost_gcr_delay_months_for_timeline_energy(
     return ost_gcr_delay_months(
         rigidity_gv=rigidity_gv,
         wolf_for_tau=wolf_for_tau,
-        wolf_min=solar_activity.wolf_min,
-        wolf_max=solar_activity.wolf_max,
-        cycle_number=point.cycle_number,
+        wolf_min=wolf_min,
+        wolf_max=wolf_max,
+        cycle_number=cycle_number,
     )
 
 
@@ -727,13 +737,20 @@ def ost_gcr_solar_state_for_timeline_energy(
     wolf_lagged = solar_activity.wolf_number_at_mission_month_coordinate(
         month_coordinate - delay_months,
     )
+    return _state_for_wolves(point.wolf_number, wolf_lagged, solar_activity.wolf_min,
+                             solar_activity.wolf_max, point.cycle_number, point.after_polarity_reversal)
+
+
+@lru_cache(maxsize=512, typed=True)
+def _state_for_wolves(wolf_current: float, wolf_lagged: float, wolf_min: float, wolf_max: float,
+                      cycle_number: int, after_polarity_reversal: bool) -> OstGcrSolarState:
     return OstGcrSolarState(
-        wolf_current=point.wolf_number,
+        wolf_current=wolf_current,
         wolf_lagged=wolf_lagged,
-        wolf_min=solar_activity.wolf_min,
-        wolf_max=solar_activity.wolf_max,
-        cycle_number=point.cycle_number,
-        after_polarity_reversal=point.after_polarity_reversal,
+        wolf_min=wolf_min,
+        wolf_max=wolf_max,
+        cycle_number=cycle_number,
+        after_polarity_reversal=after_polarity_reversal,
     )
 
 

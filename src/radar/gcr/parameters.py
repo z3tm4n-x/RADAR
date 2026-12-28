@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import exp, isfinite, sqrt
 from typing import Final
 
@@ -283,6 +284,12 @@ def get_gost_gcr_ion_parameters() -> dict[str, GcrIonParameters]:
 def get_ost_gcr_ion_parameters() -> dict[str, GcrIonParameters]:
     """Return main GCR ion parameters from OST 134-1044-2007 Appendix V.1."""
 
+    # One immutable set of rows, but a fresh mutable mapping for each caller.
+    return _ost_ion_rows().copy()
+
+
+@lru_cache(maxsize=1)
+def _ost_ion_rows() -> dict[str, GcrIonParameters]:
     result: dict[str, GcrIonParameters] = {}
 
     for symbol, z, mass_number, c_value in _GCR_C_TABLE:

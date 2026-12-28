@@ -1,0 +1,124 @@
+"""4.9: one project per fresh process; time the file API, then verify every spectrum."""
+
+# ruff: noqa: E402 -- include imports in startup time
+from __future__ import annotations
+
+from time import perf_counter
+
+_START = perf_counter()
+
+import argparse
+from contextlib import ExitStack
+from functools import wraps
+from hashlib import sha256
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from radar import project_io
+from radar.erb import irbem, irene, mcilwain
+from radar.erb.irene_replay import IreneBlockReplay, _APPROVED_SHA256
+from radar.local_cache import local_cache
+from radar.pipelines.execution import MissionPipelines, MissionRun, resolve_mission
+from radar.report_io import write_new_json_report
+from radar.shielding import mission_local
+from radar.shielding.hze_policy import CatimaHzeTransportOptions
+
+
+def compare(reference, actual):
+    """Only the project envelope (creation time, etc.) is outside the comparison."""
+    old, new = (json.loads(p.read_bytes())["calculation_result"] for p in (reference, actual))
+    if old != new:
+        changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+        raise ValueError(f"Calculation changed: {changed}")
+    tables = old["output_tables"]
+    spectra = [t for t in tables if t["kind"] == "spectrum"]
+    if not spectra or len({t["table_id"] for t in tables}) != len(tables):
+        raise ValueError("Missing spectra or duplicate table")
+    return dict(
+        tables=len(tables),
+        spectra=len(spectra),
+        channels=sum(len(t["rows"]) for t in spectra),
+        identical_result=True,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument(
+        "--blocks", type=Path, help="Approved historical IRENE replay, not cold start"
+    )
+    parser.add_argument("--reference", type=Path)
+    args = parser.parse_args()
+    if (
+        args.output.exists()
+        or args.report.exists()
+        or args.report.resolve() == args.output.resolve()
+    ):
+        raise ValueError("Use new separate paths")
+    measurements = {}
+
+    def time_call(owner, name, key):
+        original = getattr(owner, name)
+
+        @wraps(original)
+        def timed(*a, **kw):
+            t = perf_counter()
+            value = original(*a, **kw)
+            measurements[key] = measurements.get(key, 0.0) + (perf_counter() - t)
+            return value
+
+        stack.enter_context(patch.object(owner, name, timed))
+
+    with ExitStack() as stack:
+        stack.enter_context(local_cache(args.cache_dir))
+        time_call(project_io, "save_project_file", "save")
+        time_call(project_io, "execute_calculation", "execute")
+        for stage in ("sep", "gcr", "erb"):
+            time_call(MissionPipelines, stage, stage)
+        time_call(mission_local, "_build_depth", "gl4_build")
+        time_call(mission_local, "_decode_depth", "gl4_read")
+        time_call(CatimaHzeTransportOptions, "calculate", "catima_hze")
+        time_call(mcilwain.McIlwainAe8Ap8ErbModel, "calculate", "ae8")
+        time_call(irbem, "_historical_fields", "irbem")
+        time_call(mcilwain, "_integral_rows", "map_lookup")
+        time_call(irene.IreneMissionErbModel, "calculate", "irene")
+        time_call(irene, "run_irene", "native_irene")
+        measurements["startup"] = perf_counter() - _START
+        mission = None
+        if args.blocks:
+            config = project_io.read_project_file(args.project).calculation_config
+            run = resolve_mission(config, None)
+            if not run or not config.irene_full_mission:
+                raise ValueError("Block replay needs a full mission project")
+            mission = MissionRun(run.gl4, IreneBlockReplay(args.blocks, _APPROVED_SHA256))
+        result = project_io.calculate_project_file(
+            args.project, output_path=args.output, mission=mission
+        )
+        measurements["total"] = perf_counter() - _START
+        if result.calculation_result is None or result.calculation_result.has_errors():
+            raise ValueError("Failed calculation")
+    print(args.project.stem, measurements, flush=True)
+    check = compare(args.reference, args.output) if args.reference else None
+    write_new_json_report(
+        args.report,
+        dict(
+            seconds=measurements,
+            check=check,
+            cache=args.cache_dir is not None,
+            input_sha256=sha256(args.project.read_bytes()).hexdigest(),
+            reference_sha256=sha256(args.reference.read_bytes()).hexdigest()
+            if args.reference
+            else None,
+            pinned_midpoints=bool(args.blocks),
+            normative_export_allowed=False,
+        ),
+    )
+
+
+if __name__ == "__main__":
+    main()

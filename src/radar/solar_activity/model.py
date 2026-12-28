@@ -10,6 +10,7 @@ piecewise-constant expansion as its normative default.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import floor, isfinite
 from typing import Final
 
@@ -88,6 +89,7 @@ class SolarActivityMonth:
         return ((self.cycle_month - 1) + 0.5) / MONTHS_PER_YEAR
 
 
+@lru_cache(maxsize=1024, typed=True)
 def _solar_activity_point(
     *,
     month_index: int,

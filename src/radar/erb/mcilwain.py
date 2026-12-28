@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from math import sqrt
 
 import numpy as np
@@ -24,6 +26,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.local_cache import cache_directory, entry
 from radar.erb import radbelt
 from radar.erb.constants import EARTH_REFERENCE_RADIUS_KM, ERB_SECONDS_PER_YEAR
 from radar.erb.irbem import (
@@ -90,6 +93,61 @@ class _State:
         return int(self.valid.sum())
 
 
+_MAX_MAP_CELLS = 4_000_000
+
+
+def _integral_rows(table: RadbeltAscMap, track: Track, edges: tuple[float, ...],
+                   indices: NDArray[np.intp]) -> tuple[NDArray[np.float64], NDArray[np.uint8]]:
+    """Reuse the raw map lookup, never the Kepler weights, peaks or solar mixture."""
+    n = len(indices)
+    cols = len(edges)
+    root = cache_directory()
+    item = None
+    size = n * cols
+    if root is not None and type(table) is RadbeltAscMap and 0 < size <= _MAX_MAP_CELLS:
+        h = sha256(repr((table.name, table.descriptor, table.fistep, edges, track.field,
+                         track.irbem_sha256, SPACEPY_VERSION, n)).encode())
+        h.update(np.asarray(table.map_values, dtype="<i8").tobytes())
+        for axis in (track.shell, track.ratio):
+            h.update(np.asarray(axis[indices], dtype="<f8").tobytes())
+        item = entry(root, "radbelt-v1", h.digest())
+        data = item.load(size * 9)
+        if data is not None and len(data) == size * 9:
+            cells = np.frombuffer(data, dtype="<f8", count=size).reshape(n, cols)
+            masks = np.frombuffer(data, dtype=np.uint8, offset=size * 8).reshape(n, cols)
+            if np.isfinite(cells).all() and (cells >= 0).all() and not (masks & radbelt.NO_TRACE).any():
+                return cells, masks
+    flux = np.empty((n, cols), dtype="<f8")
+    trace = np.empty((n, cols), dtype=np.uint8)
+    for row, i in enumerate(indices):
+        flags: list[int] = []
+        logs = table.log_integral_flux_gt_e(
+            l_shell=float(track.shell[i]), b_over_b0=float(track.ratio[i]),
+            energies_mev=edges, trace=flags,
+        )
+        if len(flags) != cols or len(logs) != cols:
+            raise ValueError("Incomplete RADBELT threshold trace.")
+        trace[row] = flags
+        flux[row] = [10.**x if x > 0 else 0. for x in logs]
+    if item is not None:
+        item.store(flux.tobytes() + trace.tobytes())
+    return flux, trace
+
+
+def _map_rows(
+    table: RadbeltAscMap, track: Track, edges: tuple[float, ...], valid: NDArray[np.bool_],
+) -> Iterator[tuple[int, NDArray[np.float64], NDArray[np.uint8]]]:
+    # Keep temporary storage bounded on refined orbit grids. Do not reduce
+    # per batch: the global time-weighted sum must retain its original order.
+    indices = np.flatnonzero(valid)
+    batch = max(1, _MAX_MAP_CELLS // len(edges))
+    for start in range(0, len(indices), batch):
+        subset = indices[start:start + batch]
+        flux, markers = _integral_rows(table, track, edges, subset)
+        for row, i in enumerate(subset):
+            yield int(i), flux[row], markers[row]
+
+
 def _evaluate_map(
     table: RadbeltAscMap, track: Track, edges: tuple[float, ...], *, proton: bool,
     local: NDArray[np.float64] | None = None,
@@ -115,17 +173,9 @@ def _evaluate_map(
     regular_peak = np.zeros(len(widths))
     rises = 0
     boundary = 0
-    for i in np.flatnonzero(valid):
+    for i, integral, markers in _map_rows(table, track, edges, valid):
         shell = float(track.shell[i])
-        trace: list[int] = []
-        logs = table.log_integral_flux_gt_e(
-            l_shell=shell, b_over_b0=float(track.ratio[i]), energies_mev=edges,
-            trace=trace,
-        )
-        if len(trace) != len(edges):
-            raise ValueError("Incomplete RADBELT threshold trace.")
-        flags[i] = trace
-        integral = np.array([10.**x if x > 0 else 0. for x in logs])
+        flags[i] = markers
         total += integral if weights is None else integral * weights[i]
         # The outermost populated AP8 proton contour is at scaled L=13516.
         if proton and shell > 13516 / 2048 and integral[0] > 0:

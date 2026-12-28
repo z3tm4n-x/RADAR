@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 
 from radar.erb.constants import EARTH_REFERENCE_RADIUS_KM
 from radar.erb.orbit import ErbOrbitSample
+from radar.local_cache import cache_directory, entry
 
 SPACEPY_VERSION = "0.8.0"
 JC60 = "Jensen-Cain 1960"
@@ -124,12 +125,25 @@ def _historical_fields(
     digest = irbem_binary_sha256()
 
     xyz = _geo(samples)
+    root = cache_directory()
 
     def trace(field: str, internal: int) -> Track:
         values = np.empty((len(xyz), 2))
         # Stay below IRBEM's fixed 100000-position arrays even on refined grids.
         for start in range(0, len(xyz), 8192):
             chunk = xyz[start:start + 8192]
+            target = values[start:start + len(chunk)]
+            item = None
+            if root is not None:
+                # Only reuse raw Lm and Blocal. Preserve the native sentinels,
+                # then reapply all range checks and the B/B0 conversion.
+                recipe = (SPACEPY_VERSION, digest, field, internal, "1984-12-31",
+                          "GEO/car", 90, "0", (0, 1, 2, 0), chunk.shape)
+                item = entry(root, "irbem-v1", repr(recipe).encode() + chunk.astype("<f8").tobytes())
+                payload = item.load(target.nbytes)
+                if payload is not None and len(payload) == target.nbytes:
+                    target[:] = np.frombuffer(payload, dtype="<f8").reshape(target.shape)
+                    continue
             # Fixed internal fields (options[4] = 2/3) do not depend on
             # mission date. Retain the timestamp used in the offline replay.
             result = irbempy.get_Lstar(
@@ -141,7 +155,9 @@ def _historical_fields(
                 data = np.asarray(result[key], dtype=float).ravel()
                 if len(data) != len(chunk):
                     raise ValueError(f"IRBEM returned an incomplete {key} vector for {field}.")
-                values[start:start + len(chunk), j] = data
+                target[:, j] = data
+            if item is not None:
+                item.store(target.astype("<f8").tobytes())
         return replace(map_track(field, values[:, 0], values[:, 1]), irbem_sha256=digest)
 
     # IRBEM uses mutable Fortran COMMON blocks. Serialize calls and avoid

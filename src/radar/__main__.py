@@ -269,6 +269,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="ожидаемый SHA256 пакета CATIMA; нужен --catima-hze-bundle",
     )
 
+    run_parser.add_argument("--cache-dir", type=Path, help="доверенная локальная папка для повторного расчёта")
     run_parser.add_argument("--mission-gl4", type=Path, help="инженерный расчёт: отклики GL4")
     run_parser.add_argument(
         "--sphere-secondaries", action="store_true",
@@ -427,6 +428,13 @@ def _run_init_command(args: argparse.Namespace) -> int:
 
 def _run_calculation_command(args: argparse.Namespace) -> int:
     """Run calculation command."""
+    from radar.local_cache import local_cache
+
+    with local_cache(args.cache_dir):
+        return _run_project(args)
+
+
+def _run_project(args: argparse.Namespace) -> int:
 
     if (args.catima_hze_bundle is None) != (args.catima_hze_sha256 is None):
         raise ValueError(

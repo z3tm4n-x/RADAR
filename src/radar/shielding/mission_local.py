@@ -18,6 +18,7 @@ from scipy.sparse import csr_matrix  # type: ignore[import-untyped]
 
 from radar.core.project import CalculationConfig
 from radar.data.integrity import validate_normative_resource_integrity
+from radar.local_cache import cache_directory, entry
 from radar.erb.irene import AP9_MEV
 from radar.erb.mcilwain import _PROTON_EDGES
 from radar.gcr.event_grid import build_ost_event_grid_plan
@@ -155,12 +156,38 @@ def _build_depth(
     return result
 
 
+def _encode_depth(kernels: dict[tuple[str, float], _Response], d: float) -> bytes:
+    rows = {}
+    for key in _KEYS:
+        op = kernels[key, d]
+        rows[key] = dict(counts=op.counts.tolist(), below=op.below.tolist(),
+                         cut150=op.cut150.tolist(), outside=op.outside.tolist(),
+                         missing_mt3=op.missing, budget=op.depth_budget_exceeded)
+    return json.dumps(rows, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _decode_depth(data: bytes, axes: dict[str, Grid], windows: dict[str, Grid],
+                  d: float) -> dict[tuple[str, float], _Response]:
+    rows = json.loads(data)
+    if not isinstance(rows, dict) or set(rows) != set(_KEYS):
+        raise ValueError("Incomplete cached GL4 response.")
+    result = {}
+    for key in _KEYS:
+        row = rows[key]
+        if not isinstance(row, dict) or type(row.get("budget")) is not bool:
+            raise ValueError("Invalid cached GL4 partition.")
+        op = _Response.parse(row, len(axes[key]) - int(key == "ap8"), len(windows[key[:3]]) - 1)
+        result[key, d] = replace(op, depth_budget_exceeded=row["budget"])
+    return result
+
+
 @dataclass(frozen=True)
 class LocalMissionGL4(MissionGL4):
     """Lazy per-run matrices. The fingerprint covers the recipe, not a file."""
 
     depths: tuple[float, ...]
     engine: Responses
+    depth_identity: bytes = b""
 
     @classmethod
     def for_config(cls, config: CalculationConfig) -> LocalMissionGL4:
@@ -175,7 +202,25 @@ class LocalMissionGL4(MissionGL4):
             resources=resources, native=sha256(LIB.read_bytes()).hexdigest(),
         )
         digest = sha256(json.dumps(recipe, sort_keys=True, allow_nan=False).encode()).hexdigest()
-        return cls(digest, axes, windows, {}, depths, Responses())
+        # A depth depends on the full incident/exit grids, data and binary,
+        # not on the order or presence of other requested shields.
+        identity = json.dumps({**recipe, "depths": None}, sort_keys=True, allow_nan=False).encode()
+        return cls(digest, axes, windows, {}, depths, Responses(), identity)
+
+    def _depth(self, d: float) -> dict[tuple[str, float], _Response]:
+        root = cache_directory()
+        if root is None or not self.depth_identity:
+            return _build_depth(self.inputs, self.outputs, d, self.engine)
+        item = entry(root, "gl4-v1", self.depth_identity + float(d).hex().encode())
+        data = item.load(16 * 1024**2)
+        if data is not None:
+            try:
+                return _decode_depth(data, self.inputs, self.outputs, d)
+            except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+                pass
+        fresh = _build_depth(self.inputs, self.outputs, d, self.engine)
+        item.store(_encode_depth(fresh, d))
+        return fresh
 
     def has_depth(self, d: float) -> bool:
         return d in self.depths
@@ -184,5 +229,5 @@ class LocalMissionGL4(MissionGL4):
         if (key, d) not in self.kernels:
             if key not in _KEYS or not self.has_depth(d):
                 raise ValueError("No matching local GL4 response.")
-            self.kernels.update(_build_depth(self.inputs, self.outputs, d, self.engine))
+            self.kernels.update(self._depth(d))
         return self.kernels[key, d]

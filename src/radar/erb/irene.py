@@ -26,7 +26,9 @@ from radar.core.types import (
 )
 from radar.core.units import Unit
 from radar.erb.constants import ERB_SECONDS_PER_YEAR
-from radar.erb.irene_cli import run_irene
+from radar.erb.irene_cli import run_irene, verify_installation
+from radar.erb.irene_cache import Block, block_entry, read_blocks, write_blocks
+from radar.local_cache import cache_directory
 from radar.erb.irene_io import IRENE_VERSION, IreneSamples
 from radar.erb.model import ErbModelInput, ErbModelResult, _erb_product, _erb_spectrum
 from radar.erb.orbit import ErbOrbitSample
@@ -414,7 +416,7 @@ class IreneErbModel:
         data: IreneSamples | _MissionIntegral,
         seconds: float,
         parameters: tuple[tuple[str, str], ...],
-        extra: IreneSamples | None = None,
+        extra: IreneSamples | Block | None = None,
         *,
         utc_offset_s: float = 1.0,
     ) -> list[SpectrumProduct]:
@@ -434,7 +436,7 @@ class IreneErbModel:
             mean = data.flux.mean(axis=0)
             fluence = mean * seconds
             peak = data.flux.max(axis=0)
-            if extra is not None:
+            if isinstance(extra, IreneSamples):
                 peak = np.maximum(peak, extra.flux.max(axis=0))
             reasons = [
                 "IRENE Mean: first ten orbits only; mission representativeness not established. "
@@ -485,22 +487,24 @@ class IreneErbModel:
                 )
                 sampling += (("irene_peak_scope", "per_energy_not_necessarily_simultaneous"),)
                 if mission and extra is not None:
+                    size = extra.size if isinstance(extra, Block) else len(extra.flux)
+                    counts = extra.counts if isinstance(extra, Block) else extra.diagnostics()
                     issues.append("Local and UTC day probes added; unresolved peaks are possible.")
                     sampling += (
                         ("irene_peak_method", "mission_midpoints_local_and_utc_brackets"),
                         ("irene_peak_candidates_per_channel", "1"),
                         ("irene_peak_subdivisions", str(_PEAK_SUBDIVISIONS)),
                         ("irene_peak_utc_offset_s", str(utc_offset_s)),
-                        ("irene_peak_extra_samples", str(len(extra.flux))),
+                        ("irene_peak_extra_samples", str(size)),
                         ("irene_peak_extra_weight_s", "0"),
                         ("irene_peak_flux_sha256", extra.flux_sha256),
                         ("irene_peak_adiabat_sha256", extra.adiabat_sha256),
-                        *((f"irene_peak_{k}", str(v)) for k, v in extra.diagnostics().items()),
+                        *((f"irene_peak_{k}", str(v)) for k, v in counts.items()),
                     )
                 elif mission:
                     issues.append("Discrete mission midpoints only; unresolved peaks are possible.")
                     sampling += (("irene_peak_method", "mission_cell_midpoints_only"),)
-                elif extra is not None:
+                elif isinstance(extra, IreneSamples):
                     sampling += (
                         ("irene_peak_method", "strongest_local_maxima_brackets"),
                         ("irene_peak_candidates_per_channel", str(_PEAK_CANDIDATES)),
@@ -580,6 +584,24 @@ class IreneMissionErbModel(IreneErbModel):
             (Particle.ELECTRON, "AE9", AE9_MEV, _MissionIntegral(AE9_KNOTS_MEV, AE9_MEV)),
         )
         replay = self.replay.open(config, self.version) if self.replay is not None else None
+        # A cache never substitutes for the installed model or an explicit
+        # reference replay. Both species must validate before either is used.
+        root = cache_directory() if replay is None else None
+        if root is not None:
+            verify_installation(self.home)
+        accumulators = species[0][3], species[1][3]
+
+        def reduced(positions: NDArray[np.float64], weights: NDArray[np.float64] | None) -> tuple[Block, Block]:
+            assert root is not None
+            item = block_entry(root, self.version, accumulators, positions, weights)
+            parts = read_blocks(item, accumulators, len(positions), weights is None)
+            if parts is None:
+                p_data, e_data = run_irene(positions, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
+                parts = (Block.reduce(accumulators[0], p_data, len(positions), weights),
+                         Block.reduce(accumulators[1], e_data, len(positions), weights))
+                write_blocks(item, parts)
+            return parts
+
         durations = []
         right = 0.0
         # GEO times are MJD doubles; tolerate only their conversion noise.
@@ -605,7 +627,10 @@ class IreneMissionErbModel(IreneErbModel):
                 raise ValueError("Gap or overlap in full-mission IRENE cells.")
             right = float(ends[-1])
             durations.append(float(dt.sum()))
-            if replay is None:
+            if root is not None:
+                for acc, part in zip(accumulators, reduced(p, dt), strict=True):
+                    part.apply(acc, times)
+            elif replay is None:
                 pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
                 for (_, _, _, acc), samples in zip(species, pair, strict=True):
                     acc.observe(samples, dt, times)
@@ -623,12 +648,15 @@ class IreneMissionErbModel(IreneErbModel):
         times = _mission_peak_times(seconds, [acc.brackets for _, _, _, acc in species], offset)
         if replay is not None:
             replay.check_count(len(durations), len(times))
-        probes = run_irene(
-            _positions_at_seconds(config.orbit, epoch, times),
-            AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home,
-        )
-        if replay is not None:
-            replay.verify_probes(probes)
+        positions = _positions_at_seconds(config.orbit, epoch, times)
+        probes: tuple[Block | IreneSamples, ...]
+        if root is not None:
+            probes = reduced(positions, None)
+        else:
+            samples_pair = run_irene(positions, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
+            if replay is not None:
+                replay.verify_probes(samples_pair)
+            probes = samples_pair
         common = (
             ("irene_version", IRENE_VERSION),
             ("irene_flux", "Mean/1PtDiff"),
@@ -660,7 +688,12 @@ class IreneMissionErbModel(IreneErbModel):
         metadata = list(common)
         products: list[SpectrumProduct] = []
         for (particle, name, grid, acc), extra in zip(species, probes, strict=True):
-            acc.probe(extra, times)
+            if not isinstance(extra, (Block, IreneSamples)):
+                raise ValueError("Invalid IRENE peak inputs.")
+            if isinstance(extra, Block):
+                extra.apply(acc, times)
+            else:
+                acc.probe(extra, times)
             support = (
                 ("irene_flux_samples", str(acc.rows)),
                 *((f"irene_{key}", str(value)) for key, value in acc.diagnostics.items()),
