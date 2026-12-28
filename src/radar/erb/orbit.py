@@ -130,7 +130,8 @@ class _OrbitGeometry:
         eccentric = atan2(sqrt(1.0 - e * e) * sin(angle), e + cos(angle))
         return (eccentric - e * sin(eccentric)) % (2 * pi)
 
-    def point(self, mean_anomaly: float, raan: float) -> ErbOrbitSample:
+    def phase(self, mean_anomaly: float) -> _OrbitPhase:
+        """Kepler solution and latitude are independent of node longitude."""
         eccentricity = self.eccentricity
         eccentric_anomaly = _solve_kepler(mean_anomaly, eccentricity)
         true_anomaly = atan2(
@@ -139,20 +140,28 @@ class _OrbitGeometry:
         )
         radius = self.semimajor_axis * (1.0 - eccentricity * cos(eccentric_anomaly))
         argument_of_latitude = self.argument_of_perigee + true_anomaly
-        x = radius * (
-            cos(raan) * cos(argument_of_latitude)
-            - sin(raan) * sin(argument_of_latitude) * cos(self.inclination)
-        )
-        y = radius * (
-            sin(raan) * cos(argument_of_latitude)
-            + cos(raan) * sin(argument_of_latitude) * cos(self.inclination)
-        )
-        z = radius * sin(argument_of_latitude) * sin(self.inclination)
-        return ErbOrbitSample(
-            radius_km=radius,
-            theta_rad=acos(max(-1.0, min(1.0, z / radius))),
-            longitude_rad=atan2(y, x),
-        )
+        s = sin(argument_of_latitude)
+        z = radius * s * sin(self.inclination)
+        return _OrbitPhase(radius, acos(max(-1.0, min(1.0, z / radius))),
+                           s, cos(argument_of_latitude), cos(self.inclination))
+
+    def point(self, mean_anomaly: float, raan: float) -> ErbOrbitSample:
+        return self.phase(mean_anomaly).at_node(sin(raan), cos(raan))
+
+
+@dataclass(frozen=True)
+class _OrbitPhase:
+    radius: float
+    theta: float
+    sin_u: float
+    cos_u: float
+    cos_i: float
+
+    def at_node(self, sin_node: float, cos_node: float) -> ErbOrbitSample:
+        # Keep multiplication order: these coordinates identify IRBEM cache entries.
+        x = self.radius * (cos_node * self.cos_u - sin_node * self.sin_u * self.cos_i)
+        y = self.radius * (sin_node * self.cos_u + cos_node * self.sin_u * self.cos_i)
+        return ErbOrbitSample(self.radius, self.theta, atan2(y, x))
 
 
 def sample_erb_orbit_point(
@@ -227,11 +236,11 @@ def sample_erb_orbit_grid(
         )
         phases = [geometry.mean_at_true(v) for v in phases]
 
+    states = [geometry.phase(mean_anomaly) for mean_anomaly in phases]
     for node_index in range(node_samples):
         raan = 2.0 * pi * node_index / node_samples
-
-        for mean_anomaly in phases:
-            samples.append(geometry.point(mean_anomaly, raan))
+        sn, cn = sin(raan), cos(raan)
+        samples.extend(state.at_node(sn, cn) for state in states)
 
     return ErbOrbitGrid(samples=tuple(samples), phase_weights=weights)
 

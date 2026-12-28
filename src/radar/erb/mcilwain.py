@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from functools import partial
 from hashlib import sha256
 from math import sqrt
 
@@ -56,6 +57,7 @@ from radar.erb.orbit import sample_erb_orbit_grid, sample_erb_orbit_point
 from radar.erb.radbelt import RadbeltAscMap
 from radar.erb.refinement import probe_periodic_peaks
 from radar.erb.resources import load_ae8_ap8_radbelt_maps
+from radar.erb.workers import ae8_pool
 from radar.solar_activity.model import MissionSolarActivity
 
 # Only thresholds inside the IRBEM wrapper bounds. Close the last interval
@@ -117,26 +119,47 @@ def _integral_rows(table: RadbeltAscMap, track: Track, edges: tuple[float, ...],
             masks = np.frombuffer(data, dtype=np.uint8, offset=size * 8).reshape(n, cols)
             if np.isfinite(cells).all() and (cells >= 0).all() and not (masks & radbelt.NO_TRACE).any():
                 return cells, masks
-    flux = np.empty((n, cols), dtype="<f8")
-    trace = np.empty((n, cols), dtype=np.uint8)
-    for row, i in enumerate(indices):
+    pool = ae8_pool()
+    block = 2048 if n >= 16384 else 512
+    shell, ratio = track.shell[indices], track.ratio[indices]
+    if pool is None or n <= block or type(table) is not RadbeltAscMap:
+        flux, trace = _lookup_block(table, edges, shell, ratio)
+    else:
+        flux = np.empty((n, cols), dtype="<f8")
+        trace = np.empty((n, cols), dtype=np.uint8)
+        slices = [slice(i, i + block) for i in range(0, n, block)]
+        results = pool.map(partial(_lookup_block, table, edges),
+                           (shell[s] for s in slices), (ratio[s] for s in slices))
+        for s, (rows, bits) in zip(slices, results, strict=True):
+            flux[s], trace[s] = rows, bits
+    if item is not None:
+        item.store(flux.tobytes() + trace.tobytes())
+    return flux, trace
+
+
+def _lookup_block(
+    table: RadbeltAscMap, edges: tuple[float, ...],
+    shell: NDArray[np.float64], ratio: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.uint8]]:
+    cols = len(edges)
+    flux = np.empty((len(shell), cols), dtype="<f8")
+    trace = np.empty((len(shell), cols), dtype=np.uint8)
+    for row in range(len(shell)):
         flags: list[int] = []
         logs = table.log_integral_flux_gt_e(
-            l_shell=float(track.shell[i]), b_over_b0=float(track.ratio[i]),
+            l_shell=float(shell[row]), b_over_b0=float(ratio[row]),
             energies_mev=edges, trace=flags,
         )
         if len(flags) != cols or len(logs) != cols:
             raise ValueError("Incomplete RADBELT threshold trace.")
         trace[row] = flags
         flux[row] = [10.**x if x > 0 else 0. for x in logs]
-    if item is not None:
-        item.store(flux.tobytes() + trace.tobytes())
     return flux, trace
 
 
-def _map_rows(
+def _map_batches(
     table: RadbeltAscMap, track: Track, edges: tuple[float, ...], valid: NDArray[np.bool_],
-) -> Iterator[tuple[int, NDArray[np.float64], NDArray[np.uint8]]]:
+) -> Iterator[tuple[NDArray[np.intp], NDArray[np.float64], NDArray[np.uint8]]]:
     # Keep temporary storage bounded on refined orbit grids. Do not reduce
     # per batch: the global time-weighted sum must retain its original order.
     indices = np.flatnonzero(valid)
@@ -144,8 +167,7 @@ def _map_rows(
     for start in range(0, len(indices), batch):
         subset = indices[start:start + batch]
         flux, markers = _integral_rows(table, track, edges, subset)
-        for row, i in enumerate(subset):
-            yield int(i), flux[row], markers[row]
+        yield subset, flux, markers
 
 
 def _evaluate_map(
@@ -173,22 +195,29 @@ def _evaluate_map(
     regular_peak = np.zeros(len(widths))
     rises = 0
     boundary = 0
-    for i, integral, markers in _map_rows(table, track, edges, valid):
-        shell = float(track.shell[i])
-        flags[i] = markers
-        total += integral if weights is None else integral * weights[i]
+    for indices, integral, markers in _map_batches(table, track, edges, valid):
+        flags[indices] = markers
+        # Preserve the left-to-right sum across batches. np.sum and a sum of
+        # block totals can round differently. Never mutate cached map arrays.
+        terms = integral.copy() if weights is None else integral * weights[indices, None]
+        terms[0] += total
+        np.add.accumulate(terms, axis=0, out=terms)
+        total[:] = terms[-1]
         # The outermost populated AP8 proton contour is at scaled L=13516.
-        if proton and shell > 13516 / 2048 and integral[0] > 0:
-            boundary += 1
-        delta = -np.diff(integral)
-        rises += int(np.count_nonzero(delta < 0))
+        if proton:
+            boundary += int(np.count_nonzero(
+                (track.shell[indices] > 13516 / 2048) & (integral[:, 0] > 0)
+            ))
+        density = -np.diff(integral, axis=1)
+        rises += int(np.count_nonzero(density < 0))
         # Never turn an inversion into a positive peak by taking abs.
-        density = delta / widths
+        density /= widths
         if local is not None:
-            local[i] = density
-        np.maximum(peak, density, out=peak)
-        np.maximum(regular_peak, density, out=regular_peak,
-                   where=(flags[i, :-1] | flags[i, 1:]) == 0)
+            local[indices] = density
+        np.maximum(peak, density.max(axis=0), out=peak)
+        regular = (markers[:, :-1] | markers[:, 1:]) == 0
+        best = density.max(axis=0, where=regular, initial=-np.inf)
+        np.maximum(regular_peak, best, out=regular_peak)
     invalid = tuple(np.flatnonzero(peak < 0).tolist()) if valid.any() else ()
     peak[peak < 0] = 0.
     mean = total / len(valid) if weights is None else total

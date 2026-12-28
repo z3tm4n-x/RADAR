@@ -21,6 +21,7 @@ from radar.erb import mcilwain as lm
 from radar.erb.constants import ERB_SECONDS_PER_YEAR
 from radar.erb.irbem import AE8_LIMITS, AP8_LIMITS, DIPOLE_NT, GSFC70, JC60, map_track
 from radar.erb.output_tables import erb_product_output_tables
+from radar.erb.workers import ae8_pool, ae8_workers
 from radar.model_registry import source_model_instances_for_config
 from radar.pipelines.erb import calculate_erb_pipeline
 from radar.shielding.electron_al import ElectronAlRangeEnergyTable, shield_electron_spectrum_primary_through_al
@@ -142,6 +143,34 @@ def test_time_weights_keep_unknown_positions_in_denominator():
     for bad in ([1.], [.7, .2], [1., 0.], [1.1, -.1], [1., np.nan]):
         with pytest.raises(ValueError, match="weights"):
             evaluate(bad)
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("batch", [1, 3, 17])
+def test_map_batches_preserve_left_to_right_sum_and_missing_positions(monkeypatch, weighted, batch):
+    class ContrastingMap:
+        def log_integral_flux_gt_e(self, *, l_shell, trace, **kwargs):
+            trace.extend([0, int(l_shell == 2.), 0])
+            return (16. if l_shell == 1. else 0.1, 0., 1.)
+
+    shells = [1., np.nan, 2., 3., 4., 5., 6., 7.]
+    weights = np.arange(1., 9.) / 36 if weighted else None
+    expected = np.zeros(3)
+    for i, shell in enumerate(shells):
+        if np.isfinite(shell):
+            row = np.array([1e16 if shell == 1 else 10.**.1, 0., 10.])
+            expected += row if weights is None else row * weights[i]
+    if weights is None:
+        expected /= len(shells)
+    monkeypatch.setattr(lm, "_MAX_MAP_CELLS", 3 * batch)
+    local = np.empty((len(shells), 2))
+    state = lm._evaluate_map(ContrastingMap(), _track(JC60, *shells), (1., 2., 3.),
+                             proton=True, weights=weights, local=local)
+    np.testing.assert_array_equal(state.mean_gt, expected)
+    assert np.isneginf(local[1]).all() and (local[state.valid, 1] == -10.).all()
+    assert state.rising_pairs == 7 and state.outside_last_row == 1
+    assert state.unavailable_peak_bins == (1,)
+    assert state.flags[2].tolist() == [1, 1]
 
 
 def test_coordinate_coverage_does_not_qualify_empty_or_one_sided_contours():
@@ -389,4 +418,13 @@ if __name__ == "__main__":
     for case in CONTROL_CASES:
         _check_case(*case)
     _check_low_l_orbit()
+    # Real JC60/GSFC70 and four maps. Split inside a cache-sized block
+    # and keep the last short slice, the original point order and all flags.
+    model = McIlwainAe8Ap8ErbModel(anomaly_samples=37, node_samples=31, peak_rounds=1)
+    inputs = ErbModelInput(config())
+    with ae8_workers(1):
+        reference = model.calculate(inputs)
+    with ae8_workers(2):
+        assert model.calculate(inputs) == reference
+    assert ae8_pool() is None
     print("four offline replays passed")

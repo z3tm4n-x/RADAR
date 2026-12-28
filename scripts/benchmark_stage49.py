@@ -18,6 +18,7 @@ from unittest.mock import patch
 from radar import project_io
 from radar.erb import irbem, irene, mcilwain
 from radar.erb.irene_replay import IreneBlockReplay, _APPROVED_SHA256
+from radar.erb.workers import ae8_workers
 from radar.gcr.model import OstGcrModel
 from radar.geomagnetic import ost_penetration
 from radar.local_cache import local_cache
@@ -52,6 +53,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--workers", type=int, choices=range(1, 7), help="AE8/AP8 processes")
     parser.add_argument(
         "--blocks", type=Path, help="Approved historical IRENE replay, not cold start"
     )
@@ -107,9 +109,10 @@ def main():
             if not run or not config.irene_full_mission:
                 raise ValueError("Block replay needs a full mission project")
             mission = MissionRun(run.gl4, IreneBlockReplay(args.blocks, _APPROVED_SHA256))
-        result = project_io.calculate_project_file(
-            args.project, output_path=args.output, mission=mission
-        )
+        with ae8_workers(args.workers) as workers:
+            result = project_io.calculate_project_file(
+                args.project, output_path=args.output, mission=mission
+            )
         measurements["total"] = perf_counter() - _START
         if result.calculation_result is None or result.calculation_result.has_errors():
             raise ValueError("Failed calculation")
@@ -121,6 +124,7 @@ def main():
             seconds=measurements,
             check=check,
             cache=args.cache_dir is not None,
+            ae8_worker_limit=workers,
             input_sha256=sha256(args.project.read_bytes()).hexdigest(),
             reference_sha256=sha256(args.reference.read_bytes()).hexdigest()
             if args.reference

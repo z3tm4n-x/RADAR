@@ -10,6 +10,7 @@ import pytest
 from radar.erb import irbem, irene, irene_mission, mcilwain
 from radar.erb.irbem import Track
 from radar.erb.resources import load_ae8_ap8_radbelt_maps
+from radar.erb.workers import ae8_pool, ae8_workers
 from radar.gcr.parameters import get_gost_gcr_ion_parameters, get_ost_gcr_ion_parameters
 from radar.erb.model import ErbModelInput
 from radar.local_cache import cache_directory, entry, local_cache
@@ -192,3 +193,23 @@ def test_field_cache_uses_binary_field_and_ordered_geo_points(tmp_path, monkeypa
         irbem.historical_peak_track(points)
         assert calls == [2, 3, 2, 2]
     assert api.config["ncpus"] == 4
+
+
+def test_field_worker_does_not_publish_a_failed_chunk(tmp_path, monkeypatch):
+    api = SimpleNamespace(config={"ncpus": 4}, Coords=lambda *a, **k: a[0], Ticktock=lambda *a: a[0])
+
+    def fail(*args, **kwargs):
+        assert api.config["ncpus"] == 1
+        raise irbem.IrbemError("native failure")
+
+    api.get_Lstar = fail
+    monkeypatch.setattr(irbem, "historical_modules", lambda: (api,) * 4)
+    monkeypatch.setattr(irbem, "irbem_binary_sha256", lambda: "current")
+    point = SimpleNamespace(theta_rad=.5, longitude_rad=1., radius_km=6780.)
+    with local_cache(tmp_path), ae8_workers(1):
+        with pytest.raises(irbem.IrbemError, match="native failure"):
+            irbem.historical_peak_track((point,))
+        with pytest.raises(irbem.IrbemError, match="binary changed"):
+            irbem._trace_chunk(2, "stale", np.zeros((1, 3)))
+    assert api.config["ncpus"] == 4 and not list(tmp_path.iterdir())
+    assert ae8_pool() is None
