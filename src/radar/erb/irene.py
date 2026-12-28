@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 import hashlib
@@ -33,6 +34,7 @@ from radar.erb.irene_io import IRENE_VERSION, IreneSamples
 from radar.erb.model import ErbModelInput, ErbModelResult, _erb_product, _erb_spectrum
 from radar.erb.orbit import ErbOrbitSample
 from radar.erb.trajectory import TRACK_ORBITS, recommended_erb_steps, sample_erb_trajectory
+from radar.erb.workers import mean_limit, ordered_pairs
 from radar.geomagnetic.ost import EARTH_RADIUS_KM
 from radar.geomagnetic.ost_orbit import OST_GRAVITATIONAL_PARAMETER_KM3_S2, sample_ost_orbit_times
 
@@ -573,7 +575,7 @@ class IreneMissionErbModel(IreneErbModel):
             raise ValueError("The IRENE full mission requires an explicit project selection.")
 
         # Keep the optional mission module off the ten-orbit preview path.
-        from radar.erb.irene_mission import bisect_mission_block, mission_blocks
+        from radar.erb.irene_mission import Array, bisect_mission_block, mission_blocks
 
         epoch = (date(config.mission.launch_year, 1, 1) - date(1858, 11, 17)).days
         seconds = model_input.lifetime_years * ERB_SECONDS_PER_YEAR
@@ -591,55 +593,75 @@ class IreneMissionErbModel(IreneErbModel):
             verify_installation(self.home)
         accumulators = species[0][3], species[1][3]
 
-        def reduced(positions: NDArray[np.float64], weights: NDArray[np.float64] | None) -> tuple[Block, Block]:
-            assert root is not None
-            item = block_entry(root, self.version, accumulators, positions, weights)
-            parts = read_blocks(item, accumulators, len(positions), weights is None)
-            if parts is None:
-                p_data, e_data = run_irene(positions, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
-                parts = (Block.reduce(accumulators[0], p_data, len(positions), weights),
-                         Block.reduce(accumulators[1], e_data, len(positions), weights))
+        limit = mean_limit()
+
+        def run_pair(positions: NDArray[np.float64]) -> tuple[IreneSamples, IreneSamples]:
+            if limit == 1:
+                return run_irene(positions, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home, workers=1)
+            return run_irene(positions, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
+
+        def reduced(
+            positions: NDArray[np.float64], weights: NDArray[np.float64] | None,
+        ) -> tuple[Block, Block]:
+            item = None
+            if root is not None:
+                item = block_entry(root, self.version, accumulators, positions, weights)
+                cached = read_blocks(item, accumulators, len(positions), weights is None)
+                if cached is not None:
+                    return cached
+            p_data, e_data = run_pair(positions)
+            # Reduction reads only the immutable energy grids. No worker updates
+            # mission sums, peak neighbours, diagnostics or running digests.
+            parts = (Block.reduce(accumulators[0], p_data, len(positions), weights),
+                     Block.reduce(accumulators[1], e_data, len(positions), weights))
+            if item is not None:
                 write_blocks(item, parts)
             return parts
 
-        durations = []
-        right = 0.0
-        # GEO times are MJD doubles; tolerate only their conversion noise.
-        tolerance = max(1e-5, abs(float(np.spacing(epoch + seconds / 86400))) * 86400 * 4)
-        for block in mission_blocks(config.orbit, epoch, seconds, block_rows=self.block_rows):
-            if self.scale == 2:
-                block = bisect_mission_block(config.orbit, epoch, block)
-            p, dt = block.positions, block.seconds
-            if (
-                dt.ndim != 1
-                or not len(dt)
-                or p.shape != (len(dt), 4)
-                or not np.isfinite(p).all()
-                or not np.isfinite(dt).all()
-                or np.any(dt <= 0)
-                or np.any(np.diff(p[:, 0]) <= 0)
-            ):
-                raise ValueError("Invalid IRENE mission midpoints or weights.")
-            # A matching total alone cannot detect an overlap compensating for a gap.
-            times = (p[:, 0] - epoch) * 86400
-            ends = times + dt / 2
-            if not np.allclose(times - dt / 2, np.r_[right, ends[:-1]], atol=tolerance, rtol=0):
-                raise ValueError("Gap or overlap in full-mission IRENE cells.")
-            right = float(ends[-1])
-            durations.append(float(dt.sum()))
-            if root is not None:
-                for acc, part in zip(accumulators, reduced(p, dt), strict=True):
+        durations: list[float] = []
+
+        def checked() -> Iterator[tuple[Array, Array, Array]]:
+            right = 0.0
+            # GEO times are MJD doubles; tolerate only their conversion noise.
+            tolerance = max(1e-5, abs(float(np.spacing(epoch + seconds / 86400))) * 86400 * 4)
+            for block in mission_blocks(config.orbit, epoch, seconds, block_rows=self.block_rows):
+                if self.scale == 2:
+                    block = bisect_mission_block(config.orbit, epoch, block)
+                p, dt = block.positions, block.seconds
+                if (
+                    dt.ndim != 1
+                    or not len(dt)
+                    or p.shape != (len(dt), 4)
+                    or not np.isfinite(p).all()
+                    or not np.isfinite(dt).all()
+                    or np.any(dt <= 0)
+                    or np.any(np.diff(p[:, 0]) <= 0)
+                ):
+                    raise ValueError("Invalid IRENE mission midpoints or weights.")
+                # A matching total alone cannot detect an overlap compensating for a gap.
+                times = (p[:, 0] - epoch) * 86400
+                ends = times + dt / 2
+                if not np.allclose(times - dt / 2, np.r_[right, ends[:-1]], atol=tolerance, rtol=0):
+                    raise ValueError("Gap or overlap in full-mission IRENE cells.")
+                right = float(ends[-1])
+                durations.append(float(dt.sum()))
+                yield p, dt, times
+            if not isclose(right, seconds, abs_tol=tolerance, rel_tol=0.0):
+                raise ValueError("IRENE mission weights do not cover the requested lifetime.")
+
+        def midpoints(data: tuple[Array, Array, Array]) -> tuple[Array, tuple[Block, Block]]:
+            p, dt, times = data
+            return times, reduced(p, dt)
+
+        if replay is not None:
+            for index, (p, dt, times) in enumerate(checked()):
+                replay.observe(index, p, dt, times, species[0][3], species[1][3])
+        else:
+            for times, parts in ordered_pairs(midpoints, checked(), limit):
+                for acc, part in zip(accumulators, parts, strict=True):
                     part.apply(acc, times)
-            elif replay is None:
-                pair = run_irene(p, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
-                for (_, _, _, acc), samples in zip(species, pair, strict=True):
-                    acc.observe(samples, dt, times)
-            else:
-                replay.observe(len(durations) - 1, p, dt, times, species[0][3], species[1][3])
         elapsed = fsum(durations)
-        if not isclose(elapsed, seconds, abs_tol=1e-6, rel_tol=1e-12) or not isclose(
-            right, seconds, abs_tol=tolerance, rel_tol=0.0
-        ):
+        if not isclose(elapsed, seconds, abs_tol=1e-6, rel_tol=1e-12):
             raise ValueError("IRENE mission weights do not cover the requested lifetime.")
 
         # Near a UTC day change the native Mean output can jump even on GEO.
@@ -650,12 +672,11 @@ class IreneMissionErbModel(IreneErbModel):
             replay.check_count(len(durations), len(times))
         positions = _positions_at_seconds(config.orbit, epoch, times)
         probes: tuple[Block | IreneSamples, ...]
-        if root is not None:
+        if replay is None:
             probes = reduced(positions, None)
         else:
-            samples_pair = run_irene(positions, AP9_KNOTS_MEV, AE9_KNOTS_MEV, home=self.home)
-            if replay is not None:
-                replay.verify_probes(samples_pair)
+            samples_pair = run_pair(positions)
+            replay.verify_probes(samples_pair)
             probes = samples_pair
         common = (
             ("irene_version", IRENE_VERSION),

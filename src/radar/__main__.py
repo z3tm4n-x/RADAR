@@ -276,7 +276,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
 
     run_parser.add_argument("--cache-dir", type=Path, help="доверенная локальная папка для повторного расчёта")
     run_parser.add_argument("--workers", type=int, choices=range(1, 7), help=(
-        "только AE8/AP8: число локальных процессов, 1 — последовательно, по умолчанию до 6"
+        "AE8/AP8 и IRENE Mean за весь САС: лимит процессов, 1 — последовательно, по умолчанию до 6"
     ))
     run_parser.add_argument("--mission-gl4", type=Path, help="инженерный расчёт: отклики GL4")
     run_parser.add_argument(
@@ -436,10 +436,10 @@ def _run_init_command(args: argparse.Namespace) -> int:
 
 def _run_calculation_command(args: argparse.Namespace) -> int:
     """Run calculation command."""
-    from radar.erb.workers import ae8_workers
+    from radar.erb.workers import erb_workers
     from radar.local_cache import local_cache
 
-    with local_cache(args.cache_dir), ae8_workers(args.workers):
+    with local_cache(args.cache_dir), erb_workers(args.workers):
         return _run_project(args)
 
 

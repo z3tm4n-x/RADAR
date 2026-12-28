@@ -18,7 +18,7 @@ from unittest.mock import patch
 from radar import project_io
 from radar.erb import irbem, irene, mcilwain
 from radar.erb.irene_replay import IreneBlockReplay, _APPROVED_SHA256
-from radar.erb.workers import ae8_workers
+from radar.erb.workers import erb_workers
 from radar.gcr.model import OstGcrModel
 from radar.geomagnetic import ost_penetration
 from radar.local_cache import local_cache
@@ -53,7 +53,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--workers", type=int, choices=range(1, 7), help="AE8/AP8 processes")
+    parser.add_argument("--workers", type=int, choices=range(1, 7), help="ERB process limit")
     parser.add_argument(
         "--blocks", type=Path, help="Approved historical IRENE replay, not cold start"
     )
@@ -112,7 +112,17 @@ def main():
         time_call(irbem, "_historical_fields", "irbem")
         time_call(mcilwain, "_integral_rows", "map_lookup")
         time_call(irene.IreneMissionErbModel, "calculate", "irene")
-        time_call(irene, "run_irene", "native_irene")
+        calls = []
+        native = irene.run_irene
+
+        @wraps(native)
+        def timed_pair(positions, *a, **kw):
+            start = perf_counter()
+            pair = native(positions, *a, **kw)
+            calls.append(dict(start=start - _START, seconds=perf_counter() - start, rows=len(positions)))
+            return pair
+
+        stack.enter_context(patch.object(irene, "run_irene", timed_pair))
         measurements["startup"] = perf_counter() - _START
         mission = None
         if args.blocks:
@@ -121,7 +131,7 @@ def main():
             if not run or not config.irene_full_mission:
                 raise ValueError("Block replay needs a full mission project")
             mission = MissionRun(run.gl4, IreneBlockReplay(args.blocks, _APPROVED_SHA256))
-        with ae8_workers(args.workers) as workers:
+        with erb_workers(args.workers) as workers:
             result = project_io.calculate_project_file(
                 args.project, output_path=args.output, mission=mission
             )
@@ -137,7 +147,8 @@ def main():
             gl4_rows=rows,
             check=check,
             cache=args.cache_dir is not None,
-            ae8_worker_limit=workers,
+            erb_worker_limit=workers,
+            irene_pairs=sorted(calls, key=lambda item: item["start"]),
             input_sha256=sha256(args.project.read_bytes()).hexdigest(),
             reference_sha256=sha256(args.reference.read_bytes()).hexdigest()
             if args.reference

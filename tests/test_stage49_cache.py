@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +11,7 @@ import pytest
 from radar.erb import irbem, irene, irene_mission, mcilwain
 from radar.erb.irbem import Track
 from radar.erb.resources import load_ae8_ap8_radbelt_maps
-from radar.erb.workers import ae8_pool, ae8_workers
+from radar.erb.workers import ae8_pool, ae8_workers, erb_workers, mean_limit, ordered_pairs
 from radar.gcr.parameters import get_gost_gcr_ion_parameters, get_ost_gcr_ion_parameters
 from radar.erb.model import ErbModelInput
 from radar.local_cache import cache_directory, entry, local_cache
@@ -68,6 +69,98 @@ def test_irene_cache_observes_weights_stitches_and_probes(tmp_path, monkeypatch)
         monkeypatch.setattr(irene, "verify_installation", missing)
         with pytest.raises(ValueError, match="unavailable"):
             model.calculate(job)
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_mean_reversed_completion_preserves_peak_neighbours_and_cache(tmp_path, monkeypatch, scale):
+    model = irene.IreneMissionErbModel(scale=scale)
+    job = ErbModelInput(_config())
+    monkeypatch.setattr(irene_mission, "mission_blocks", _blocks)
+    monkeypatch.setattr(irene, "verify_installation", lambda home: tmp_path)
+    monkeypatch.setattr(irene, "run_irene", _maps)
+    expected = model.calculate(job)
+    done = Event()
+    order = []
+
+    def run(p, ap, ae, **kwargs):
+        samples = _maps(p, ap, ae)
+        if len(p) == scale:
+            assert done.wait(timeout=10)
+        order.append(len(p))
+        if len(p) == 2 * scale:
+            done.set()
+        return samples
+
+    monkeypatch.setattr(irene, "run_irene", run)
+    with local_cache(tmp_path), erb_workers(4):
+        assert model.calculate(job) == expected
+        assert order[:2] == [2 * scale, scale] and order[2] > 6
+        assert model.calculate(job) == expected
+        assert len(order) == 3
+    assert mean_limit() is None
+
+
+@pytest.mark.parametrize("workers", range(1, 7))
+def test_mean_queue_limit_and_order(workers):
+    submitted = []
+
+    def jobs():
+        for i in range(13):
+            submitted.append(i)
+            yield i
+
+    results = ordered_pairs(lambda i: i, jobs(), workers)
+    for i, value in enumerate(results):
+        assert value == i
+        assert len(submitted) == min(i + max(1, workers // 2), 13)
+    assert submitted == list(range(13))
+
+
+def test_mean_uses_one_native_worker_for_serial_limit(monkeypatch):
+    monkeypatch.setattr(irene_mission, "mission_blocks", _blocks)
+    calls = []
+
+    def run(p, ap, ae, *, home, workers):
+        calls.append(workers)
+        return _maps(p, ap, ae)
+
+    monkeypatch.setattr(irene, "run_irene", run)
+    with erb_workers(1):
+        irene.IreneMissionErbModel().calculate(ErbModelInput(_config()))
+    assert calls == [1, 1, 1]
+
+
+def test_mean_retries_only_the_failed_pair_before_probing(tmp_path, monkeypatch):
+    model = irene.IreneMissionErbModel()
+    job = ErbModelInput(_config())
+    monkeypatch.setattr(irene_mission, "mission_blocks", _blocks)
+    monkeypatch.setattr(irene, "verify_installation", lambda home: tmp_path)
+    monkeypatch.setattr(irene, "run_irene", _maps)
+    expected = model.calculate(job)
+    calls = []
+
+    def broken(p, ap, ae, **kwargs):
+        calls.append(len(p))
+        protons, electrons = _maps(p, ap, ae)
+        if len(p) == 2:
+            electrons = replace(electrons, flux=electrons.flux[:-1])
+        return protons, electrons
+
+    monkeypatch.setattr(irene, "run_irene", broken)
+    with local_cache(tmp_path), erb_workers(6), pytest.raises(ValueError, match="missing"):
+        model.calculate(job)
+    assert sorted(calls) == [1, 2]
+    assert len(list(tmp_path.glob("irene-*.bin"))) == 1
+    assert mean_limit() is None
+
+    def valid(p, ap, ae, **kwargs):
+        calls.append(len(p))
+        return _maps(p, ap, ae)
+
+    monkeypatch.setattr(irene, "run_irene", valid)
+    with local_cache(tmp_path), erb_workers(4):
+        assert model.calculate(job) == expected
+    assert len(calls) == 4 and calls[2] == 2 and calls[3] > 6
 
 
 def test_persistent_gl4_exact_per_depth_and_rebuild(tmp_path: Path, monkeypatch):
