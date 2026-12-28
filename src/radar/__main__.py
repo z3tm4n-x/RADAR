@@ -33,7 +33,7 @@ from radar.project_io import calculate_project_file, read_project_file, save_pro
 from radar.pipelines.execution import MissionRun
 from radar.shielding.mission_gl4 import MissionGL4
 from radar.proton_si_support_output import SUPPORT_TABLE_ID
-from radar.shielding.hze_policy import CatimaHzeTransportOptions, SrimHzeTransportOptions
+from radar.shielding.hze_policy import CatimaHzeTransportOptions
 from radar.spectral_coverage import COVERAGE_TABLE_ID
 
 _GEO_ALTITUDE_KM = 35786.0
@@ -260,17 +260,6 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="выходной файл проекта RADAR; по умолчанию перезаписывается входной файл",
     )
     run_parser.add_argument(
-        "--srim-hze-bundle",
-        type=Path,
-        default=None,
-        help="только для повтора проекта SRIM: исходный архив ТЗЧ; нужен SHA256",
-    )
-    run_parser.add_argument(
-        "--srim-hze-sha256",
-        default=None,
-        help="ожидаемый SHA256 архива SRIM; нужен --srim-hze-bundle",
-    )
-    run_parser.add_argument(
         "--catima-hze-bundle", type=Path, default=None,
         help="явный комплект вместо штатной CATIMA для переноса ТЗЧ; нужен SHA256",
     )
@@ -434,16 +423,10 @@ def _run_init_command(args: argparse.Namespace) -> int:
 def _run_calculation_command(args: argparse.Namespace) -> int:
     """Run calculation command."""
 
-    if (args.srim_hze_bundle is None) != (args.srim_hze_sha256 is None):
-        raise ValueError(
-            "Укажите одновременно --srim-hze-bundle и --srim-hze-sha256."
-        )
     if (args.catima_hze_bundle is None) != (args.catima_hze_sha256 is None):
         raise ValueError(
             "Укажите одновременно --catima-hze-bundle и --catima-hze-sha256."
         )
-    if args.srim_hze_bundle is not None and args.catima_hze_bundle is not None:
-        raise ValueError("Выберите один путь ТЗЧ: SRIM или CATIMA; не оба одновременно.")
     if (args.mission_gl4 is None) != (args.mission_gl4_sha256 is None):
         raise ValueError("Укажите одновременно --mission-gl4 и --mission-gl4-sha256.")
     if (args.irene_blocks is None) != (args.irene_blocks_sha256 is None):
@@ -451,8 +434,6 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
     if args.irene_blocks is not None and args.mission_gl4 is None:
         raise ValueError("--irene-blocks требует --mission-gl4.")
     if args.mission_gl4 is not None:
-        if args.srim_hze_bundle is not None:
-            raise ValueError("--mission-gl4 требует CATIMA, не SRIM.")
         replay = None
         if args.irene_blocks is not None:
             from radar.erb.irene_replay import IreneBlockReplay
@@ -472,20 +453,8 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
         project_file = calculate_project_file(
             args.input, output_path=args.output, hze_transport=catima_hze,
         )
-    elif args.srim_hze_bundle is None:
-        project_file = calculate_project_file(args.input, output_path=args.output)
     else:
-        # Authenticate once, before calculating or overwriting any project file.
-        # The local archive path is not a persisted project setting.
-        srim_hze = SrimHzeTransportOptions.from_bundle(
-            args.srim_hze_bundle,
-            expected_sha256=args.srim_hze_sha256,
-        )
-        project_file = calculate_project_file(
-            args.input,
-            output_path=args.output,
-            srim_hze=srim_hze,
-        )
+        project_file = calculate_project_file(args.input, output_path=args.output)
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
@@ -596,7 +565,9 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     transport = project_file.hze_transport
     if transport is not None:
         print(f"Перенос ТЗЧ: {transport.name}, SHA256: {transport.dataset_sha256}")
-        if transport.let_edges is None:
+        if transport.backend_id == "srim_observed_bounded":
+            print("Архивный результат: только просмотр. Для расчёта CATIMA создайте новый проект.")
+        elif transport.let_edges is None:
             print("Сетки ТЗЧ не сохранены в схеме 1.0; пересчёт только в отдельный файл.")
     elif result is not None:
         print("Перенос ТЗЧ: прежние встроенные таблицы (без внешнего комплекта)")

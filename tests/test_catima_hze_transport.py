@@ -12,7 +12,7 @@ from radar.shielding.catima_hze import (
     CatimaIonStoppingTable, CatimaStoppingRow, _PathRange, transport_catima_primary,
 )
 from radar.shielding.primary_let import ElectronicLetProvenance, convert_primary_electronic_let
-from test_srim_hze_pipeline import _product
+from hze_fixtures import _product
 
 GRID = (.01, 1., 2., 3., 5., 10., 50000., 100000.)
 PROVENANCE = ElectronicLetProvenance("catima_test", "catima_test", "Synthetic only", "Outside Si")

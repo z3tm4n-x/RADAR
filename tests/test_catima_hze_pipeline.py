@@ -13,8 +13,7 @@ from radar.pipelines.hze_output import hze_shielding_output_tables
 from radar.shielding.catima_dataset import CatimaHzeDataset
 from radar.shielding.hze_policy import CatimaHzeTransportOptions, resolve_hze_transport
 from test_catima_hze_transport import table
-from test_srim_hze_pipeline import _product
-from test_srim_runtime_policy_output import _options as srim_options
+from hze_fixtures import _product
 
 EDGES = (0., 1., 3., 10.)
 
@@ -117,12 +116,9 @@ def test_inventory_snapshot_and_explicit_selection_contract() -> None:
     supplied.clear()
     assert tuple(selected.dataset.tables_by_z) == (26,)
     assert resolve_hze_transport(hze_transport=selected) is selected
-    old = srim_options()
-    assert resolve_hze_transport(srim_hze=old) is old
-    assert resolve_hze_transport(hze_transport=old) is old
     assert resolve_hze_transport() is None
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        resolve_hze_transport(srim_hze=old, hze_transport=selected)
+    with pytest.raises(ValueError, match="CATIMA"):
+        resolve_hze_transport(hze_transport=object())
 
 
 def test_let_output_cannot_be_labelled_as_other_backend() -> None:

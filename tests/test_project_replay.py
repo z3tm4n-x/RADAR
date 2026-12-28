@@ -19,7 +19,7 @@ from radar.project_file import ProjectFile, project_file_from_dict, project_file
 from radar.shielding.hze_policy import HzeTransportOptions
 from radar.version import __version__
 from test_catima_runtime_entry import _options as catima
-from test_srim_runtime_entry import SHA, _config, _options as srim
+from hze_fixtures import SHA, _config
 
 
 def _result(options: HzeTransportOptions) -> CalculationResult:
@@ -29,12 +29,10 @@ def _result(options: HzeTransportOptions) -> CalculationResult:
     )
 
 
-@pytest.mark.parametrize("options", [catima(), srim()])
 def test_pinned_replay_requires_same_provider_hash_and_grids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    options: HzeTransportOptions,
 ) -> None:
-    options = replace(options, output_energy_edges=(0.1, 1.0, 10.0))
+    options = replace(catima(), output_energy_edges=(0.1, 1.0, 10.0))
     path = tmp_path / "source.radar.json"
     out = tmp_path / "out.radar.json"
     out.write_bytes(b"keep")
@@ -51,7 +49,7 @@ def test_pinned_replay_requires_same_provider_hash_and_grids(
     assert main(["run", str(path)]) == 1
     assert f"--{options.display_name.lower()}-hze-sha256 {SHA}" in capsys.readouterr().err
     for wrong in (
-        None, catima() if options.display_name == "SRIM" else srim(),
+        None,
         replace(options, dataset=replace(options.dataset, sha256="b" * 64)),
         replace(options, let_edges=(0., 2., 4.)), replace(options, output_energy_edges=None),
     ):
@@ -62,6 +60,42 @@ def test_pinned_replay_requires_same_provider_hash_and_grids(
     project_io.calculate_project_file(path, output_path=out, hze_transport=options)
     execute.assert_called_once_with(_config(), hze_transport=options)
     assert path.read_bytes() == before == out.read_bytes()
+
+
+@pytest.mark.parametrize("schema", ["1.0", "1.1"])
+def test_srim_history_is_read_only_even_with_explicit_catima(
+    schema: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = _config()
+    template = ProjectFile.create(
+        config, calculation_result=_result(catima()),
+        hze_transport=project_io.ProjectHzeSelection.from_options(catima()),
+    ).to_dict()
+    if schema == "1.0":
+        old = ProjectFile(
+            schema, "RADAR", __version__, "2026-01-01T00:00:00+00:00", config,
+            calculation_protocol_snapshot(config, schema_version=schema),
+        ).to_dict()
+        old["calculation_result"] = template["calculation_result"]
+        template = old
+    path = tmp_path / "archived.json"
+    target = tmp_path / "keep.json"
+    target.write_bytes(b"keep")
+    path.write_text(json.dumps(template).replace("catima_bounded", "srim_observed_bounded"),
+                    encoding="utf-8")
+    before = path.read_bytes()
+    assert project_io.read_project_file(path).to_dict() == json.loads(before)
+    assert main(["show", str(path)]) == 0
+    summary = capsys.readouterr().out
+    assert "SRIM" in summary and "только просмотр" in summary
+    forbidden = Mock(side_effect=AssertionError("Archive cannot start a calculation"))
+    monkeypatch.setattr(project_io, "execute_calculation", forbidden)
+    for options in (None, catima()):
+        for out in (None, target):
+            with pytest.raises(ValueError, match="только для просмотра"):
+                project_io.calculate_project_file(path, output_path=out, hze_transport=options)
+    forbidden.assert_not_called()
+    assert path.read_bytes() == before and target.read_bytes() == b"keep"
 
 
 def test_legacy_native_result_can_only_be_recomputed_separately(

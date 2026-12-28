@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from scripts import run_srim_controls as launcher  # noqa: E402
 from scripts.run_srim_coverage import _retained_command  # noqa: E402
-from radar.shielding.srim_dataset import (  # noqa: E402
+from radar.validation.srim_dataset import (  # noqa: E402
     POLICIES, SCHEMA, SrimHzeDataset, load_srim_hze_dataset,
 )
 from radar.validation.srim_output import SrimRangeOutput, parse_srim_range_output  # noqa: E402

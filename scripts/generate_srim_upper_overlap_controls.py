@@ -25,7 +25,7 @@ REQUEST_FIELDS, STOPPING_FIELDS = old.REQUEST_FIELDS, old.STOPPING_FIELDS
 IMPLEMENTATION_PATHS = (*old.IMPLEMENTATION_PATHS, "scripts/generate_srim_upper_overlap_controls.py",
     "scripts/compare_srim_upper_overlap.py", "scripts/compare_srim_source_overlap.py",
     "scripts/summarize_srim_source_campaign.py", "src/radar/validation/srim_source_catalog.py",
-    "src/radar/shielding/srim_dataset.py", "src/radar/shielding/srim_hze.py", "src/radar/validation/srim_output.py")
+    "src/radar/validation/srim_dataset.py", "src/radar/validation/srim_hze_transport.py", "src/radar/validation/srim_output.py")
 
 
 def validate_requests(value: Any) -> tuple[dict[str, Any], ...]:

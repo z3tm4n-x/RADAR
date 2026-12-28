@@ -150,14 +150,6 @@ class ElectronicLetProvenance:
                 raise ValueError("Explicit nonempty electronic-LET provenance is required.")
 
 
-SRIM_ELECTRONIC_LET_PROVENANCE = ElectronicLetProvenance(
-    model_suffix="srim_electronic_let",
-    transformation_name="srim_electronic_let_pushforward",
-    diagnostic_reason="SRIM electronic LET: supported partial measure; release qualification pending",
-    outside_domain_reason="Supported primary exits outside SRIM Si electronic-LET domain",
-)
-
-
 def _validate_measure(transport: ElectronicLetMeasure) -> None:
     if not isinstance(transport, ElectronicLetMeasure):
         raise ValueError("A supported primary source measure with exit preimages is required.")

@@ -22,13 +22,14 @@ from scripts import run_srim_upper_pilot as pilot  # noqa: E402
 from scripts import run_srim_low_energy as low  # noqa: E402
 from scripts import run_srim_controls as launcher  # noqa: E402
 from scripts.run_srim_coverage import _retained_command  # noqa: E402
-from radar.shielding.srim_dataset import POLICIES, SCHEMA, SrimHzeDataset, load_srim_hze_dataset  # noqa: E402
+from radar.validation.srim_dataset import POLICIES, SCHEMA, SrimHzeDataset, load_srim_hze_dataset  # noqa: E402
 from radar.validation.srim_output import SrimRangeOutput, parse_srim_range_output  # noqa: E402
 from radar.validation.srim_source_catalog import build_source_catalog, MANIFEST_PATH  # noqa: E402
 
 PILOT_REPORT_SHA256 = "5955844fd96615eddbd251ddf1748d12e2a7614bd777c923e8307d46e9e1ce3c"
 PILOT_BUNDLE_SHA256 = "aef824e81874d71592b6f630aa30fe62779dae1fd7c0773f76fa0727702b90c6"
-PILOT_CODE_SHA256 = "4d6780d1be3ca0d4e3872228dabadfcb9be146e3806b1c29a7f0848a1c67dc51"
+# Reviewed since 2d67c92: only the srim_dataset import moved to radar.validation.
+PILOT_CODE_SHA256 = "7eb4852c2330b65d8efdefb1bdb32822c83111351c0d8fd42f20d7f05244594b"
 HELPER_SHA256 = {
     "scripts/run_srim_low_energy.py": "3bde501f5f239be67285e597080c170840688c958bf9736858972521c8b2403f",
     "scripts/run_srim_controls.py": "fb23dc4d16788498f6bb1c6ff655524bcba0b3972c57a522bc5bfae20e7b97e5",

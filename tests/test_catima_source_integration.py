@@ -22,9 +22,9 @@ from radar.shielding.catima_dataset import CatimaHzeDataset
 from radar.shielding.hze_policy import CatimaHzeTransportOptions
 from test_catima_hze_transport import table
 from test_gcr_pipeline_shielding import _tables
-from test_srim_hze_pipeline import _product
-from test_srim_shielding_integration import _api, _forbid_legacy
-from test_srim_source_pipeline_integration import (
+from hze_fixtures import _product
+from hze_source_fixtures import _api, _forbid_legacy
+from hze_source_fixtures import (
     DATASET_SHA, SOURCES, _GcrFixture, _SepFixture, _config, _row,
     isolated_orbit as isolated_orbit,
 )
@@ -67,7 +67,6 @@ def test_catima_runtime_all_shields_modes_and_provider_identity(
     for stage in result.shielding_let_by_thickness:
         native = stage.hze_transport_result
         assert native is not None and native.assessment_mode is mode
-        assert stage.srim_hze_result is None
         assert len(native.cases) == 1 and not native.normative_export_allowed
         assert not stage.hze_by_kind and not stage.let_results_by_kind
         assert not stage.diagnostic_let_products
@@ -161,7 +160,7 @@ def test_catima_missing_ion_stays_missing_not_zero_or_legacy_fallback(
 ) -> None:
     result = _run(source, _config(mode, shields=(1.,)), _options(missing=True))
     stage, = result.shielding_let_by_thickness
-    assert stage.hze_transport_result is not None and stage.srim_hze_result is None
+    assert stage.hze_transport_result is not None
     assert not stage.let_products
     assert not any(p.spectrum.particle is Particle.HZE for p in stage.products)
     assert stage.incomplete_reasons
@@ -221,7 +220,7 @@ def test_catima_zero_shield_is_separate_lower_stage_check_with_single_provider_c
                     hze_transport=options)
     calculate.assert_called_once_with(products=(product,), thicknesses_g_cm2=(0.,),
                                       assessment_mode=product.spectrum.assessment_mode)
-    assert result.srim_hze_result is None and result.hze_transport_result is not None
+    assert result.hze_transport_result is not None
     case, = result.hze_transport_result.cases
     assert case.transport is not None and case.let_result is not None
     assert case.transport.ledger.source_integral == pytest.approx(140.)
@@ -236,7 +235,7 @@ def test_catima_partial_aggregate_keeps_missing_ion_reason(source: RadiationSour
     missing = replace(iron, spectrum=replace(iron.spectrum, species=ParticleSpecies("Ni", 28, 58)))
     result = single(products=(iron, missing), tables=_tables(), thickness_g_cm2=1.,
                     hze_transport=_options())
-    assert result.srim_hze_result is None and result.hze_transport_result is not None
+    assert result.hze_transport_result is not None
     assert len(result.hze_transport_result.cases) == 2
     assert len(result.let_products) == 1
     aggregate = result.let_products[0].spectrum

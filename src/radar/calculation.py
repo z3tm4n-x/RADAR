@@ -45,7 +45,7 @@ from radar.pipelines.sep import SEP_PIPELINE_COMPONENT, SepPipelineResult
 from radar.project_transport import ProjectHzeSelection
 from radar.shielding.resources import proton_table_identity
 from radar.shielding.hze_policy import (
-    HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
+    HzeTransportOptions, resolve_hze_transport,
 )
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.output_tables import (
@@ -157,7 +157,6 @@ def _set_sep_pipeline_source_state(
     result: CalculationResult,
     config: CalculationConfig,
     *,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionPipelines | None = None,
 ) -> tuple[CalculationResult, SepPipelineResult]:
@@ -168,11 +167,7 @@ def _set_sep_pipeline_source_state(
     elif hze_transport is not None:
         pipeline_result = calculate_sep_pipeline_for_config(config, hze_transport=hze_transport)
     else:
-        pipeline_result = (
-            calculate_sep_pipeline_for_config(config)
-            if srim_hze is None
-            else calculate_sep_pipeline_for_config(config, srim_hze=srim_hze)
-        )
+        pipeline_result = calculate_sep_pipeline_for_config(config)
 
     result = _merge_calculation_result(
         result=result,
@@ -206,7 +201,6 @@ def _set_gcr_pipeline_source_state(
     result: CalculationResult,
     config: CalculationConfig,
     *,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionPipelines | None = None,
 ) -> tuple[CalculationResult, GcrPipelineResult]:
@@ -217,11 +211,7 @@ def _set_gcr_pipeline_source_state(
     elif hze_transport is not None:
         pipeline_result = calculate_gcr_pipeline_for_config(config, hze_transport=hze_transport)
     else:
-        pipeline_result = (
-            calculate_gcr_pipeline_for_config(config)
-            if srim_hze is None
-            else calculate_gcr_pipeline_for_config(config, srim_hze=srim_hze)
-        )
+        pipeline_result = calculate_gcr_pipeline_for_config(config)
 
     result = _merge_calculation_result(
         result=result,
@@ -829,7 +819,6 @@ def _set_normative_release_state(
 def execute_calculation(
     config: CalculationConfig,
     *,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionRun | None = None,
 ) -> CalculationResult:
@@ -845,10 +834,8 @@ def execute_calculation(
     verify_erb_runtime(config)
 
     selected = resolve_hze_transport(
-        srim_hze=srim_hze, hze_transport=hze_transport, profile=config.methodology.profile,
+        hze_transport=hze_transport, profile=config.methodology.profile,
     )
-    if srim_hze is None:
-        hze_transport = selected
     mission = resolve_mission(config, mission)
     bound = mission.bind(config, selected) if mission else None
     selection = {} if selected is None else {
@@ -879,29 +866,21 @@ def execute_calculation(
 
     for registration in bundle.registrations:
         if registration.source is RadiationSource.SEP:
-            if hze_transport is not None:
+            if selected is not None:
                 result, sep_pipeline_result = _set_sep_pipeline_source_state(
-                    result, config, hze_transport=hze_transport, mission=bound,
+                    result, config, hze_transport=selected, mission=bound,
                 )
                 continue
-            result, sep_pipeline_result = (
-                _set_sep_pipeline_source_state(result, config)
-                if srim_hze is None
-                else _set_sep_pipeline_source_state(result, config, srim_hze=srim_hze)
-            )
+            result, sep_pipeline_result = _set_sep_pipeline_source_state(result, config)
             continue
 
         if registration.source is RadiationSource.GCR:
-            if hze_transport is not None:
+            if selected is not None:
                 result, gcr_pipeline_result = _set_gcr_pipeline_source_state(
-                    result, config, hze_transport=hze_transport, mission=bound,
+                    result, config, hze_transport=selected, mission=bound,
                 )
                 continue
-            result, gcr_pipeline_result = (
-                _set_gcr_pipeline_source_state(result, config)
-                if srim_hze is None
-                else _set_gcr_pipeline_source_state(result, config, srim_hze=srim_hze)
-            )
+            result, gcr_pipeline_result = _set_gcr_pipeline_source_state(result, config)
             continue
 
         if registration.source is RadiationSource.ERB:

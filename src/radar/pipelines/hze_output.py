@@ -7,26 +7,14 @@ from radar.output_tables import (
     OutputTable, OutputTableColumn, OutputTableKind, TableCell,
     output_table_from_rows, spectrum_output_table,
 )
-from radar.pipelines.srim_hze import SrimHzePipelineResult
 from radar.pipelines.catima_hze import CatimaHzePipelineResult
 from radar.proton_let_tables import proton_let_diagnostic_output_table
 from radar.shielding.proton_let_diagnostic import ProtonLetDiagnostic, calculate_proton_let_diagnostic
 from radar.shielding.proton_si_let import ProtonSiLetTable
 
 
-def srim_shielding_output_tables(
-    *, source: RadiationSource, native_result: SrimHzePipelineResult,
-    shielded_products: tuple[SpectrumProduct, ...], let_products: tuple[SpectrumProduct, ...],
-) -> tuple[OutputTable, ...]:
-    """Compatibility wrapper retaining the original SRIM table identifiers."""
-    return hze_shielding_output_tables(
-        source=source, native_result=native_result, shielded_products=shielded_products,
-        let_products=let_products, backend_id="srim_observed_bounded",
-    )
-
-
 def hze_shielding_output_tables(
-    *, source: RadiationSource, native_result: SrimHzePipelineResult | CatimaHzePipelineResult,
+    *, source: RadiationSource, native_result: CatimaHzePipelineResult,
     shielded_products: tuple[SpectrumProduct, ...], let_products: tuple[SpectrumProduct, ...],
     backend_id: str, diagnostic_proton_si: ProtonSiLetTable | None = None,
 ) -> tuple[OutputTable, ...]:
@@ -36,9 +24,7 @@ def hze_shielding_output_tables(
     ledger describes the finite upstream source interval, not unknown tails.
     Proton energy products remain separately identifiable by particle metadata.
     """
-    if ((backend_id == "srim_observed_bounded" and not isinstance(native_result, SrimHzePipelineResult))
-            or (backend_id == "catima_bounded" and not isinstance(native_result, CatimaHzePipelineResult))
-            or backend_id not in ("srim_observed_bounded", "catima_bounded")):
+    if backend_id != "catima_bounded" or not isinstance(native_result, CatimaHzePipelineResult):
         raise ValueError("HZE result and declared backend must agree.")
     if not native_result.cases or any(case.source is not source for case in native_result.cases):
         raise ValueError("An output batch must contain native cases for exactly one source.")
@@ -46,8 +32,7 @@ def hze_shielding_output_tables(
     if len(shields) != 1:
         raise ValueError("Output tables require one shield per batch.")
     thickness = next(iter(shields))
-    provider = "srim" if backend_id == "srim_observed_bounded" else "catima"
-    prefix = f"{source.value}_{provider}_al_{thickness!r}_{native_result.assessment_mode.value}"
+    prefix = f"{source.value}_catima_al_{thickness!r}_{native_result.assessment_mode.value}"
     metadata = {
         "hze_backend": backend_id, "status": "INCOMPLETE",
         "normative_export_allowed": "false", "thickness_g_cm2": repr(thickness),

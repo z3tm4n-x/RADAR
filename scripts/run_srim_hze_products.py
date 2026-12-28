@@ -27,9 +27,9 @@ from radar.core.products import SpectrumProduct  # noqa: E402
 from radar.core.project import MissionConfig, MethodologyConfig  # noqa: E402
 from radar.core.types import AssessmentMode, Particle, SpectrumQuantity  # noqa: E402
 from radar.gcr.model import GcrModelInput, OstGcrModel  # noqa: E402
-from radar.pipelines.srim_hze import calculate_srim_hze_products  # noqa: E402
+from radar.validation.srim_hze_products import calculate_srim_hze_products  # noqa: E402
 from radar.sep.model import OstSepModel, SepModelInput  # noqa: E402
-from radar.shielding.srim_dataset import load_srim_hze_dataset  # noqa: E402
+from radar.validation.srim_dataset import load_srim_hze_dataset  # noqa: E402
 from radar.solar_activity.model import build_mission_solar_activity  # noqa: E402
 from radar.solar_activity.ost import ost_wolf_number_cycle_table  # noqa: E402
 

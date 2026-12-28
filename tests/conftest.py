@@ -21,6 +21,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Historical comparisons are opt-in: python -m pytest tests/archive
+collect_ignore = ["archive"]
+
 
 @pytest.fixture(scope="module")
 def synthetic_default_catima() -> Iterator[None]:

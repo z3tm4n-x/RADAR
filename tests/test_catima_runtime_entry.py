@@ -18,8 +18,8 @@ import radar.pipelines.execution as execution
 import radar.project_io as project_io
 from radar.core.result import NORMATIVE_RELEASE_COMPONENT, ComponentStatus
 from radar.shielding.catima_dataset import CatimaHzeDataset
-from radar.shielding.hze_policy import CatimaHzeTransportOptions, SrimHzeTransportOptions
-from test_srim_runtime_entry import SHA, _config, _options as srim_options, _result
+from radar.shielding.hze_policy import CatimaHzeTransportOptions
+from hze_fixtures import SHA, _config, _result
 
 
 def _options() -> CatimaHzeTransportOptions:
@@ -29,12 +29,11 @@ def _options() -> CatimaHzeTransportOptions:
     )
 
 
-@pytest.mark.parametrize("provider", ["catima", "srim"])
 def test_generic_selection_dispatches_once_to_both_sources_and_not_erb(
-    monkeypatch: pytest.MonkeyPatch, provider: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = _config()
-    options = _options() if provider == "catima" else srim_options()
+    options = _options()
     models = SimpleNamespace(sep_model=object(), gcr_model=object())
     observed: dict[str, dict[str, Any]] = {}
     monkeypatch.setattr(execution, "build_pipeline_source_models", lambda *a, **k: models)
@@ -47,7 +46,7 @@ def test_generic_selection_dispatches_once_to_both_sources_and_not_erb(
             raise ValueError("synthetic diagnostic provider is INCOMPLETE")
 
         return SimpleNamespace(
-            calculation_result=_result(kwargs["config"], name=f"{source}_{provider}"),
+            calculation_result=_result(kwargs["config"], name=f"{source}_catima"),
             source_products=(), on_orbit_products=(), shielded_products=(), let_products=(),
             shielding_let_by_thickness=(), production_release_products=refuse_release,
         )
@@ -82,10 +81,10 @@ def test_bad_selection_rejected_before_models_calculation_or_project_io(
     monkeypatch.setattr(project_io, "read_project_file", sentinel)
     monkeypatch.setattr(project_io, "execute_calculation", sentinel)
     kwargs: dict[str, Any] = (
-        {"srim_hze": srim_options(), "hze_transport": _options()}
+        {"srim_hze": object(), "hze_transport": _options()}
         if invalid == "two_providers" else {"hze_transport": object()}
     )
-    with pytest.raises(ValueError, match="mutually exclusive|explicit SRIM or CATIMA"):
+    with pytest.raises(TypeError if invalid == "two_providers" else ValueError, match="srim_hze|CATIMA"):
         if entry == "execute":
             calculation.execute_calculation(_config(), **kwargs)
         elif entry == "sep":
@@ -140,9 +139,13 @@ def test_cli_rejects_missing_pair_and_two_providers_before_loading(
     path.write_bytes(b"preserved")
     sentinel = Mock(side_effect=AssertionError("must not load or calculate"))
     monkeypatch.setattr(cli, "calculate_project_file", sentinel)
-    monkeypatch.setattr(SrimHzeTransportOptions, "from_bundle", sentinel)
     monkeypatch.setattr(CatimaHzeTransportOptions, "from_bundle", sentinel)
-    assert cli.main(["run", str(path), *arguments]) == 1
+    if "--srim-hze-bundle" in arguments:
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["run", str(path), *arguments])
+        assert exc.value.code == 2
+    else:
+        assert cli.main(["run", str(path), *arguments]) == 1
     sentinel.assert_not_called()
     assert path.read_bytes() == b"preserved"
 

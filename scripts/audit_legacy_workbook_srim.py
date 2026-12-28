@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from radar.validation.srim_output import parse_srim_range_output  # noqa: E402
 from radar.validation.srim_comparison import _roundtrip_match  # noqa: E402
-from radar.shielding.srim_dataset import load_srim_hze_dataset  # noqa: E402
+from radar.validation.srim_dataset import load_srim_hze_dataset  # noqa: E402
 
 WORKBOOK_SHA = "d4ed7928331a0b7abcdfe1b585504b136809a3f6823f220edfed8967c28ec684"
 REPORTS = {

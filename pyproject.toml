@@ -27,16 +27,10 @@ dev = [
     "mypy>=1.10",
 ]
 
-# The legacy SRIM reader and its two dependencies must keep their historic
-# paths: archived project replays and source checks use these exact modules.
 [tool.setuptools]
 include-package-data = false
+# Ship only runtime transport modules. Research tools stay in radar.validation.
 py-modules = [
-    "radar.validation.srim_output",
-    "radar.validation.srim_anchored_range",
-    "radar.validation.range_stopping_consistency",
-    # Keep the pinned Excel converter at its historical source path, but
-    # ship only these transport modules. CI checks the installed file set.
     "radar.shielding.catima_dataset",
     "radar.shielding.catima_hze",
     "radar.shielding.electron_al",
@@ -63,8 +57,6 @@ py-modules = [
     "radar.shielding.sep_let",
     "radar.shielding.sep_output_tables",
     "radar.shielding.sep_proton",
-    "radar.shielding.srim_dataset",
-    "radar.shielding.srim_hze",
 ]
 
 [tool.setuptools.packages.find]

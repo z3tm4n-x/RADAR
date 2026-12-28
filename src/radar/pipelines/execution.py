@@ -19,7 +19,7 @@ from radar.pipelines.gcr import GcrPipelineResult, calculate_gcr_pipeline
 from radar.pipelines.sep import SepPipelineResult, calculate_sep_pipeline
 from radar.sep.model import SepModelProtocol
 from radar.shielding.hze_policy import (
-    CatimaHzeTransportOptions, HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
+    CatimaHzeTransportOptions, HzeTransportOptions, resolve_hze_transport,
 )
 from radar.shielding.mission_gl4 import MissionGL4
 
@@ -138,17 +138,14 @@ def calculate_sep_pipeline_for_config(
     sep_hze_energy_grid_mev_per_nucleon: tuple[float, ...] | None = (
         DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
     ),
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
 ) -> SepPipelineResult:
     """Calculate the configured SEP pipeline."""
 
     selected = resolve_hze_transport(
-        srim_hze=srim_hze, hze_transport=hze_transport,
+        hze_transport=hze_transport,
         profile=config.methodology.profile if sep_hze_energy_grid_mev_per_nucleon is not None else None,
     )
-    if srim_hze is None:
-        hze_transport = selected
 
     models = build_pipeline_source_models(
         config,
@@ -160,15 +157,9 @@ def calculate_sep_pipeline_for_config(
     if mission is not None:
         return mission.bind(config, selected).sep()
 
-    if hze_transport is not None:
+    if selected is not None:
         return calculate_sep_pipeline(
-            config=config, sep_model=models.sep_model, hze_transport=hze_transport,
-        )
-    if srim_hze is not None:
-        return calculate_sep_pipeline(
-            config=config,
-            sep_model=models.sep_model,
-            srim_hze=srim_hze,
+            config=config, sep_model=models.sep_model, hze_transport=selected,
         )
     return calculate_sep_pipeline(
         config=config,
@@ -179,30 +170,21 @@ def calculate_sep_pipeline_for_config(
 def calculate_gcr_pipeline_for_config(
     config: CalculationConfig,
     *,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
 ) -> GcrPipelineResult:
     """Calculate the configured GCR pipeline."""
 
     selected = resolve_hze_transport(
-        srim_hze=srim_hze, hze_transport=hze_transport, profile=config.methodology.profile,
+        hze_transport=hze_transport, profile=config.methodology.profile,
     )
-    if srim_hze is None:
-        hze_transport = selected
 
     mission = resolve_mission(config, None)
     if mission is not None:
         return mission.bind(config, selected).gcr()
     models = build_pipeline_source_models(config)
-    if hze_transport is not None:
+    if selected is not None:
         return calculate_gcr_pipeline(
-            config=config, gcr_model=models.gcr_model, hze_transport=hze_transport,
-        )
-    if srim_hze is not None:
-        return calculate_gcr_pipeline(
-            config=config,
-            gcr_model=models.gcr_model,
-            srim_hze=srim_hze,
+            config=config, gcr_model=models.gcr_model, hze_transport=selected,
         )
     return calculate_gcr_pipeline(
         config=config,

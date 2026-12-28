@@ -57,7 +57,7 @@ def _hze_roster_reasons(
     for stage in pipeline.shielding_let_by_thickness:
         if stage.thickness_g_cm2 != thickness:
             continue
-        native = stage.hze_transport_result or stage.srim_hze_result
+        native = stage.hze_transport_result
         if native is not None:
             reasons.extend(native.incomplete_reasons)
             continue

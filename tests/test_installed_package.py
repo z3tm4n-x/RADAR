@@ -12,12 +12,6 @@ import radar
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src" / "radar"
-REPLAY = {
-    "validation/__init__.py",
-    "validation/range_stopping_consistency.py",
-    "validation/srim_anchored_range.py",
-    "validation/srim_output.py",
-}
 
 
 def _runtime_paths() -> set[str]:
@@ -30,12 +24,13 @@ def _runtime_paths() -> set[str]:
         p.relative_to(PACKAGE).as_posix() for p in (PACKAGE / "data").rglob("*")
         if p.is_file() and p.suffix in {".csv", ".dat", ".json", ".asc", ".txt"}
     }
-    return modules | data | REPLAY
+    return modules | data
 
 
 def test_explicit_wheel_modules_cover_all_runtime_transport() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     modules = config["tool"]["setuptools"]["py-modules"]
+    assert not any("srim" in path.lower() or path.startswith("validation/") for path in _runtime_paths())
     expected = {
         path for path in _runtime_paths()
         if path.startswith(("validation/", "shielding/")) and not path.endswith("/__init__.py")
@@ -64,6 +59,7 @@ def _verify_installed_wheel() -> None:
         p.relative_to(installed).as_posix() for p in installed.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     }
+    assert not any("srim" in path.lower() or path.startswith("validation/") for path in actual)
     source_files = _runtime_paths()
     native = "shielding/_gl4_native" + (".dll" if os.name == "nt" else ".so")
     expected = source_files | {native}
@@ -83,8 +79,8 @@ def _verify_installed_wheel() -> None:
     with TemporaryDirectory() as work:
         for choice in ("AE9/AP9", "AE8/AP8"):
             path = str(Path(work) / (choice.replace("/", "-") + ".json"))
-            assert main(["init", path, "--erb-model", choice, "--orbit", "circular",
-                         "--altitude-km", "400", "--inclination-deg", "51.6",
+            assert main(["init", path, "--erb-model", choice, "--perigee-km", "400",
+                         "--apogee-km", "400", "--inclination-deg", "51.6",
                          "--launch-year", "2026", "--lifetime-years", "5",
                          "--assessment-mode", "cumulative"]) == 0
             assert main(["show", path]) == 0

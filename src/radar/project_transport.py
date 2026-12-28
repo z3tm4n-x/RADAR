@@ -47,12 +47,16 @@ class ProjectHzeSelection:
                    options.let_edges, options.output_energy_edges)
 
     def check_replay(self, options: HzeTransportOptions | None) -> None:
-        flag = self.name.lower()
+        if self.backend_id == "srim_observed_bounded":
+            raise ValueError(
+                "Архивный расчёт SRIM доступен только для просмотра. "
+                "Для расчёта CATIMA создайте новый проект с теми же исходными данными."
+            )
         if (options is None or self.backend_id != options.backend_id
                 or self.dataset_sha256 != options.dataset.sha256):
             raise ValueError(
-                f"Проект требует {self.name}: --{flag}-hze-bundle PATH "
-                f"--{flag}-hze-sha256 {self.dataset_sha256}. "
+                f"Проект требует {self.name}: --catima-hze-bundle PATH "
+                f"--catima-hze-sha256 {self.dataset_sha256}. "
                 "Для смены модели или комплекта используйте исходный проект без результата."
             )
         if self.let_edges is not None and self != self.from_options(options):

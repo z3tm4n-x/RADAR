@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 from scripts import compare_srim_lower_support as shared  # noqa: E402
-from radar.shielding.srim_dataset import load_srim_hze_dataset  # noqa: E402
+from radar.validation.srim_dataset import load_srim_hze_dataset  # noqa: E402
 from radar.validation import srim_source_catalog as catalog  # noqa: E402
 
 PILOT_Z = {2, 10, 26, 92}

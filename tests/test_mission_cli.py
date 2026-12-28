@@ -130,19 +130,6 @@ def test_mission_sum_rejects_unpaired_zero_or_wrong_density(actual: float, expec
         (["--mission-gl4-sha256", "0" * 64], "--mission-gl4"),
         (["--irene-blocks", "unused"], "--irene-blocks-sha256"),
         (["--irene-blocks", "unused", "--irene-blocks-sha256", "1" * 64], "требует --mission-gl4"),
-        (
-            [
-                "--mission-gl4",
-                "unused",
-                "--mission-gl4-sha256",
-                "1" * 64,
-                "--srim-hze-bundle",
-                "unused",
-                "--srim-hze-sha256",
-                "2" * 64,
-            ],
-            "требует CATIMA",
-        ),
     ],
 )
 def test_bad_options_do_not_start_calculation(

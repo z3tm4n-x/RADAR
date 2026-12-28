@@ -31,7 +31,7 @@ from radar.shielding.let_combined import combine_hze_let_spectra, combine_let_sp
 from test_catima_hze_pipeline import options
 from test_electron_al_table import _electron_spectrum, _range_table
 from test_gcr_pipeline_shielding import _tables
-from test_srim_hze_pipeline import _product
+from hze_fixtures import _product
 
 
 def _zero_identity(

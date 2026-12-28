@@ -32,9 +32,8 @@ from radar.shielding.let_combined import combine_hze_let_spectra
 from radar.shielding.proton_al import validate_proton_output_energy_centers
 
 if TYPE_CHECKING:
-    from radar.pipelines.srim_hze import SrimHzePipelineResult
     from radar.shielding.hze_policy import (
-        HzeProductPipelineResult, HzeTransportOptions, SrimHzeTransportOptions,
+        HzeProductPipelineResult, HzeTransportOptions,
     )
 
 GCR_SHIELDING_LET_PRODUCT_KIND_ORDER: tuple[RadiationProductKind, ...] = (
@@ -78,7 +77,6 @@ class GcrShieldingLetPipelineProducts:
         GcrLetProductsResult,
     ] = field(default_factory=dict)
     incomplete_reasons: tuple[str, ...] = ()
-    srim_hze_result: SrimHzePipelineResult | None = None
     hze_transport_result: HzeProductPipelineResult | None = None
 
     @property
@@ -96,8 +94,7 @@ class GcrShieldingLetPipelineProducts:
             msg = "GCR pipeline shielding thickness must be non-negative."
             raise ValueError(msg)
 
-        if (not self.shielded_products and self.srim_hze_result is None
-                and self.hze_transport_result is None):
+        if not self.shielded_products and self.hze_transport_result is None:
             msg = "GCR pipeline shielding must produce at least one shielded product."
             raise ValueError(msg)
 
@@ -198,7 +195,6 @@ def calculate_gcr_shielding_let_products_for_thickness(
     survival_integration_steps: int = 64,
     secondary_depth_steps: int = 24,
     include_mixed_let_diagnostic: bool = True,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> GcrShieldingLetPipelineProducts:
@@ -212,15 +208,13 @@ def calculate_gcr_shielding_let_products_for_thickness(
         msg = "GCR pipeline shielding requires at least one input product."
         raise ValueError(msg)
 
-    from radar.pipelines.srim_hze import SrimHzePipelineResult
     from radar.shielding.hze_policy import resolve_hze_transport
 
-    selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected_hze = resolve_hze_transport(hze_transport=hze_transport)
     proton_by_kind: dict[RadiationProductKind, GcrProtonShieldingResult] = {}
     hze_by_kind: dict[RadiationProductKind, dict[int, GcrHzeShieldingResult]] = {}
     shielded_products: list[SpectrumProduct] = []
     incomplete_reasons: list[str] = []
-    srim_result: SrimHzePipelineResult | None = None
     native_result: HzeProductPipelineResult | None = None
     native_let_products: list[SpectrumProduct] = []
     if selected_hze is not None:
@@ -238,8 +232,6 @@ def calculate_gcr_shielding_let_products_for_thickness(
             native_result = selected_hze.calculate(
                 products=supported, thicknesses_g_cm2=(thickness_g_cm2,), assessment_mode=mode,
             )
-            if isinstance(native_result, SrimHzePipelineResult):
-                srim_result = native_result
             incomplete_reasons.extend(native_result.incomplete_reasons)
             shielded_products.extend(case.energy_product for case in native_result.cases
                                      if case.energy_product is not None)
@@ -400,7 +392,6 @@ def calculate_gcr_shielding_let_products_for_thickness(
         diagnostic_let_products=tuple(diagnostic_let_products),
         let_results_by_kind=let_results_by_kind,
         incomplete_reasons=tuple(dict.fromkeys(incomplete_reasons)),
-        srim_hze_result=srim_result,
         hze_transport_result=native_result,
     )
 
@@ -415,7 +406,6 @@ def calculate_gcr_shielding_let_products(
     survival_integration_steps: int = 64,
     secondary_depth_steps: int = 24,
     include_mixed_let_diagnostic: bool = True,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     proton_output_energy_centers_mev: tuple[float, ...] | None = None,
 ) -> tuple[GcrShieldingLetPipelineProducts, ...]:
@@ -439,7 +429,6 @@ def calculate_gcr_shielding_let_products(
             survival_integration_steps=survival_integration_steps,
             secondary_depth_steps=secondary_depth_steps,
             include_mixed_let_diagnostic=include_mixed_let_diagnostic,
-            srim_hze=srim_hze,
             hze_transport=hze_transport,
             **output_grid_kwargs,
         )

@@ -65,7 +65,7 @@ python -m radar show leo-result.radar.json --spectral-coverage
 |---|---|---|
 | [src/radar](src/radar/) | Программа, расчётные модули, форматы проекта | Да, кроме средств разработки |
 | [src/radar/data](src/radar/data/) | Таблицы, их происхождение и проверка целостности | Да |
-| [src/radar/validation](src/radar/validation/) | Исследовательские проверки | Только чтение старых данных SRIM и его зависимости |
+| [src/radar/validation](src/radar/validation/) | Исследовательские проверки | Не входят в пакет |
 | [scripts](scripts/), [tests](tests/) | Сценарии проверки, подготовка данных, тесты | Нет |
 | [docs](docs/) | ТЗ, инструкции, протоколы и [архив расчётов](docs/validation/archive/) | Нет |
 | `local_data/`, `outputs/`, `research/` | Внешние данные, результаты, рабочие материалы на компьютере | Нет, вне Git |

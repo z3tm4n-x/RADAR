@@ -13,7 +13,7 @@ from radar.core.types import (
     SpectrumCompleteness, SpectrumLocation, SpectrumQuantity,
 )
 from radar.core.units import Unit
-from radar.pipelines.srim_hze import _mass
+from radar.core.source_mass import source_mass
 from radar.shielding.catima_hze import (
     CatimaIonStoppingTable, CatimaPrimaryTransport, transport_catima_primary,
 )
@@ -126,7 +126,7 @@ def calculate_catima_hze_products(
         if key in seen:
             raise ValueError("Duplicate upstream source/ion/product.")
         seen.add(key)
-        selected.append((product, _mass(source)))
+        selected.append((product, source_mass(source)))
     if not selected:
         raise ValueError("No individual HZE source products match the selected mode.")
     cases = []

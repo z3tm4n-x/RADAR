@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -15,9 +16,9 @@ from radar.core.result import CalculationResult
 from radar.data.audit import DataAuditScope, audit_normative_resources
 from radar.project_transport import ProjectHzeSelection
 from radar.project_file import project_file_from_dict
-from radar.shielding import hze_policy as policy
+from radar.shielding import hze_policy as policy, resources
 from radar.shielding.catima_dataset import CatimaHzeDataset
-from test_srim_runtime_entry import _config, _options as srim
+from hze_fixtures import _config
 
 
 @pytest.mark.parametrize("profile", sorted(DEFAULT_CATIMA_PROFILES))
@@ -83,8 +84,8 @@ def test_srim_cannot_be_selected_for_a_new_project(tmp_path):
     src = tmp_path / "input.json"
     project_io.save_project_file(src, _config())
     before = src.read_bytes()
-    with pytest.raises(ValueError, match="SRIM"):
-        project_io.calculate_project_file(src, srim_hze=srim())
+    with pytest.raises(TypeError, match="srim_hze"):
+        project_io.calculate_project_file(src, srim_hze=object())
     assert src.read_bytes() == before
 
 
@@ -131,3 +132,19 @@ def test_auto_replay_rejects_changed_grids_and_agrees_with_log(tmp_path, monkeyp
     with pytest.raises(ValueError, match="CATIMA"):
         project_io.calculate_project_file(src, output_path=dst)
     execute.assert_not_called()
+
+
+def test_loader_does_not_read_legacy_hze_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden() -> Any:
+        pytest.fail("Legacy HZE loader must not run for CATIMA selection")
+    monkeypatch.setattr(resources, "load_normative_hze_al_range_tables", forbidden)
+    monkeypatch.setattr(resources, "load_normative_hze_si_let_tables", forbidden)
+    tables = resources.load_normative_shielding_tables(include_hze=False)
+    assert tables.hze_al_ranges_by_z == {} and tables.hze_si_let_by_z == {}
+    assert tables.proton_al_range is not None and tables.proton_si_let is not None
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "false"])
+def test_loader_rejects_nonboolean_switch(value: Any) -> None:
+    with pytest.raises(ValueError, match="boolean"):
+        resources.load_normative_shielding_tables(include_hze=value)

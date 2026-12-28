@@ -53,7 +53,7 @@ from radar.sep.pipeline_shielding import (
 from radar.shielding.resources import load_normative_shielding_tables, proton_hze_model_info
 from radar.shielding.proton_si_let import ProtonSiLetTable
 from radar.shielding.hze_policy import (
-    HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport, validate_hze_profile,
+    HzeTransportOptions, resolve_hze_transport, validate_hze_profile,
 )
 
 if TYPE_CHECKING:
@@ -108,10 +108,6 @@ def _selected_shielding_stage_incomplete_reasons(
             reason
             for result in results
             if select_products_for_assessment_mode(result.products, assessment_mode)
-            or (
-                result.srim_hze_result is not None
-                and result.srim_hze_result.assessment_mode is assessment_mode
-            )
             or (
                 result.hze_transport_result is not None
                 and result.hze_transport_result.assessment_mode is assessment_mode
@@ -449,15 +445,12 @@ def calculate_sep_pipeline(
     config: CalculationConfig,
     sep_model: SepModelProtocol,
     *,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission_gl4: MissionGL4 | None = None,
 ) -> SepPipelineResult:
     """Calculate SEP spectra and register calculation metadata."""
 
-    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
-        raise ValueError("Explicit SrimHzeTransportOptions are required.")
-    selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected_hze = resolve_hze_transport(hze_transport=hze_transport)
     diagnostic_proton_si: ProtonSiLetTable | None = None
     validate_hze_profile(config.methodology.profile, selected_hze)
 
@@ -787,7 +780,7 @@ def calculate_sep_pipeline(
         include_let_diagnostics=config.methodology.include_mixed_let_diagnostic,
     )
     for shielding_result in shielding_let_by_thickness:
-        native_result = shielding_result.hze_transport_result or shielding_result.srim_hze_result
+        native_result = shielding_result.hze_transport_result
         if native_result is not None:
             assert selected_hze is not None
             output_tables += hze_shielding_output_tables(

@@ -40,7 +40,9 @@ CONTENT_SHA256 = {
 # Reviewed source updates since the mass campaign, in addition to the files
 # pinned by its manifest. This is not a blanket exemption for Python files.
 REVIEWED_SOURCE_SHA256 = {
-    "src/radar/gcr/parameters.py": "873176295cf32337d051ae6f77cab6d72c0b1df30b80fca7c58e080dd78ff8da",
+    # c236a7b: NEK He intensity coefficient and provenance only. All 84
+    # projectiles, masses and zero-source records must still match the archive.
+    "src/radar/gcr/parameters.py": "1bdd660640817afb7dfcea30f529c51265ebccdf6e482e94bc33cb183fc3a2a0",
     "src/radar/sep/hze_spectrum.py": "b404090b09f581725398587ecbf91fd3d218f8665e76b80a1629d101a9531196",
     "src/radar/data/integrity.py": "5147b4c3fdeff50b3c071db2802df867b9f5b790560193ff7db0724754e5834c",
 }

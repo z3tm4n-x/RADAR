@@ -1,4 +1,4 @@
-"""Offline CATIMA defaults and explicit historical HZE stopping providers.
+"""CATIMA heavy-ion transport with a verified offline dataset.
 
 This changes the HZE transport provider, not the OST source models. No native
 program is launched and no high-energy continuation is inferred. Machine-local
@@ -18,17 +18,13 @@ from typing import TypeAlias
 from radar.core.products import SpectrumProduct
 from radar.core.profiles import DEFAULT_CATIMA_PROFILES, MethodologyProfile
 from radar.core.types import AssessmentMode
-from radar.pipelines.srim_hze import SrimHzePipelineResult, calculate_srim_hze_products
 from radar.pipelines.catima_hze import CatimaHzePipelineResult, calculate_catima_hze_products
 from radar.shielding.catima_dataset import CatimaHzeDataset, load_catima_hze_dataset
 from radar.shielding.catima_hze import CatimaIonStoppingTable
-from radar.shielding.srim_dataset import SrimHzeDataset, load_srim_hze_dataset
-from radar.shielding.srim_hze import SrimIonStoppingTable
 
 # A display grid, not a physical support limit. Contributions beyond it remain
-# in the LET ledger. Same grid as the previously exercised SRIM product runner.
+# in the LET ledger.
 DEFAULT_HZE_LET_EDGES = (0., *(10 ** (-4 + 7 * i / 140) for i in range(141)))
-DEFAULT_SRIM_LET_EDGES = DEFAULT_HZE_LET_EDGES  # historical Python API
 DEFAULT_CATIMA_SHA256 = "a4878a0e9f34b289c0673e75dd0b6e1e09e344393f0ffb7a91b039f1e361f283"
 
 
@@ -43,60 +39,6 @@ def validate_hze_grids(let_edges: tuple[float, ...], energy_edges: tuple[float, 
             raise ValueError("Output grid edges must be finite and in their physical domain.")
         if any(a >= b for a, b in zip(grid, grid[1:])):
             raise ValueError("Output grid edges must increase strictly.")
-
-
-@dataclass(frozen=True)
-class SrimHzeTransportOptions:
-    """Use exactly this Al/Si pair inventory, without a legacy-table fallback.
-
-    Al: integral of electronic + elastic nuclear stopping, anchored at the
-    first measured positive energy; projected ranges are not path ranges.
-    Si: electronic stopping only. Below-anchor residuals and unsupported
-    incident energies are unresolved, not automatically stopped or zero.
-    """
-
-    dataset: SrimHzeDataset
-    let_edges: tuple[float, ...] = DEFAULT_SRIM_LET_EDGES
-    output_energy_edges: tuple[float, ...] | None = None
-    normative_export_allowed: bool = field(default=False, init=False)
-
-    @property
-    def backend_id(self) -> str:
-        return "srim_observed_bounded"
-
-    @property
-    def display_name(self) -> str:
-        return "SRIM"
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.dataset, SrimHzeDataset):
-            raise ValueError("An explicit SRIM HZE dataset is required.")
-        if re.fullmatch(r"[0-9a-f]{64}", self.dataset.sha256) is None:
-            raise ValueError("SRIM dataset must carry its lowercase SHA256.")
-        tables = dict(self.dataset.tables_by_z)
-        if any(type(z) is not int or not isinstance(table, SrimIonStoppingTable) or table.z != z
-               for z, table in tables.items()):
-            raise ValueError("SRIM table identities must match the declared mapping keys.")
-        object.__setattr__(self, "dataset", replace(
-            self.dataset, tables_by_z=MappingProxyType(tables),
-            manifest=MappingProxyType(dict(self.dataset.manifest)),
-        ))
-        validate_hze_grids(self.let_edges, self.output_energy_edges)
-
-    @classmethod
-    def from_bundle(cls, path: Path, *, expected_sha256: str) -> SrimHzeTransportOptions:
-        """Authenticate the archive and every native record before calculation."""
-        return cls(load_srim_hze_dataset(path, expected_sha256=expected_sha256))
-
-    def calculate(
-        self, *, products: tuple[SpectrumProduct, ...], thicknesses_g_cm2: tuple[float, ...],
-        assessment_mode: AssessmentMode,
-    ) -> SrimHzePipelineResult:
-        return calculate_srim_hze_products(
-            products=products, tables=self.dataset.tables_by_z,
-            thicknesses_g_cm2=thicknesses_g_cm2, assessment_mode=assessment_mode,
-            let_edges=self.let_edges, output_energy_edges=self.output_energy_edges,
-        )
 
 
 @dataclass(frozen=True)
@@ -151,8 +93,8 @@ class CatimaHzeTransportOptions:
         )
 
 
-HzeTransportOptions: TypeAlias = SrimHzeTransportOptions | CatimaHzeTransportOptions
-HzeProductPipelineResult: TypeAlias = SrimHzePipelineResult | CatimaHzePipelineResult
+HzeTransportOptions: TypeAlias = CatimaHzeTransportOptions
+HzeProductPipelineResult: TypeAlias = CatimaHzePipelineResult
 
 
 def default_catima_path() -> Path:
@@ -195,20 +137,14 @@ def validate_hze_profile(profile: MethodologyProfile, selected: HzeTransportOpti
 
 
 def resolve_hze_transport(
-    *, srim_hze: SrimHzeTransportOptions | None = None,
+    *,
     hze_transport: HzeTransportOptions | None = None,
     profile: MethodologyProfile | None = None,
 ) -> HzeTransportOptions | None:
     """Pass a profile at a calculation boundary, not when reading historical data."""
-    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
-        raise ValueError("srim_hze must be SrimHzeTransportOptions or None.")
-    if hze_transport is not None and not isinstance(
-        hze_transport, (SrimHzeTransportOptions, CatimaHzeTransportOptions)
-    ):
-        raise ValueError("hze_transport must be explicit SRIM or CATIMA transport options.")
-    if srim_hze is not None and hze_transport is not None:
-        raise ValueError("Select one HZE provider; srim_hze and hze_transport are mutually exclusive.")
-    selected = srim_hze if srim_hze is not None else hze_transport
+    if hze_transport is not None and not isinstance(hze_transport, CatimaHzeTransportOptions):
+        raise ValueError("Explicit CATIMA transport options are required.")
+    selected = hze_transport
     if profile is not None:
         validate_hze_profile(profile, selected)
         if selected is None and profile in DEFAULT_CATIMA_PROFILES:

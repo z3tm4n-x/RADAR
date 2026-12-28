@@ -19,16 +19,15 @@ from radar.core.units import Unit
 from radar.pipelines.hze_output import hze_shielding_output_tables
 from radar.shielding.proton_si_let import ProtonSiLetTable
 from test_catima_hze_pipeline import options as catima_options
-from test_srim_hze_pipeline import _product
-from test_srim_runtime_policy_output import _options as srim_options
+from hze_fixtures import _product
 
 
 THICKNESS = 0.123456789012345
 
 
-def _inputs(provider, source, peak):
+def _inputs(source, peak):
     ion = _product(source=source, peak=peak)
-    options = srim_options() if provider == "srim" else catima_options()
+    options = catima_options()
     mode = AssessmentMode.PEAK if peak else AssessmentMode.CUMULATIVE
     result = options.calculate(
         products=(ion,), thicknesses_g_cm2=(THICKNESS,), assessment_mode=mode
@@ -58,12 +57,11 @@ def _inputs(provider, source, peak):
     }
 
 
-@pytest.mark.parametrize("provider", ["srim", "catima"])
 @pytest.mark.parametrize("source", [RadiationSource.SEP, RadiationSource.GCR])
 @pytest.mark.parametrize("peak", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
-def test_native_totals_use_only_passed_si_range_in_selected_mode(provider, source, peak, enabled):
-    proton, batch = _inputs(provider, source, peak)
+def test_native_totals_use_only_passed_si_range_in_selected_mode(source, peak, enabled):
+    proton, batch = _inputs(source, peak)
     # Deliberately different from packaged Si energies. No global Si table reload, no
     # use of the ion provider for proton stopping, no extension to missing energies.
     table = ProtonSiLetTable((2.5, 6.0), (0.28, 0.21), (0.28, 0.21), (0.0, 0.0))
@@ -78,7 +76,7 @@ def test_native_totals_use_only_passed_si_range_in_selected_mode(provider, sourc
         return
     t = diagnostic[0]
     meta = dict(t.metadata)
-    assert repr(THICKNESS) in t.table_id and provider in t.table_id and source.value in t.table_id
+    assert repr(THICKNESS) in t.table_id and "catima" in t.table_id and source.value in t.table_id
     assert t.rows and meta["let_role"] == "proton_diagnostic" and meta["source"] == source.value
     assert meta["normative_export_allowed"] == "false" and meta["completeness"] == "incomplete"
     assert meta["input_table_id"] == result[0].table_id
@@ -97,7 +95,7 @@ def test_native_totals_use_only_passed_si_range_in_selected_mode(provider, sourc
 
 @pytest.mark.parametrize("which", ["missing", "primary_only", "duplicate", "disjoint"])
 def test_unavailable_native_diagnostic_does_not_fabricate_zero(which):
-    p, batch = _inputs("catima", RadiationSource.SEP, False)
+    p, batch = _inputs(RadiationSource.SEP, False)
     ps = (p,) if which == "disjoint" else (p, p) if which == "duplicate" else ()
     if which == "primary_only":
         ps = (SpectrumProduct(p.kind, replace(p.spectrum, model="primary")),)

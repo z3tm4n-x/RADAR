@@ -72,10 +72,9 @@ from radar.sep.model import ost_sep_required_hze_ions
 from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
 from radar.shielding.hze_policy import (
     CatimaHzeTransportOptions, HzeProductPipelineResult, HzeTransportOptions,
-    SrimHzeTransportOptions, resolve_hze_transport,
+    resolve_hze_transport,
 )
 from radar.pipelines.catima_hze import CatimaHzePipelineResult
-from radar.pipelines.srim_hze import SrimHzePipelineResult
 from radar.validation.report_io import write_new_json_report
 from radar.version import __version__
 
@@ -306,7 +305,7 @@ def _positive_sep_shields(
             thickness_g_cm2=item.thickness_g_cm2,
             products=_selected_products(item.products, mode),
             incomplete_reasons=item.incomplete_reasons,
-            hze_transport_result=item.hze_transport_result or item.srim_hze_result,
+            hze_transport_result=item.hze_transport_result,
         )
         for item in result.shielding_let_by_thickness
     )
@@ -321,7 +320,7 @@ def _positive_gcr_shields(
             thickness_g_cm2=item.thickness_g_cm2,
             products=_selected_products(item.products, mode),
             incomplete_reasons=item.incomplete_reasons,
-            hze_transport_result=item.hze_transport_result or item.srim_hze_result,
+            hze_transport_result=item.hze_transport_result,
         )
         for item in result.shielding_let_by_thickness
     )
@@ -364,7 +363,7 @@ def _zero_sep_shield(
     return Stage4ZeroShieldExecution(
         products=result.shielded_products,
         incomplete_reasons=result.incomplete_reasons,
-        hze_transport_result=result.hze_transport_result or result.srim_hze_result,
+        hze_transport_result=result.hze_transport_result,
     )
 
 
@@ -385,7 +384,7 @@ def _zero_gcr_shield(
     return Stage4ZeroShieldExecution(
         products=result.shielded_products,
         incomplete_reasons=result.incomplete_reasons,
-        hze_transport_result=result.hze_transport_result or result.srim_hze_result,
+        hze_transport_result=result.hze_transport_result,
     )
 
 
@@ -1227,7 +1226,7 @@ def _native_transport_summary(
     """Export all native cases, without adding species LET to an aggregate twice."""
     if result is None:
         return None
-    if not isinstance(result, (SrimHzePipelineResult, CatimaHzePipelineResult)):
+    if not isinstance(result, CatimaHzePipelineResult):
         raise ValueError("An explicit typed native HZE result is required.")
     if (result.assessment_mode is not mode or not result.cases
             or any(case.source is not source or case.thickness_g_cm2 != thickness
@@ -1249,8 +1248,7 @@ def _native_transport_summary(
             "status": case.completeness.value, "normative_export_allowed": False,
         })
     return {
-        "backend": ("srim_observed_bounded" if isinstance(result, SrimHzePipelineResult)
-                    else "catima_bounded"),
+        "backend": "catima_bounded",
         "assessment_mode": mode.value, "source": source.value,
         "thickness_g_cm2": thickness,
         "integral_unit": (Unit.INTEGRAL_FLUX.value if mode is AssessmentMode.PEAK
@@ -1832,8 +1830,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Return exit code 1 when the diagnostic report contains release blockers.",
     )
-    parser.add_argument("--srim-hze-bundle", type=Path)
-    parser.add_argument("--srim-hze-sha256")
     parser.add_argument("--catima-hze-bundle", type=Path)
     parser.add_argument("--catima-hze-sha256")
     arguments = parser.parse_args(argv)
@@ -1843,17 +1839,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                if arguments.erb_model else DEFAULT_METHODOLOGY_PROFILE)
     if arguments.output is not None and arguments.output.exists():
         raise FileExistsError("Stage-4 output must be a new path; existing reports are preserved.")
-    if ((arguments.srim_hze_bundle is None) != (arguments.srim_hze_sha256 is None)
-            or (arguments.catima_hze_bundle is None) != (arguments.catima_hze_sha256 is None)):
+    if (arguments.catima_hze_bundle is None) != (arguments.catima_hze_sha256 is None):
         raise ValueError("Each native HZE bundle requires its expected SHA256 and vice versa.")
-    if arguments.srim_hze_bundle is not None and arguments.catima_hze_bundle is not None:
-        raise ValueError("Select one HZE provider: SRIM or CATIMA, never both.")
     hze_transport: HzeTransportOptions | None = None
-    if arguments.srim_hze_bundle is not None:
-        hze_transport = SrimHzeTransportOptions.from_bundle(
-            arguments.srim_hze_bundle, expected_sha256=arguments.srim_hze_sha256,
-        )
-    elif arguments.catima_hze_bundle is not None:
+    if arguments.catima_hze_bundle is not None:
         hze_transport = CatimaHzeTransportOptions.from_bundle(
             arguments.catima_hze_bundle, expected_sha256=arguments.catima_hze_sha256,
         )

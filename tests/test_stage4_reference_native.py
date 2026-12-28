@@ -18,13 +18,12 @@ from radar.core.spectra import ParticleSpecies, ShieldingDescriptor
 from radar.core.types import AssessmentMode, RadiationSource, SpectrumOrdinateBasis
 from radar.data.audit import DataAuditReport, DataAuditScope
 from radar.shielding.hze_policy import (
-    CatimaHzeTransportOptions, HzeTransportOptions, SrimHzeTransportOptions,
+    CatimaHzeTransportOptions, HzeTransportOptions,
 )
 from radar.shielding.let_combined import combine_hze_let_spectra
 from radar.validation import stage4_spectra as runner
 from test_catima_hze_pipeline import options as catima_options
-from test_srim_hze_pipeline import _product
-from test_srim_runtime_policy_output import _options as srim_options
+from hze_fixtures import _product
 
 # Reuse the old portable fixtures without widening this check to unrelated
 # historical tests' untyped JSON assertions.
@@ -76,13 +75,12 @@ def _native_source(
     )
 
 
-@pytest.mark.parametrize("provider", ["srim", "catima"])
 @pytest.mark.parametrize("source", [RadiationSource.GCR, RadiationSource.SEP])
 @pytest.mark.parametrize("mode", tuple(AssessmentMode))
 def test_native_spectra_ledgers_and_zero_physics_are_distinct_from_release(
-    provider: str, source: RadiationSource, mode: AssessmentMode,
+    source: RadiationSource, mode: AssessmentMode,
 ) -> None:
-    selected = srim_options() if provider == "srim" else catima_options()
+    selected = catima_options()
     result = _native_source(selected, source, mode)
     config = runner.build_stage4_reference_config(runner.STAGE4_REFERENCE_SCENARIOS[1], mode)
     summary: Any = runner._source_summary(result, config)
@@ -264,17 +262,13 @@ def test_native_selection_refuses_custom_executor_or_changing_code(monkeypatch: 
 
 
 @pytest.mark.parametrize("args", [
-    ["--srim-hze-bundle", "x"], ["--srim-hze-sha256", "a"*64],
     ["--catima-hze-bundle", "x"], ["--catima-hze-sha256", "a"*64],
-    ["--srim-hze-bundle", "x", "--srim-hze-sha256", "a"*64,
-     "--catima-hze-bundle", "y", "--catima-hze-sha256", "b"*64],
 ])
 def test_cli_rejects_ambiguous_or_incomplete_selection_before_work(
     args: list[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     forbidden = Mock(side_effect=AssertionError("Must fail before work"))
     monkeypatch.setattr(runner, "run_stage4_reference_validation", forbidden)
-    monkeypatch.setattr(SrimHzeTransportOptions, "from_bundle", forbidden)
     monkeypatch.setattr(CatimaHzeTransportOptions, "from_bundle", forbidden)
     with pytest.raises(ValueError):
         runner.main(args)
@@ -292,14 +286,13 @@ def test_cli_preserves_existing_reports_before_work(tmp_path: Path, monkeypatch:
     forbidden.assert_not_called()
 
 
-@pytest.mark.parametrize("provider", ["srim", "catima"])
 @pytest.mark.parametrize("suffix", [".json", ".json.gz"])
 def test_cli_native_provider_and_progress_preserve_json(
-    provider: str, suffix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    suffix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    selected = srim_options() if provider == "srim" else catima_options()
-    cls = SrimHzeTransportOptions if provider == "srim" else CatimaHzeTransportOptions
+    selected = catima_options()
+    cls = CatimaHzeTransportOptions
     loader = Mock(return_value=selected)
     monkeypatch.setattr(cls, "from_bundle", loader)
 
@@ -314,7 +307,7 @@ def test_cli_native_provider_and_progress_preserve_json(
     output = tmp_path / f"new{suffix}"
     assert runner.main([
         "--scenario", "GEO", "--mode", "peak", "--output", str(output),
-        f"--{provider}-hze-bundle", "input.json", f"--{provider}-hze-sha256", "a"*64,
+        "--catima-hze-bundle", "input.json", "--catima-hze-sha256", "a"*64,
         "--fail-on-release-blockers",
     ]) == 1
     payload = output.read_bytes()

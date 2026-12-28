@@ -55,7 +55,7 @@ from radar.output_tables import OutputTable
 from radar.pipelines.shield_ids import shield_table_id_token
 from radar.pipelines.hze_output import hze_shielding_output_tables
 from radar.shielding.hze_policy import (
-    HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport, validate_hze_profile,
+    HzeTransportOptions, resolve_hze_transport, validate_hze_profile,
 )
 from radar.shielding.resources import load_normative_shielding_tables, proton_hze_model_info
 from radar.shielding.proton_si_let import ProtonSiLetTable
@@ -130,10 +130,6 @@ def _selected_shielding_stage_incomplete_reasons(
             reason
             for result in results
             if select_products_for_assessment_mode(result.products, assessment_mode)
-            or (
-                result.srim_hze_result is not None
-                and result.srim_hze_result.assessment_mode is assessment_mode
-            )
             or (
                 result.hze_transport_result is not None
                 and result.hze_transport_result.assessment_mode is assessment_mode
@@ -519,7 +515,6 @@ def calculate_gcr_pipeline(
     config: CalculationConfig,
     gcr_model: GcrModelProtocol,
     *,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     proton_output_energy_centers_mev: tuple[float, ...] | None = None,
     mission_gl4: MissionGL4 | None = None,
@@ -542,9 +537,7 @@ def calculate_gcr_pipeline(
     if proton_output_grid is not None:
         output_grid_kwargs["proton_output_energy_centers_mev"] = proton_output_grid
 
-    if srim_hze is not None and not isinstance(srim_hze, SrimHzeTransportOptions):
-        raise ValueError("Explicit SrimHzeTransportOptions are required.")
-    selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected_hze = resolve_hze_transport(hze_transport=hze_transport)
     diagnostic_proton_si: ProtonSiLetTable | None = None
     validate_hze_profile(config.methodology.profile, selected_hze)
 
@@ -876,7 +869,7 @@ def calculate_gcr_pipeline(
         include_let_diagnostics=config.methodology.include_mixed_let_diagnostic,
     )
     for shielding_result in shielding_let_by_thickness:
-        native_result = shielding_result.hze_transport_result or shielding_result.srim_hze_result
+        native_result = shielding_result.hze_transport_result
         if native_result is not None:
             assert selected_hze is not None
             output_tables += hze_shielding_output_tables(

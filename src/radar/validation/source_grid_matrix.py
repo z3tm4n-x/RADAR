@@ -43,7 +43,7 @@ from radar.model_registry import source_model_instances_for_pipeline_config
 from radar.pipelines.catima_hze import CATIMA_ELECTRONIC_LET_PROVENANCE
 from radar.pipelines.gcr import _apply_normative_source_domain_contract
 from radar.pipelines.sep_source_products import apply_ost_geomagnetic_penetration_to_sep_products
-from radar.pipelines.srim_hze import _mass
+from radar.core.source_mass import source_mass
 from radar.sep.model import SepModelInput, ost_sep_required_hze_ions
 from radar.shielding.catima_dataset import CatimaHzeDataset, load_catima_hze_dataset
 from radar.shielding.catima_hze import transport_catima_primary
@@ -289,7 +289,7 @@ def nesting_check(
                       "mission_duration_s", "location", "model_reference"):
             if getattr(old, field) != getattr(new, field):
                 raise ValueError(f"Physical source metadata changed: {field}.")
-        if old.particle is Particle.HZE and _mass(old) != _mass(new):
+        if old.particle is Particle.HZE and source_mass(old) != source_mass(new):
             raise ValueError("Literal source A changed during refinement.")
         for x, y in zip(old.y, common_values, strict=True):
             delta = abs(x-y)
@@ -333,7 +333,7 @@ def _gcr_event_grid_info(product: SpectrumProduct, level: int) -> dict[str, str]
         candidates = int(params["annual_crossing_candidate_count"])
         guard_width = float(params["max_bracket_relative_width"])
         assert spectrum.species is not None and spectrum.species.atomic_number is not None
-        mass_to_charge = _mass(spectrum) / spectrum.species.atomic_number
+        mass_to_charge = source_mass(spectrum) / spectrum.species.atomic_number
         valid = (
             spectrum.x == expected and params["policy"] == GCR_LAG_GRID_POLICY
             and params["source_timeline_policy"] == OST_G1_ANNUAL_STEP_MONTHLY_POLICY
@@ -466,7 +466,7 @@ def _hze_metrics(product: SpectrumProduct, dataset: CatimaHzeDataset, shield: fl
         return {"status": "INCOMPLETE", "missing_pair": True, "values": None,
                 "source_integral": _integral(product), "source_exactly_zero_on_declared_grid": not any(s.y),
                 "reasons": [*s.incomplete_reasons, "Missing CATIMA Al/Si pair; no zero fill or fallback."]}
-    transport = transport_catima_primary(s, table, shield, source_mass_parameter_u=_mass(s))
+    transport = transport_catima_primary(s, table, shield, source_mass_parameter_u=source_mass(s))
     upper = 2 * max(100., max(table.si_electronic_let))
     edges = (0., *LET_THRESHOLDS, upper)
     let = convert_primary_electronic_let(transport, let_edges=edges,
@@ -500,7 +500,7 @@ def _hze_metrics(product: SpectrumProduct, dataset: CatimaHzeDataset, shield: fl
             "let_balance_residual": let.ledger.balance_residual,
             "zero_energy_identity": True if shield == 0 else None,
             "metadata_verified": True,
-            "source_mass_parameter_u": _mass(s), "dataset_ref": table.dataset_ref,
+            "source_mass_parameter_u": source_mass(s), "dataset_ref": table.dataset_ref,
             "reasons": list(dict.fromkeys((*transport.spectrum.incomplete_reasons,
                                            *let.spectrum.incomplete_reasons)))}
 

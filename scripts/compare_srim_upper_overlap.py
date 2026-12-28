@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import compare_srim_source_overlap as shared  # noqa: E402
-from radar.shielding.srim_dataset import load_srim_hze_dataset  # noqa: E402
+from radar.validation.srim_dataset import load_srim_hze_dataset  # noqa: E402
 from radar.validation.srim_source_catalog import build_source_catalog, MANIFEST_PATH  # noqa: E402
 from radar.validation.srim_output import SrimRangeOutput  # noqa: E402
 

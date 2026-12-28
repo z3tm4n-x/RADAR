@@ -17,7 +17,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from radar.shielding.srim_dataset import load_srim_hze_dataset  # noqa: E402
+from radar.validation.srim_dataset import load_srim_hze_dataset  # noqa: E402
 
 CUTOFFS = (1000., 3000., 5000., 10000.)
 MANTISSAS = tuple(Decimal(v) for v in (

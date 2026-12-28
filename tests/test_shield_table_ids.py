@@ -10,7 +10,6 @@ from radar.pipelines import erb, gcr, sep
 from radar.pipelines.catima_hze import CatimaHzePipelineResult, CatimaHzeProductCase
 from radar.pipelines.hze_output import hze_shielding_output_tables
 from radar.pipelines.shield_ids import shield_table_id_token
-from radar.pipelines.srim_hze import SrimHzePipelineResult, SrimHzeProductCase
 
 
 _SHIELDS = (0.1, nextafter(0.1, inf))
@@ -63,17 +62,10 @@ def test_legacy_source_prefixes_preserve_both_tables_in_real_result_container(pi
     assert tuple(t.rows[0].cells[0] for t in result.output_tables) == _SHIELDS
 
 
-@pytest.mark.parametrize(
-    "provider,case_type,result_type",
-    [
-        ("srim_observed_bounded", SrimHzeProductCase, SrimHzePipelineResult),
-        ("catima_bounded", CatimaHzeProductCase, CatimaHzePipelineResult),
-    ],
-)
-def test_native_hze_table_ids_already_roundtrip_both_shields(provider, case_type, result_type):
+def test_native_hze_table_ids_already_roundtrip_both_shields():
     result = _result()
     for t in _SHIELDS:
-        case = case_type(
+        case = CatimaHzeProductCase(
             RadiationProductKind.MISSION_FLUENCE,
             RadiationSource.GCR,
             89,
@@ -86,10 +78,10 @@ def test_native_hze_table_ids_already_roundtrip_both_shields(provider, case_type
         )
         (ledger,) = hze_shielding_output_tables(
             source=RadiationSource.GCR,
-            native_result=result_type(AssessmentMode.CUMULATIVE, (case,)),
+            native_result=CatimaHzePipelineResult(AssessmentMode.CUMULATIVE, (case,)),
             shielded_products=(),
             let_products=(),
-            backend_id=provider,
+            backend_id="catima_bounded",
         )
         result = result.set_output_table(ledger)
     assert [float(dict(t.metadata)["thickness_g_cm2"]) for t in result.output_tables] == list(

@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from scripts import run_srim_controls as launcher  # noqa: E402
 from scripts import run_srim_low_energy as pilot  # noqa: E402
 from scripts.run_srim_coverage import _retained_command  # noqa: E402
-from radar.shielding.srim_dataset import (  # noqa: E402
+from radar.validation.srim_dataset import (  # noqa: E402
     POLICIES, SCHEMA, SrimHzeDataset, load_srim_hze_dataset,
 )
 from radar.validation.srim_output import SrimRangeOutput, parse_srim_range_output  # noqa: E402
@@ -30,7 +30,8 @@ from radar.validation.srim_source_catalog import build_source_catalog  # noqa: E
 
 PILOT_REPORT_SHA256 = "b280096db02201fee59bc0dc9e7ba68daaa30cbd823158790fd80b45fddc9f2c"
 PILOT_BUNDLE_SHA256 = "8ec49fef7e5c36fb7b2ea2acfad70fa6acab100588d6d1bc3a5ebb216347b078"
-PILOT_CODE_SHA256 = "3bde501f5f239be67285e597080c170840688c958bf9736858972521c8b2403f"
+# Reviewed since 2d67c92: only the srim_dataset import moved to radar.validation.
+PILOT_CODE_SHA256 = "d9bdfc64add3ba6c615d8087bcd4574431bae7136c0c2b43d254b616e190a684"
 _sha, _identity, _write_new, _json = launcher._sha, launcher._identity, launcher._write_new, launcher._json
 _execute = launcher._execute
 FLAGS = pilot._FLAGS

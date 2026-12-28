@@ -38,9 +38,8 @@ from radar.shielding.sep_proton import (
 )
 
 if TYPE_CHECKING:
-    from radar.pipelines.srim_hze import SrimHzePipelineResult
     from radar.shielding.hze_policy import (
-        HzeProductPipelineResult, HzeTransportOptions, SrimHzeTransportOptions,
+        HzeProductPipelineResult, HzeTransportOptions,
     )
 
 SEP_HZE_AL_SHIELDING_MODEL = "sep_hze_al_shielding_primary_csda"
@@ -151,7 +150,6 @@ class SepShieldingLetPipelineProducts:
         SepLetProductsResult,
     ] = field(default_factory=dict)
     incomplete_reasons: tuple[str, ...] = ()
-    srim_hze_result: SrimHzePipelineResult | None = None
     hze_transport_result: HzeProductPipelineResult | None = None
 
     @property
@@ -163,8 +161,7 @@ class SepShieldingLetPipelineProducts:
     def __post_init__(self) -> None:
         _validate_thickness(self.thickness_g_cm2, "SEP pipeline shielding thickness")
 
-        if (not self.shielded_products and self.srim_hze_result is None
-                and self.hze_transport_result is None):
+        if not self.shielded_products and self.hze_transport_result is None:
             msg = "SEP pipeline shielding must produce at least one shielded product."
             raise ValueError(msg)
 
@@ -609,7 +606,6 @@ def calculate_sep_shielding_let_products_for_thickness(
     survival_integration_steps: int = 64,
     secondary_depth_steps: int = 24,
     include_mixed_let_diagnostic: bool = True,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
 ) -> SepShieldingLetPipelineProducts:
     """Calculate SEP shielding and combined LET products for one thickness."""
@@ -618,15 +614,13 @@ def calculate_sep_shielding_let_products_for_thickness(
         msg = "SEP pipeline shielding requires at least one input product."
         raise ValueError(msg)
 
-    from radar.pipelines.srim_hze import SrimHzePipelineResult
     from radar.shielding.hze_policy import resolve_hze_transport
 
-    selected_hze = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected_hze = resolve_hze_transport(hze_transport=hze_transport)
     proton_by_kind: dict[RadiationProductKind, SepProtonShieldingResult] = {}
     hze_by_kind: dict[RadiationProductKind, dict[int, SepHzeShieldingResult]] = {}
     shielded_products: list[SpectrumProduct] = []
     incomplete_reasons: list[str] = []
-    srim_result: SrimHzePipelineResult | None = None
     native_result: HzeProductPipelineResult | None = None
     native_let_products: list[SpectrumProduct] = []
     if selected_hze is not None:
@@ -644,8 +638,6 @@ def calculate_sep_shielding_let_products_for_thickness(
             native_result = selected_hze.calculate(
                 products=supported, thicknesses_g_cm2=(thickness_g_cm2,), assessment_mode=mode,
             )
-            if isinstance(native_result, SrimHzePipelineResult):
-                srim_result = native_result
             incomplete_reasons.extend(native_result.incomplete_reasons)
             shielded_products.extend(case.energy_product for case in native_result.cases
                                      if case.energy_product is not None)
@@ -800,7 +792,6 @@ def calculate_sep_shielding_let_products_for_thickness(
         diagnostic_let_products=tuple(diagnostic_let_products),
         let_results_by_kind=let_results_by_kind,
         incomplete_reasons=tuple(dict.fromkeys(incomplete_reasons)),
-        srim_hze_result=srim_result,
         hze_transport_result=native_result,
     )
 
@@ -815,7 +806,6 @@ def calculate_sep_shielding_let_products(
     survival_integration_steps: int = 64,
     secondary_depth_steps: int = 24,
     include_mixed_let_diagnostic: bool = True,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
 ) -> tuple[SepShieldingLetPipelineProducts, ...]:
     """Calculate SEP shielding and LET products for all configured thicknesses."""
@@ -834,7 +824,6 @@ def calculate_sep_shielding_let_products(
             survival_integration_steps=survival_integration_steps,
             secondary_depth_steps=secondary_depth_steps,
             include_mixed_let_diagnostic=include_mixed_let_diagnostic,
-            srim_hze=srim_hze,
             hze_transport=hze_transport,
         )
         for thickness_g_cm2 in thicknesses_g_cm2

@@ -16,14 +16,14 @@ from radar.core.project import CalculationConfig
 from radar.core.spectra import ParticleSpecies, TransformationStep
 from radar.core.types import Particle, RadiationProductKind, RadiationSource, SpectrumAxisKind, SpectrumLocation
 from radar.core.units import Unit
-from radar.pipelines.srim_hze import _mass
+from radar.core.source_mass import source_mass
 from radar.shielding.catima_dataset import CatimaHzeDataset
 from radar.sep.model import ost_sep_required_hze_ions
 from radar.solar_activity.model import OST_G1_ANNUAL_STEP_MONTHLY_POLICY
 from radar.validation import source_grid_matrix as runner
 from radar.validation.stage4_spectra import STAGE4_REFERENCE_SCENARIOS
 from test_catima_hze_pipeline import options
-from test_srim_hze_pipeline import _product
+from hze_fixtures import _product
 
 
 @pytest.mark.parametrize("factor,count", [(1, 3), (2, 5), (4, 9)])
@@ -364,7 +364,7 @@ def _event_product(product: SpectrumProduct, level: int, guards: tuple[float, ..
         "non_adjacent_bracket_count": "0",
         "max_bracket_relative_width": repr((guards[-1]-guards[0])/guards[0] if guards else 0.),
         "floating_guard_policy": "verified_production_predicate_sides_local_neighbour_audit",
-        "literal_source_mass_to_charge": str(_mass(product.spectrum)/species.atomic_number),
+        "literal_source_mass_to_charge": str(source_mass(product.spectrum)/species.atomic_number),
         "base_grid_sha256": runner._node_hash(base), "guard_grid_sha256": runner._node_hash(guards),
         "guard_energies_mev_per_nucleon": json.dumps(list(guards), separators=(",", ":")),
     }

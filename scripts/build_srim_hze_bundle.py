@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from compare_srim_source_overlap import (  # noqa: E402
     EXTENSION_SHA256, SUMMARY_SHA256, reconstruct,
 )
-from radar.shielding.srim_dataset import POLICIES, SCHEMA, load_srim_hze_dataset  # noqa: E402
+from radar.validation.srim_dataset import POLICIES, SCHEMA, load_srim_hze_dataset  # noqa: E402
 
 
 def build_bundle(output: Path) -> dict[str, str | int | bool]:

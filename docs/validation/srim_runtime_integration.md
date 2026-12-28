@@ -1,5 +1,9 @@
 # SRIM in the ordinary calculation path — 2026-12-01
 
+> Historical only. The runtime and CLI described below were retired after
+> [2d67c92](https://github.com/z3tm4n-x/RADAR/tree/2d67c9207c5fdf11ce04725ac47cf4f1abe551da).
+> See [current project handling](../usage.md) and [offline comparisons](../../tests/archive/README.md).
+
 ## Delivered change
 
 The authenticated native SRIM Al/Si inventory can now be selected in the normal

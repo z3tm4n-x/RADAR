@@ -17,7 +17,7 @@ from radar.project_file import ProjectFile, project_file_from_json
 from radar.project_transport import ProjectHzeSelection
 from radar.shielding.resources import proton_table_identity
 from radar.shielding.hze_policy import (
-    HzeTransportOptions, SrimHzeTransportOptions, resolve_hze_transport,
+    HzeTransportOptions, resolve_hze_transport,
 )
 
 ProjectPath = str | PathLike[str]
@@ -65,13 +65,12 @@ def calculate_and_save_project_file(
     calculation_config: CalculationConfig,
     *,
     created_at: datetime | None = None,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionRun | None = None,
 ) -> ProjectFile:
     """Execute calculation and save a RADAR project file with the result."""
 
-    selected = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected = resolve_hze_transport(hze_transport=hze_transport)
 
     if mission is not None:
         calculation_result = execute_calculation(
@@ -80,11 +79,7 @@ def calculate_and_save_project_file(
     elif hze_transport is not None:
         calculation_result = execute_calculation(calculation_config, hze_transport=hze_transport)
     else:
-        calculation_result = (
-            execute_calculation(calculation_config)
-            if srim_hze is None
-            else execute_calculation(calculation_config, srim_hze=srim_hze)
-        )
+        calculation_result = execute_calculation(calculation_config)
 
     return save_project_file(
         path=path,
@@ -100,13 +95,12 @@ def calculate_project_file(
     *,
     output_path: ProjectPath | None = None,
     created_at: datetime | None = None,
-    srim_hze: SrimHzeTransportOptions | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionRun | None = None,
 ) -> ProjectFile:
     """Read a RADAR project file, execute calculation and save the result."""
 
-    selected = resolve_hze_transport(srim_hze=srim_hze, hze_transport=hze_transport)
+    selected = resolve_hze_transport(hze_transport=hze_transport)
 
     source_project_file = read_project_file(input_path)
     saved = source_project_file.hze_transport
@@ -119,11 +113,6 @@ def calculate_project_file(
             raise ValueError(
                 "Схема 1.0 не сохраняла сетки ТЗЧ. Для пересчёта укажите отдельный --output."
             )
-    elif isinstance(selected, SrimHzeTransportOptions):
-        raise ValueError(
-            "SRIM доступен только для повтора проекта с сохранённым комплектом SRIM. "
-            "Для нового расчёта ТЗЧ используйте CATIMA."
-        )
     elif uses_catima and source_project_file.calculation_result is not None and overwrite:
         raise ValueError(
             "Результат получен со старыми таблицами ТЗЧ. Для перехода на CATIMA "
@@ -156,7 +145,6 @@ def calculate_project_file(
         path=output_path or input_path,
         calculation_config=source_project_file.calculation_config,
         created_at=timestamp,
-        srim_hze=srim_hze,
         hze_transport=hze_transport,
         mission=mission,
     )
