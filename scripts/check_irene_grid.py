@@ -187,6 +187,13 @@ def assess(path: Path, deadline: float = 0):
 def compare_spectra(data, reference, tables):
     """Apply the same current transport and per-channel test to any sampling design."""
     candidate = _candidate(data, reference)
+    return compare_products(candidate, reference, tables)
+
+
+def compare_products(candidate, reference, tables):
+    """Transport paired spectra. Preserve native AP8/AE8 bin edges if supplied."""
+    if candidate.keys() != reference.keys() or len(candidate) != 4:
+        raise ValueError("Missing or extra species/mode in belt comparison.")
     rows = []
     for label, src in candidate.items():
         species, kind = label.split()
