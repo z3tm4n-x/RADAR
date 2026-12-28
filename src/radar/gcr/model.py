@@ -39,11 +39,12 @@ from radar.gcr.components import (
     GostGcrSolarState,
     GostWolfVersion,
     OstGcrSolarState,
+    ost_gcr_delay_months,
 )
 from radar.gcr.event_grid import OstEventGridPlan, build_ost_event_grid_plan, validate_event_grid_inputs
+from radar.gcr.kinematics import gcr_rigidity_gv_from_mev_per_nucleon
 from radar.gcr.monthly import (
     OST_GCR_TAU_WOLF_LAG_MONTHS as OST_GCR_TAU_WOLF_LAG_MONTHS,
-    energy_delay,
     ost_monthly_products,
 )
 from radar.gcr.parameters import GCR_ELEMENT_SYMBOLS, GcrIonParameters
@@ -696,8 +697,13 @@ def ost_gcr_delay_months_for_timeline_energy(
     wolf_for_tau = solar_activity.wolf_number_at_mission_month_coordinate(
         month_coordinate - OST_GCR_TAU_WOLF_LAG_MONTHS,
     )
-    return energy_delay(energy_mev_per_nucleon, mass_to_charge, wolf_for_tau,
-                        solar_activity.wolf_min, solar_activity.wolf_max, point.cycle_number)
+    return ost_gcr_delay_months(
+        rigidity_gv=gcr_rigidity_gv_from_mev_per_nucleon(energy_mev_per_nucleon, mass_to_charge),
+        wolf_for_tau=wolf_for_tau,
+        wolf_min=solar_activity.wolf_min,
+        wolf_max=solar_activity.wolf_max,
+        cycle_number=point.cycle_number,
+    )
 
 
 def ost_gcr_solar_state_for_timeline_energy(

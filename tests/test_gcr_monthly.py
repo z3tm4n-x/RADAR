@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from radar.core.project import MissionConfig
+from radar.core.types import SolarActivityLevel
 from radar.gcr import monthly
 from radar.gcr.charge import TimeResolvedGcrProduct
 from radar.gcr.model import (
@@ -17,10 +18,12 @@ from radar.gcr.model import (
     ost_gcr_solar_state_for_timeline_energy,
 )
 from radar.gcr.parameters import GCR_ELEMENT_SYMBOLS, get_ost_akl_parameters, get_ost_gcr_ion_parameters
+from radar.solar_activity.cycle import SolarCycleTable
 from radar.solar_activity.model import build_mission_solar_activity
 from radar.solar_activity.ost import ost_wolf_number_cycle_table
 
 
+@pytest.mark.parametrize("level", list(SolarActivityLevel))
 @pytest.mark.parametrize(
     "year,years,symbols,guards",
     [
@@ -34,8 +37,9 @@ def test_month_blocks_match_the_scalar_calendar(
     years: int,
     symbols: tuple[str, ...],
     guards: bool,
+    level: SolarActivityLevel,
 ) -> None:
-    mission = MissionConfig(launch_year=year, lifetime_years=years)
+    mission = MissionConfig(launch_year=year, lifetime_years=years, solar_activity_level=level)
     solar = build_mission_solar_activity(
         mission,
         ost_wolf_number_cycle_table(mission.solar_activity_level),
@@ -97,3 +101,18 @@ def test_month_blocks_match_the_scalar_calendar(
                     for m in range(12 * years)
                 ],
             )
+
+
+def test_zero_normalization_still_checks_lagged_wolf_after_launch() -> None:
+    mission = MissionConfig(launch_year=2026, lifetime_years=5)
+    level = mission.solar_activity_level
+    wolves = list(ost_wolf_number_cycle_table(level).wolf_numbers)
+    wolves[7] = 0.0  # 2027: the invalid delayed value is not visible at launch.
+    solar = build_mission_solar_activity(
+        mission, SolarCycleTable(level, tuple(wolves), "test", "test"), 2020, reference_cycle_number=25
+    )
+    model = OstGcrModel(energy_grid_mev_per_nucleon=(10.0, 1000.0), symbols=("Po",))
+    assert get_ost_gcr_ion_parameters()["Po"].c == 0.0
+    first = model._source_spectra_for_month(solar, 0).ions[0]
+    with pytest.raises(ValueError, match="lagged Wolf"):
+        monthly._main_rates(solar, first, get_ost_gcr_ion_parameters()["Po"])

@@ -232,7 +232,14 @@ def ost_gcr_delay_months(
 ) -> float:
     """Return OST GCR solar-activity delay Delta t in months."""
 
-    _validate_positive_finite(value=rigidity_gv, name="OST GCR rigidity")
+    tau = ost_delay_tau(wolf_for_tau, wolf_min, wolf_max, cycle_number)
+    return ost_delay_for_tau(rigidity_gv, tau)
+
+
+def ost_delay_tau(
+    wolf_for_tau: float, wolf_min: float, wolf_max: float, cycle_number: int,
+) -> float:
+    """Signed V.9 term shared by all rigidities at a given time."""
     _validate_non_negative_finite(
         value=wolf_for_tau,
         name="OST Wolf number for tau",
@@ -254,11 +261,16 @@ def ost_gcr_delay_months(
         msg = "OST solar cycle number must be positive."
         raise ValueError(msg)
 
-    t_plus = OST_DELAY_T_PLUS_COEFFICIENT_MONTHS * rigidity_gv**OST_DELAY_T_PLUS_EXPONENT
-    t_minus = OST_DELAY_T_MINUS_COEFFICIENT_MONTHS * rigidity_gv**OST_DELAY_T_MINUS_EXPONENT
     tau_ratio = max((wolf_for_tau - wolf_min) / wolf_max, 0.0)
     tau_sign = 1.0 if cycle_number % 2 == 0 else -1.0
-    tau = tau_sign * tau_ratio**OST_DELAY_TAU_EXPONENT
+    return cast(float, tau_sign * tau_ratio**OST_DELAY_TAU_EXPONENT)
+
+
+def ost_delay_for_tau(rigidity_gv: float, tau: float) -> float:
+    """V.8 in months. Keep the operation order at annual Wolf boundaries."""
+    _validate_positive_finite(value=rigidity_gv, name="OST GCR rigidity")
+    t_plus = OST_DELAY_T_PLUS_COEFFICIENT_MONTHS * rigidity_gv**OST_DELAY_T_PLUS_EXPONENT
+    t_minus = OST_DELAY_T_MINUS_COEFFICIENT_MONTHS * rigidity_gv**OST_DELAY_T_MINUS_EXPONENT
 
     return cast(float, 0.5 * (t_plus + t_minus) + 0.5 * (t_plus - t_minus) * tau)
 
@@ -318,6 +330,44 @@ def ost_delta_exponent(
     return OST_DELTA_BASE + OST_DELTA_DRIFT_COEFFICIENT * drift_m * argument * exp(-argument)
 
 
+@dataclass(frozen=True, slots=True)
+class OstMainNode:
+    """Time-independent terms of V.1 at one energy of one ion."""
+
+    rigidity_gv: float
+    beta: float
+    rigidity_power: float
+    unmodulated: float
+
+    def directional_flux(self, r0_gv: float, drift_m: float) -> float:
+        """Apply the solar modulation before any area, angle or energy conversion."""
+        delta = ost_delta_exponent(
+            beta=self.beta,
+            rigidity_gv=self.rigidity_gv,
+            modulation_potential_r0_gv=r0_gv,
+            drift_m=drift_m,
+        )
+        power = self.rigidity_power
+        modulation = (power / (power + r0_gv)) ** delta
+        return cast(float, self.unmodulated * modulation)
+
+
+def ost_main_node(kinetic_energy_gev_per_nucleon: float, parameters: GcrIonParameters) -> OstMainNode:
+    rigidity_gv, beta = _rigidity_beta_from_gev(
+        kinetic_energy_gev_per_nucleon=kinetic_energy_gev_per_nucleon,
+        mass_to_charge=parameters.mass_to_charge,
+    )
+    unmodulated = (
+        parameters.c
+        * parameters.mass_to_charge
+        * beta ** (parameters.alpha - 1.0)
+        * rigidity_gv ** (-parameters.gamma)
+    )
+    return OstMainNode(
+        rigidity_gv, beta, rigidity_gv**OST_MAIN_MODULATION_RIGIDITY_EXPONENT, unmodulated,
+    )
+
+
 def ost_main_gcr_differential_flux_directional_m2_s_sr_gev(
     *,
     kinetic_energy_gev_per_nucleon: float,
@@ -329,29 +379,10 @@ def ost_main_gcr_differential_flux_directional_m2_s_sr_gev(
     if parameters.c == 0.0:
         return 0.0
 
-    rigidity_gv, beta = _rigidity_beta_from_gev(
-        kinetic_energy_gev_per_nucleon=kinetic_energy_gev_per_nucleon,
-        mass_to_charge=parameters.mass_to_charge,
-    )
-    r0_gv = ost_modulation_potential_r0_gv(solar_state.wolf_lagged)
-    drift_m = ost_gcr_drift_m(solar_state)
-    delta = ost_delta_exponent(
-        beta=beta,
-        rigidity_gv=rigidity_gv,
-        modulation_potential_r0_gv=r0_gv,
-        drift_m=drift_m,
-    )
-
-    rigidity_power = rigidity_gv**OST_MAIN_MODULATION_RIGIDITY_EXPONENT
-    modulation = (rigidity_power / (rigidity_power + r0_gv)) ** delta
-
-    return cast(
-        float,
-        parameters.c
-        * parameters.mass_to_charge
-        * beta ** (parameters.alpha - 1.0)
-        * rigidity_gv ** (-parameters.gamma)
-        * modulation,
+    node = ost_main_node(kinetic_energy_gev_per_nucleon, parameters)
+    return node.directional_flux(
+        ost_modulation_potential_r0_gv(solar_state.wolf_lagged),
+        ost_gcr_drift_m(solar_state),
     )
 
 
@@ -494,16 +525,20 @@ __all__ = [
     "OST_MAIN_GCR_NORMALIZATION",
     "GostGcrSolarState",
     "OstGcrSolarState",
+    "OstMainNode",
     "gost_main_gcr_differential_flux_directional_m2_s_sr_gev",
     "gost_modulation_potential_gv",
     "ost_akl_differential_flux_directional_cm2_s_sr_mev",
     "ost_akl_differential_flux_omnidirectional_cm2_s_mev_per_nucleon",
     "ost_akl_gamma",
+    "ost_delay_for_tau",
+    "ost_delay_tau",
     "ost_delta_exponent",
     "ost_gcr_delay_months",
     "ost_gcr_drift_m",
     "ost_main_gcr_differential_flux_directional_cm2_s_sr_mev",
     "ost_main_gcr_differential_flux_directional_m2_s_sr_gev",
+    "ost_main_node",
     "ost_modulation_potential_r0_gv",
     "ost_nek_differential_flux_directional_cm2_s_sr_mev",
     "ost_nek_differential_flux_omnidirectional_cm2_s_mev_per_nucleon",

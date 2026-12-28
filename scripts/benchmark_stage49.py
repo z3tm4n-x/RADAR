@@ -18,6 +18,7 @@ from unittest.mock import patch
 from radar import project_io
 from radar.erb import irbem, irene, mcilwain
 from radar.erb.irene_replay import IreneBlockReplay, _APPROVED_SHA256
+from radar.gcr.model import OstGcrModel
 from radar.local_cache import local_cache
 from radar.pipelines.execution import MissionPipelines, MissionRun, resolve_mission
 from radar.report_io import write_new_json_report
@@ -80,6 +81,9 @@ def main():
         time_call(project_io, "execute_calculation", "execute")
         for stage in ("sep", "gcr", "erb"):
             time_call(MissionPipelines, stage, stage)
+        # Nested measurements, not additional stages to sum with gcr.
+        time_call(OstGcrModel, "calculate", "external_gcr_ost")
+        time_call(OstGcrModel, "_prepare_event_grid", "external_gcr_grid")
         time_call(mission_local, "_build_depth", "gl4_build")
         time_call(mission_local, "_decode_depth", "gl4_read")
         time_call(CatimaHzeTransportOptions, "calculate", "catima_hze")

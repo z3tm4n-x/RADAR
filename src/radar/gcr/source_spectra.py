@@ -5,7 +5,6 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
 from math import isfinite, nextafter
 from typing import Final
 
@@ -460,17 +459,6 @@ def _gost_main_values(
     return tuple(values)
 
 
-@lru_cache(maxsize=65536, typed=True)
-def _ost_omni_node(energy: float, parameters: GcrIonParameters, state: OstGcrSolarState) -> float:
-    """Exact V.1 node; the full ion row and both Wolf values participate in the key."""
-    directional = ost_main_gcr_differential_flux_directional_m2_s_sr_gev(
-        kinetic_energy_gev_per_nucleon=mev_per_nucleon_to_gev_per_nucleon(energy),
-        parameters=parameters,
-        solar_state=state,
-    )
-    return main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev(directional)
-
-
 def _ost_main_values(
     *,
     energy_grid_mev_per_nucleon: tuple[float, ...],
@@ -486,7 +474,12 @@ def _ost_main_values(
             if solar_state_for_energy is not None
             else solar_state
         )
-        values.append(_ost_omni_node(energy_mev_per_nucleon, parameters, energy_solar_state))
+        directional = ost_main_gcr_differential_flux_directional_m2_s_sr_gev(
+            kinetic_energy_gev_per_nucleon=mev_per_nucleon_to_gev_per_nucleon(energy_mev_per_nucleon),
+            parameters=parameters,
+            solar_state=energy_solar_state,
+        )
+        values.append(main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev(directional))
 
     return tuple(values)
 

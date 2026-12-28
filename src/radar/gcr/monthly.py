@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 from typing import Final
 
 import numpy as np
@@ -12,8 +11,19 @@ from radar.core.products import SpectrumProduct
 from radar.core.spectra import Spectrum1D
 from radar.core.spectrum_ops import mark_spectrum_incomplete
 from radar.gcr.charge import _ChargeBin, attach_charge_bins
-from radar.gcr.components import OstGcrSolarState, ost_gcr_delay_months
-from radar.gcr.kinematics import gcr_rigidity_gv_from_mev_per_nucleon
+from radar.gcr.components import (
+    OstGcrSolarState,
+    ost_delay_for_tau,
+    ost_delay_tau,
+    ost_gcr_drift_m,
+    ost_main_node,
+    ost_modulation_potential_r0_gv,
+)
+from radar.gcr.kinematics import (
+    gcr_rigidity_gv_from_mev_per_nucleon,
+    main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev,
+    mev_per_nucleon_to_gev_per_nucleon,
+)
 from radar.gcr.parameters import (
     AklParameters,
     GcrIonParameters,
@@ -26,35 +36,11 @@ from radar.gcr.source_spectra import (
     _akl_method_provenance,
     _akl_values,
     _nek_values,
-    _ost_omni_node,
     akl_effective_years,
 )
 from radar.solar_activity.model import MissionSolarActivity
 
 OST_GCR_TAU_WOLF_LAG_MONTHS: Final[float] = 16.0
-
-
-@lru_cache(maxsize=65536, typed=True)
-def energy_delay(
-    energy: float,
-    ratio: float,
-    wolf_for_tau: float,
-    wolf_min: float,
-    wolf_max: float,
-    cycle_number: int,
-) -> float:
-    """Same scalar predicate for grid discovery, individual nodes and monthly blocks."""
-    rigidity = gcr_rigidity_gv_from_mev_per_nucleon(
-        kinetic_energy_mev_per_nucleon=energy,
-        mass_to_charge=ratio,
-    )
-    return ost_gcr_delay_months(
-        rigidity_gv=rigidity,
-        wolf_for_tau=wolf_for_tau,
-        wolf_min=wolf_min,
-        wolf_max=wolf_max,
-        cycle_number=cycle_number,
-    )
 
 
 def lagged_wolves(
@@ -64,6 +50,7 @@ def lagged_wolves(
 ) -> NDArray[np.float64]:
     """Reuse delays, not calendar coordinates: adjacent energies can straddle a jump."""
     delays: dict[tuple[int, float], NDArray[np.float64]] = {}
+    rigidities = [gcr_rigidity_gv_from_mev_per_nucleon(e, ratio) for e in grid]
     shifted = np.empty((len(solar.months), len(grid)), dtype=np.float64)
     low, high = solar.wolf_min, solar.wolf_max
     for month, point in enumerate(solar.months):
@@ -72,9 +59,8 @@ def lagged_wolves(
         )
         key = point.cycle_number, wolf
         if key not in delays:
-            delays[key] = np.array(
-                [energy_delay(e, ratio, wolf, low, high, point.cycle_number) for e in grid]
-            )
+            tau = ost_delay_tau(wolf, low, high, point.cycle_number)
+            delays[key] = np.array([ost_delay_for_tau(r, tau) for r in rigidities])
         shifted[month] = month + 0.5 - delays[key]
 
     # Sample only the actual integer months, including pre-launch history.
@@ -83,6 +69,9 @@ def lagged_wolves(
         [solar.wolf_number_at_mission_month_coordinate(m) for m in months.tolist()],
         dtype=np.float64,
     )
+    # Even for C=0 the scalar calendar requires valid lagged Wolf numbers.
+    if not np.all(np.isfinite(values) & (values > 0.0)):
+        raise ValueError("OST lagged Wolf number must be positive and finite.")
     return values[index].reshape(shifted.shape)
 
 
@@ -93,6 +82,11 @@ def _main_rates(
 ) -> NDArray[np.float64]:
     grid = first.total.x
     lagged = lagged_wolves(solar, grid, ion.mass_to_charge)
+    if ion.c == 0.0:
+        return np.zeros_like(lagged)
+    # V.1 takes GeV/nucleon. Do not reuse the direct MeV rigidities from V.8:
+    # the scalar conversion round trip can differ by one float.
+    terms = [ost_main_node(mev_per_nucleon_to_gev_per_nucleon(e), ion) for e in grid]
     rates = np.full(lagged.shape, np.nan)
     groups: dict[tuple[int, bool, float], list[int]] = {}
     for month, point in enumerate(solar.months):
@@ -112,13 +106,17 @@ def _main_rates(
                 wolf_min=solar.wolf_min,
                 wolf_max=solar.wolf_max,
             )
+            r0_gv = ost_modulation_potential_r0_gv(wolf)
+            drift_m = ost_gcr_drift_m(state)
             local_rows, cols = np.nonzero(block == wolf)
             nodes, inverse = np.unique(cols, return_inverse=True)
             values = np.array(
                 [
                     first.main.y[j]
                     if rows[0] == 0 and lagged[0, j] == wolf
-                    else _ost_omni_node(grid[j], ion, state)
+                    else main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev(
+                        terms[j].directional_flux(r0_gv, drift_m)
+                    )
                     for j in nodes.tolist()
                 ]
             )
