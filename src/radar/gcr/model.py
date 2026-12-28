@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from math import floor
-from typing import TYPE_CHECKING, Final, Protocol, cast
+from typing import Final, Protocol, cast
 
 from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as _DEFAULT_GCR_GRID,
@@ -39,9 +39,13 @@ from radar.gcr.components import (
     GostGcrSolarState,
     GostWolfVersion,
     OstGcrSolarState,
-    ost_gcr_delay_months,
 )
-from radar.gcr.kinematics import gcr_rigidity_gv_from_mev_per_nucleon
+from radar.gcr.event_grid import OstEventGridPlan, build_ost_event_grid_plan, validate_event_grid_inputs
+from radar.gcr.monthly import (
+    OST_GCR_TAU_WOLF_LAG_MONTHS as OST_GCR_TAU_WOLF_LAG_MONTHS,
+    energy_delay,
+    ost_monthly_products,
+)
 from radar.gcr.parameters import GCR_ELEMENT_SYMBOLS, GcrIonParameters
 from radar.gcr.products import GcrFluxTimeBin, calculate_gcr_mission_products
 from radar.gcr.source_spectra import (
@@ -53,17 +57,14 @@ from radar.gcr.source_spectra import (
     GcrSourceSpectra,
     calculate_gost_gcr_source_spectra_outside_magnetosphere,
     calculate_ost_gcr_source_spectra_outside_magnetosphere,
+    validate_ost_source_inputs,
 )
 from radar.solar_activity.gost import GOST_WOLF_PROXY_METADATA, GostWolfSeries
 from radar.solar_activity.model import MissionSolarActivity
 
-if TYPE_CHECKING:
-    from radar.gcr.event_grid import OstEventGridPlan
-
 GCR_MODEL_SECONDS_PER_YEAR: Final[float] = 365.25 * 24.0 * 60.0 * 60.0
 GOST_GCR_EVEN_CYCLE_DELAY_MONTHS: Final[float] = 5.5
 GOST_GCR_ODD_CYCLE_DELAY_MONTHS: Final[float] = 15.5
-OST_GCR_TAU_WOLF_LAG_MONTHS: Final[float] = 16.0
 GCR_SOURCE_DOMAIN_REASON_PREFIX: Final[str] = "GCR source energy domain incomplete"
 OST_GCR_NORMATIVE_ION_ROSTER_REASON_PREFIX: Final[str] = (
     "OST GCR normative ion roster incomplete"
@@ -400,6 +401,7 @@ class GcrModelResult:
     document: str
     products: tuple[SpectrumProduct, ...] = ()
     method_metadata: tuple[tuple[str, str], ...] = ()
+    launch_spectra: GcrSourceSpectra | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not self.spectra:
@@ -592,23 +594,22 @@ def _result_from_source_spectra(
         document=document,
         products=products,
         method_metadata=(("ost_gcr_akl_time_policy", OST_AKL_TIME_POLICY),),
+        launch_spectra=source_spectra,
     )
 
 
-def _result_from_source_spectra_time_series(
+def _monthly_result(
     *,
-    source_spectra_by_month: tuple[GcrSourceSpectra, ...],
+    launch_spectra: GcrSourceSpectra,
+    products: tuple[SpectrumProduct, ...],
     solar_activity: MissionSolarActivity,
     model_input: GcrModelInput,
     model: str,
     document: str,
     additional_metadata: tuple[tuple[str, str], ...] = (),
 ) -> GcrModelResult:
-    products = _products_from_source_spectra_time_series(
-        source_spectra_by_month=source_spectra_by_month,
-        duration_seconds_per_month=solar_activity.month_duration_seconds,
-    )
     return GcrModelResult(
+        launch_spectra=launch_spectra,
         spectra=tuple(product.spectrum for product in products),
         lifetime_years=model_input.lifetime_years,
         model=model,
@@ -617,7 +618,7 @@ def _result_from_source_spectra_time_series(
         method_metadata=(
             *solar_activity.metadata,
             ("gcr_time_bin_policy", "calendar_month_midpoint_piecewise_constant"),
-            ("gcr_time_bin_count", str(len(source_spectra_by_month))),
+            ("gcr_time_bin_count", str(solar_activity.mission_month_count)),
             ("ost_gcr_akl_time_policy", OST_AKL_TIME_POLICY),
             *additional_metadata,
         ),
@@ -695,26 +696,8 @@ def ost_gcr_delay_months_for_timeline_energy(
     wolf_for_tau = solar_activity.wolf_number_at_mission_month_coordinate(
         month_coordinate - OST_GCR_TAU_WOLF_LAG_MONTHS,
     )
-    return _energy_delay(energy_mev_per_nucleon, mass_to_charge, wolf_for_tau,
-                         solar_activity.wolf_min, solar_activity.wolf_max, point.cycle_number)
-
-
-@lru_cache(maxsize=65536, typed=True)
-def _energy_delay(energy_mev_per_nucleon: float, mass_to_charge: float, wolf_for_tau: float,
-                  wolf_min: float, wolf_max: float, cycle_number: int) -> float:
-    # The same delay can recur across months. Never cache the shifted
-    # coordinate: its floor must be evaluated anew on each side of a jump.
-    rigidity_gv = gcr_rigidity_gv_from_mev_per_nucleon(
-        kinetic_energy_mev_per_nucleon=energy_mev_per_nucleon,
-        mass_to_charge=mass_to_charge,
-    )
-    return ost_gcr_delay_months(
-        rigidity_gv=rigidity_gv,
-        wolf_for_tau=wolf_for_tau,
-        wolf_min=wolf_min,
-        wolf_max=wolf_max,
-        cycle_number=cycle_number,
-    )
+    return energy_delay(energy_mev_per_nucleon, mass_to_charge, wolf_for_tau,
+                        solar_activity.wolf_min, solar_activity.wolf_max, point.cycle_number)
 
 
 def ost_gcr_solar_state_for_timeline_energy(
@@ -795,18 +778,18 @@ class OstGcrModel:
         if type(self.lag_boundary_grid) is not bool:
             raise ValueError("GCR lag_boundary_grid must be an explicit bool.")
         if self.lag_boundary_grid:
-            # Runtime import avoids the delay-function/helper import cycle.
-            from radar.gcr.event_grid import validate_event_grid_inputs
-
             validate_event_grid_inputs(self.energy_grid_mev_per_nucleon, self.symbols)
         else:
-            _ = self.calculate_source_spectra()
+            # The registry can replace the base grid with an event-aware one.
+            # Validate the request here, not a throwaway set of launch spectra.
+            validate_ost_source_inputs(
+                self.energy_grid_mev_per_nucleon, self.symbols,
+                self.nek_wolf_number, self.akl_years_from_cycle_start,
+            )
 
     def _prepare_event_grid(self, solar_activity: MissionSolarActivity) -> OstEventGridPlan | None:
         if not self.lag_boundary_grid:
             return None
-        from radar.gcr.event_grid import build_ost_event_grid_plan
-
         return build_ost_event_grid_plan(
             base_grid=self.energy_grid_mev_per_nucleon, symbols=self.symbols,
             solar_activity=solar_activity,
@@ -910,13 +893,15 @@ class OstGcrModel:
             model_input=model_input,
         )
         if solar_activity is not None:
-            event_grid_plan = self._prepare_event_grid(solar_activity)
-            monthly_spectra = tuple(
-                self._source_spectra_for_month(solar_activity, month_index, event_grid_plan)
-                for month_index in range(solar_activity.mission_month_count)
+            launch = self._source_spectra_for_month(
+                solar_activity, 0, self._prepare_event_grid(solar_activity),
             )
-            return _result_from_source_spectra_time_series(
-                source_spectra_by_month=monthly_spectra,
+            return _monthly_result(
+                launch_spectra=launch,
+                products=tuple(
+                    product for ion in launch.ions
+                    for product in ost_monthly_products(solar_activity, ion, _gcr_integral_upper_bound(ion.total))
+                ),
                 solar_activity=solar_activity,
                 model_input=model_input,
                 model=self.model,
@@ -1055,8 +1040,12 @@ class GostGcrModel:
                 self._source_spectra_for_month(solar_activity, month_index)
                 for month_index in range(solar_activity.mission_month_count)
             )
-            return _result_from_source_spectra_time_series(
-                source_spectra_by_month=monthly_spectra,
+            return _monthly_result(
+                launch_spectra=monthly_spectra[0],
+                products=_products_from_source_spectra_time_series(
+                    source_spectra_by_month=monthly_spectra,
+                    duration_seconds_per_month=solar_activity.month_duration_seconds,
+                ),
                 solar_activity=solar_activity,
                 model_input=model_input,
                 model=self.model,

@@ -14,9 +14,7 @@ from numbers import Real
 from typing import Final
 
 from radar.gcr.components import OST_DELAY_TAU_EXPONENT
-from radar.gcr.model import (
-    OST_GCR_TAU_WOLF_LAG_MONTHS, ost_gcr_delay_months_for_timeline_energy,
-)
+from radar.gcr.monthly import OST_GCR_TAU_WOLF_LAG_MONTHS, energy_delay
 from radar.solar_activity.model import (
     MONTHS_PER_YEAR, MissionSolarActivity, OST_G1_ANNUAL_STEP_MONTHLY_POLICY,
 )
@@ -157,15 +155,16 @@ def find_ost_lag_boundaries(
     months = tuple(sorted(months))
     evaluations = candidates = 0
     events: list[OstLagBoundary] = []
+    low, high = solar_activity.wolf_min, solar_activity.wolf_max
     for month in months:
         # Production tau uses W(t-16), current-cycle extrema and exponent 0.2.
+        cycle = solar_activity.point_at_mission_month(month).cycle_number
         wolf_tau = solar_activity.wolf_number_at_mission_month_coordinate(
             month + .5 - OST_GCR_TAU_WOLF_LAG_MONTHS,
         )
-        if (solar_activity.wolf_max <= 0 or solar_activity.wolf_max <= solar_activity.wolf_min
-                or not solar_activity.wolf_min <= wolf_tau <= solar_activity.wolf_max):
+        if high <= 0 or high <= low or not low <= wolf_tau <= high:
             raise ValueError("Production tau assumptions do not establish monotone positive-weighted delay.")
-        tau_magnitude = ((wolf_tau - solar_activity.wolf_min) / solar_activity.wolf_max) ** OST_DELAY_TAU_EXPONENT
+        tau_magnitude = ((wolf_tau - low) / high) ** OST_DELAY_TAU_EXPONENT
         if not 0 <= tau_magnitude <= 1:
             raise ValueError("The |tau|<=1 monotonic-delay assumption failed.")
         cache: dict[float, float] = {}
@@ -176,9 +175,8 @@ def find_ost_lag_boundaries(
                 if evaluations >= max_coordinate_evaluations:
                     raise ValueError("Production lag coordinate evaluation budget exhausted; no partial result.")
                 evaluations += 1
-                value = month + .5 - ost_gcr_delay_months_for_timeline_energy(
-                    solar_activity=solar_activity, mission_month_index=month,
-                    energy_mev_per_nucleon=energy, mass_to_charge=literal_mass_to_charge,
+                value = month + .5 - energy_delay(
+                    energy, literal_mass_to_charge, wolf_tau, low, high, cycle,
                 )
                 if not isfinite(value):
                     raise ValueError("Production lag coordinate is not finite.")

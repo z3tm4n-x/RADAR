@@ -157,39 +157,6 @@ def _validate_matching_bins(time_bins: tuple[GcrFluxTimeBin, ...]) -> None:
             raise ValueError(msg)
 
 
-def _total_duration_seconds(time_bins: tuple[GcrFluxTimeBin, ...]) -> float:
-    return sum(time_bin.duration_seconds for time_bin in time_bins)
-
-
-def _time_integral_values(time_bins: tuple[GcrFluxTimeBin, ...]) -> tuple[float, ...]:
-    point_count = len(time_bins[0].spectrum.y)
-    values: list[float] = []
-
-    for index in range(point_count):
-        values.append(
-            sum(time_bin.spectrum.y[index] * time_bin.duration_seconds for time_bin in time_bins)
-        )
-
-    return tuple(values)
-
-
-def _time_weighted_mean_values(time_bins: tuple[GcrFluxTimeBin, ...]) -> tuple[float, ...]:
-    total_duration = _total_duration_seconds(time_bins)
-    fluence_values = _time_integral_values(time_bins)
-
-    return tuple(value / total_duration for value in fluence_values)
-
-
-def _pointwise_maximum_values(time_bins: tuple[GcrFluxTimeBin, ...]) -> tuple[float, ...]:
-    point_count = len(time_bins[0].spectrum.y)
-    values: list[float] = []
-
-    for index in range(point_count):
-        values.append(max(time_bin.spectrum.y[index] for time_bin in time_bins))
-
-    return tuple(values)
-
-
 def _akl_time_summary(spectra: tuple[Spectrum1D, ...]) -> Spectrum1D:
     """Replace the first bin's V.13 parameters with all-bin statistics."""
 
@@ -198,7 +165,6 @@ def _akl_time_summary(spectra: tuple[Spectrum1D, ...]) -> Spectrum1D:
         return reference
 
     guard = "ost_akl_gamma_zeroing_guard_active"
-    fields = ("ost_akl_years_from_cycle_start", "ost_akl_effective_years", "ost_akl_gamma")
     rows = [
         dict(step.parameters)
         for spectrum in spectra
@@ -208,14 +174,24 @@ def _akl_time_summary(spectra: tuple[Spectrum1D, ...]) -> Spectrum1D:
     ]
     if not rows:
         return reference
-    if len(rows) != len(spectra) or any(
+    if len(rows) != len(spectra):
+        raise ValueError("GCR time bins have incomplete or inconsistent AKL time metadata.")
+    return summarize_akl_times(reference, rows)
+
+
+def summarize_akl_times(reference: Spectrum1D, rows: list[dict[str, str]]) -> Spectrum1D:
+    """Keep the original first-bin trace except for the time-dependent V.13 fields."""
+    guard = "ost_akl_gamma_zeroing_guard_active"
+    fields = ("ost_akl_years_from_cycle_start", "ost_akl_effective_years", "ost_akl_gamma")
+    if any(
         row[guard] not in ("true", "false") or not all(key in row for key in fields)
         or row.get("ost_akl_time_policy") != rows[0].get("ost_akl_time_policy")
         for row in rows
     ):
         raise ValueError("GCR time bins have incomplete or inconsistent AKL time metadata.")
 
-    summary = rows[0].copy()
+    step = next(s for s in reference.transformation_chain if s.name == "gcr_source_spectrum")
+    summary = dict(step.parameters)
     for key in fields:
         del summary[key]
         values = [float(row[key]) for row in rows]
@@ -356,12 +332,29 @@ def calculate_gcr_mission_products(
 
     _validate_matching_bins(time_bins)
 
-    reference = _combined_time_bin_reference(time_bins)
-    time_bin_count = len(time_bins)
+    return products_from_rates(
+        reference=_combined_time_bin_reference(time_bins),
+        rates=tuple(b.spectrum.y for b in time_bins),
+        durations=tuple(b.duration_seconds for b in time_bins),
+        upper_energy_bound=upper_energy_bound,
+    )
+
+
+def products_from_rates(
+    *,
+    reference: Spectrum1D,
+    rates: tuple[tuple[float, ...], ...],
+    durations: tuple[float, ...],
+    upper_energy_bound: float | None = None,
+) -> GcrMissionProducts:
+    """Reduce validated rows with a single shared axis and all-bin provenance."""
+    time_bin_count = len(rates)
+    if not rates or len(durations) != time_bin_count or len(rates[0]) != len(reference.x):
+        raise ValueError("GCR rates do not match time bins or the source grid.")
     finite_upper_energy_bound = (
         reference.x[-1] if upper_energy_bound is None else upper_energy_bound
     )
-    total_duration_seconds = _total_duration_seconds(time_bins)
+    total_duration_seconds = sum(durations)
     differential_flux_unit = (
         Unit.DIFFERENTIAL_FLUX_PER_NUCLEON_ENERGY
         if reference.x_unit is Unit.MEV_PER_NUCLEON
@@ -373,9 +366,13 @@ def calculate_gcr_mission_products(
         else Unit.DIFFERENTIAL_FLUENCE
     )
 
-    mean_flux_values = _time_weighted_mean_values(time_bins)
-    maximum_flux_values = _pointwise_maximum_values(time_bins)
-    mission_fluence_values = _time_integral_values(time_bins)
+    # Keep Python's chronological sum of per-bin products, including its rounding.
+    mission_fluence_values = tuple(
+        sum(v * dt for v, dt in zip(column, durations, strict=True))
+        for column in zip(*rates, strict=True)
+    )
+    mean_flux_values = tuple(v / total_duration_seconds for v in mission_fluence_values)
+    maximum_flux_values = tuple(map(max, zip(*rates, strict=True)))
 
     mean_flux_spectrum = _product_spectrum(
         reference=reference,

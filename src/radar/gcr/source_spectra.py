@@ -580,6 +580,12 @@ def _akl_method_provenance(
     )
 
 
+def akl_effective_years(years_from_cycle_start: float) -> float:
+    """Fold only the V.13 argument, never the calendar or V.1/V.10."""
+    phase = years_from_cycle_start % SOLAR_CYCLE_YEARS
+    return min(phase, SOLAR_CYCLE_YEARS - phase)
+
+
 def _build_ion_source_spectra(
     *,
     model: str,
@@ -598,10 +604,7 @@ def _build_ion_source_spectra(
     wolf_reasons: tuple[str, ...] = (),
 ) -> GcrIonSourceSpectra:
     particle = _particle_for_z(parameters.z)
-    # V.13 defines elapsed time, not how to extend the fit past gamma = 0.
-    # Fold only its argument; the calendar, Wolf numbers and V.1/V.10 are unchanged.
-    phase = akl_years_from_cycle_start % SOLAR_CYCLE_YEARS
-    effective_years = min(phase, SOLAR_CYCLE_YEARS - phase)
+    effective_years = akl_effective_years(akl_years_from_cycle_start)
     akl_values = _akl_values(
         energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
         parameters=akl_parameters,
@@ -809,6 +812,20 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
     )
 
 
+def validate_ost_source_inputs(
+    grid: tuple[float, ...], symbols: tuple[str, ...], nek_wolf: float, akl_years: float,
+) -> tuple[GcrIonParameters, ...]:
+    """Validate a source request without evaluating V.1 or building spectra."""
+    _validate_energy_grid(grid)
+    _validate_non_negative_finite(value=nek_wolf, name="GCR NEK Wolf number")
+    _validate_non_negative_finite(value=akl_years, name="GCR AKL time from solar-cycle start")
+    if not symbols:
+        raise ValueError("GCR source spectra result must contain at least one ion.")
+    if len(set(symbols)) != len(symbols):
+        raise ValueError("Duplicate GCR source spectra for ion symbol.")
+    return _select_ion_parameters(parameters_by_symbol=get_ost_gcr_ion_parameters(), symbols=symbols)
+
+
 def calculate_ost_gcr_source_spectra_outside_magnetosphere(
     *,
     energy_grid_mev_per_nucleon: tuple[float, ...],
@@ -826,23 +843,14 @@ def calculate_ost_gcr_source_spectra_outside_magnetosphere(
     penetration, shielding, LET, dose or SEE processing.
     """
 
-    _validate_energy_grid(energy_grid_mev_per_nucleon)
-    _validate_non_negative_finite(
-        value=nek_wolf_number,
-        name="GCR NEK Wolf number",
-    )
-    _validate_non_negative_finite(
-        value=akl_years_from_cycle_start,
-        name="GCR AKL time from solar-cycle start",
+    selected = validate_ost_source_inputs(
+        energy_grid_mev_per_nucleon, symbols, nek_wolf_number, akl_years_from_cycle_start,
     )
 
     akl_parameters_by_symbol = get_ost_akl_parameters()
     ions: list[GcrIonSourceSpectra] = []
 
-    for parameters in _select_ion_parameters(
-        parameters_by_symbol=get_ost_gcr_ion_parameters(),
-        symbols=symbols,
-    ):
+    for parameters in selected:
         main_values = _ost_main_values(
             energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
             parameters=parameters,

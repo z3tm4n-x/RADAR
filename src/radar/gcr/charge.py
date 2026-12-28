@@ -60,11 +60,22 @@ def retain_charge_history(
     symbol = ions[0].symbol
     if len(ions) == 1 and symbol not in AKL_MASS_NUMBERS:
         return products
-    bins = tuple(_ChargeBin.from_ion(ion) for ion in ions)
+    return attach_charge_bins(
+        products, ions[0], tuple(_ChargeBin.from_ion(ion) for ion in ions), bin_seconds,
+    )
+
+
+def attach_charge_bins(
+    products: tuple[SpectrumProduct, ...],
+    first: GcrIonSourceSpectra,
+    bins: tuple[_ChargeBin, ...],
+    bin_seconds: float,
+) -> tuple[SpectrumProduct, ...]:
+    """One immutable charge history for all differential statistics of the ion."""
     return tuple(
         TimeResolvedGcrProduct(
             product.kind, product.spectrum, product.label, bins=bins,
-            bin_seconds=bin_seconds, symbol=symbol, grid=ions[0].total.x,
+            bin_seconds=bin_seconds, symbol=first.symbol, grid=first.total.x,
         ) if product.spectrum.quantity in (
             SpectrumQuantity.MEAN_DIFFERENTIAL_FLUX,
             SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX,

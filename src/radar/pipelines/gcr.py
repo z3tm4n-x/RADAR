@@ -573,10 +573,9 @@ def calculate_gcr_pipeline(
         gcr_model_result,
         model_family=gcr_model.metadata.model_family,
     )
-    source_spectra = _calculate_source_spectra_if_supported(
-        gcr_model,
-        gcr_model_input,
-    )
+    source_spectra = gcr_model_result.launch_spectra
+    if source_spectra is None:
+        source_spectra = _calculate_source_spectra_if_supported(gcr_model, gcr_model_input)
     products = gcr_model_result.products
     common_source_incomplete_reasons = _incomplete_reasons_from_source_spectra(
         source_spectra,

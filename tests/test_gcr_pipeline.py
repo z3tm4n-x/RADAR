@@ -603,6 +603,8 @@ def test_gcr_pipeline_propagates_pending_helium_bc_to_all_stage_statuses() -> No
         gcr_model=OstGcrModel(symbols=("He",)),
     )
     result = pipeline_result.calculation_result
+    assert pipeline_result.source_spectra is not None
+    assert pipeline_result.source_spectra is pipeline_result.gcr_model_result.launch_spectra
 
     assert any(
         OST_NEK_HE_BC_INCOMPLETE_REASON in product.spectrum.incomplete_reasons
