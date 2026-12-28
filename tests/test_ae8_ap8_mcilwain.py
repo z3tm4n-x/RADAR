@@ -328,6 +328,8 @@ def test_local_fields_and_integral_replay(tmp_path):
 def _check_case(alt, inc, years, p10, p_band, e_band, retained):
     # SpacePy 0.8.0 + aep8 1.1.2 replay on equal GEO positions, no Rust or IRENE mask.
     import spacepy
+    import hashlib
+    from spacepy.irbempy import irbemlib
 
     original = spacepy.config["ncpus"]
     cfg = config(alt, inc, years)
@@ -335,6 +337,10 @@ def _check_case(alt, inc, years, p10, p_band, e_band, retained):
     r = model.calculate(ErbModelInput(cfg))
     assert spacepy.config["ncpus"] == original
     md = dict(r.method_metadata)
+    digest = hashlib.sha256(Path(irbemlib._name).read_bytes()).hexdigest()
+    assert md["radbelt_irbem_sha256"] == digest
+    assert all(dict(t.metadata)["radbelt_irbem_sha256"] == digest
+               for t in erb_product_output_tables(r.products))
     assert md["radbelt_ap8max_field"] == GSFC70
     assert md["radbelt_ae8max_field"] == md["radbelt_ap8min_field"] == JC60
     assert tuple(int(md[f"radbelt_{k}_retained"]) for k in ("ap8min", "ap8max", "ae8min")) == retained

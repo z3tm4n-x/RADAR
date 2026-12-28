@@ -526,6 +526,9 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     print(f"Программа: {project_file.program_name}")
     if result is not None:
         pins = {k: v for entry in result.log.entries for k, v in entry.details}
+        if "radbelt_spacepy_version" in pins:
+            digest = pins.get("radbelt_irbem_sha256", "не записана")
+            print(f"SpacePy {pins['radbelt_spacepy_version']}, IRBEM SHA256: {digest}")
         if "mission_gl4_sha256" in pins:
             grid = pins.get("mission_grid", "сетка неизвестна")
             print(f"Миссия GL4: {grid}, SHA256: {pins['mission_gl4_sha256']}")

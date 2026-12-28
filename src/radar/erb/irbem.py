@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
 from importlib import import_module
 from math import cos, sin
+from pathlib import Path
 from threading import Lock
 from types import ModuleType
 
@@ -33,6 +35,7 @@ class Track:
     shell: _Vector
     ratio: _Vector
     negative_lm_count: int
+    irbem_sha256: str | None = None
 
     def in_range(self, limits: tuple[float, float]) -> NDArray[np.bool_]:
         lower, upper = limits
@@ -88,6 +91,19 @@ def historical_modules() -> tuple[ModuleType, ModuleType, ModuleType, ModuleType
     return spacepy, coordinates, irbempy, time
 
 
+def irbem_binary_sha256() -> str:
+    """Identify the file selected by SpacePy, not a similarly named neighbour."""
+    _, _, irbempy, _ = historical_modules()
+    try:
+        path = Path(irbempy.irbemlib._name)
+        if not path.is_absolute():
+            raise IrbemError("IRBEM did not identify an absolute binary path.")
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except (OSError, AttributeError, TypeError) as exc:
+        raise IrbemError("Cannot identify the local IRBEM binary used by SpacePy.") from exc
+
+
 def historical_tracks(samples: tuple[ErbOrbitSample, ...]) -> tuple[Track, Track]:
     """One JC60 and one GSFC track; no external field or network data."""
     jc, gsfc = _historical_fields(samples, ((JC60, 2), (GSFC70, 3)))
@@ -105,6 +121,7 @@ def _historical_fields(
     if not samples:
         raise ValueError("AE8/AP8 requires a non-empty orbit sample grid.")
     spacepy, coordinates, irbempy, time = historical_modules()
+    digest = irbem_binary_sha256()
 
     xyz = _geo(samples)
 
@@ -125,7 +142,7 @@ def _historical_fields(
                 if len(data) != len(chunk):
                     raise ValueError(f"IRBEM returned an incomplete {key} vector for {field}.")
                 values[start:start + len(chunk), j] = data
-        return map_track(field, values[:, 0], values[:, 1])
+        return replace(map_track(field, values[:, 0], values[:, 1]), irbem_sha256=digest)
 
     # IRBEM uses mutable Fortran COMMON blocks. Serialize calls and avoid
     # a nested process pool (especially in a frozen Windows application).

@@ -166,6 +166,7 @@ def _merge_peak(states: list[_State]) -> _State:
 def _probe_maps(
     orbit: OrbitConfig, maps: dict[str, RadbeltAscMap], width: int, rounds: int,
     grid: NDArray[np.float64], initial: tuple[_State, _State], true_anomaly: bool,
+    irbem_sha256: str | None,
 ) -> tuple[_State, _State]:
     # Both peak maps use JC60. AP8MAX uses a different field for the mean only.
     protons, electrons = [initial[0]], [initial[1]]
@@ -179,6 +180,8 @@ def _probe_maps(
             true_anomaly_rad=m if true_anomaly else None, raan_rad=node,
         ) for m, node in angles)
         track = historical_peak_track(points)
+        if track.irbem_sha256 != irbem_sha256:
+            raise ValueError("IRBEM binary changed during peak search.")
         local = np.empty((len(points), grid.shape[1]))
         protons.append(_evaluate_map(maps["AP8MIN"], track, _PROTON_EDGES,
                                      proton=True, local=local[:, :split]))
@@ -321,6 +324,8 @@ class McIlwainAe8Ap8ErbModel:
             solar_activity=solar,
         )
         jc60, gsfc = historical_tracks(samples)
+        if jc60.irbem_sha256 != gsfc.irbem_sha256:
+            raise ValueError("Inconsistent IRBEM binaries for historical fields.")
         if len(jc60.shell) != len(samples) or len(gsfc.shell) != len(samples):
             raise ValueError("Historical tracks must cover the original orbit grid.")
         common = (
@@ -330,6 +335,7 @@ class McIlwainAe8Ap8ErbModel:
              else "mean_anomaly_periodic_v1"),
             ("radbelt_coordinate_solver", "spacepy_irbem_mcilwain_lm"),
             ("radbelt_spacepy_version", SPACEPY_VERSION),
+            ("radbelt_irbem_sha256", jc60.irbem_sha256 or "unrecorded"),
             ("radbelt_geo_radius_km", str(EARTH_REFERENCE_RADIUS_KM)),
             ("radbelt_reference_moment_nt", str(DIPOLE_NT)),
             ("radbelt_external_field", "none"),
@@ -369,7 +375,7 @@ class McIlwainAe8Ap8ErbModel:
         if grid is not None:
             p_peak, e_peak = _probe_maps(
                 orbit, maps, self.anomaly_samples, self.peak_rounds, grid, (p_min, e_max),
-                weights is not None,
+                weights is not None, jc60.irbem_sha256,
             )
             metadata.extend((
                 ("radbelt_peak_rounds", str(self.peak_rounds)),

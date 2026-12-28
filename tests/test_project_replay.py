@@ -29,6 +29,37 @@ def _result(options: HzeTransportOptions) -> CalculationResult:
     )
 
 
+@pytest.mark.parametrize("old_digest", [None, "1" * 64, "2" * 64])
+def test_ae8_replay_pins_binary_without_loading_it_on_show(tmp_path, monkeypatch, capsys, old_digest):
+    from radar.shielding.resources import proton_table_identity
+    from test_ae8_ap8_mcilwain import config
+
+    path = tmp_path / "ae8.json"
+    cfg, opts = config(), catima()
+    details = {"radbelt_spacepy_version": "0.8.0", "proton_stopping": proton_table_identity()}
+    if old_digest:
+        details["radbelt_irbem_sha256"] = old_digest
+    result = CalculationResult(cfg).add_log_entry(LogLevel.INFO, "erb_model", "fields", details)
+    execute = Mock(return_value=result)
+    identify = Mock(return_value="2" * 64)
+    monkeypatch.setattr(project_io, "execute_calculation", execute)
+    monkeypatch.setattr(project_io, "irbem_binary_sha256", identify)
+    project_io.save_project_file(path, cfg, calculation_result=result, hze_transport=opts)
+    before = path.read_bytes()
+    assert main(["show", str(path)]) == 0
+    assert f"IRBEM SHA256: {old_digest or 'не записана'}" in capsys.readouterr().out
+    identify.assert_not_called()
+    if old_digest == identify.return_value:
+        project_io.calculate_project_file(path, hze_transport=opts)
+    else:
+        with pytest.raises(ValueError, match="IRBEM"):
+            project_io.calculate_project_file(path, hze_transport=opts)
+        execute.assert_not_called()
+        project_io.calculate_project_file(path, output_path=tmp_path / "fresh.json", hze_transport=opts)
+        assert path.read_bytes() == before
+    execute.assert_called_once()
+
+
 def test_old_gcr_method_requires_a_new_file(tmp_path, monkeypatch, capsys):
     path = tmp_path / "before.json"
     options = catima()

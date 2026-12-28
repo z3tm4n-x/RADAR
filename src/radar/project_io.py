@@ -10,11 +10,12 @@ from tempfile import NamedTemporaryFile
 
 from radar.calculation import execute_calculation
 from radar.pipelines.execution import MissionRun, resolve_mission
-from radar.core.profiles import DEFAULT_CATIMA_PROFILES
+from radar.core.profiles import DEFAULT_CATIMA_PROFILES, SourceModelFamily
 from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
 from radar.project_transport import ProjectHzeSelection
+from radar.erb.irbem import irbem_binary_sha256
 from radar.geomagnetic.ost_mission import MONTHLY_ACCESS_POLICY
 from radar.shielding.resources import proton_table_identity
 from radar.shielding.hze_policy import (
@@ -121,6 +122,15 @@ def calculate_project_file(
         )
     result = source_project_file.calculation_result
     if overwrite and result is not None:
+        family = source_project_file.calculation_config.source_model_selection.erb_model_family
+        if family is SourceModelFamily.AE8_AP8_MCILWAIN:
+            binaries = [v for e in result.log.entries for k, v in e.details
+                        if k == "radbelt_irbem_sha256"]
+            if len(binaries) != 1 or binaries[0] != irbem_binary_sha256():
+                raise ValueError(
+                    "Версия библиотеки IRBEM не записана или изменилась. "
+                    "Для пересчёта укажите отдельный файл --output."
+                )
         if (any(e.stage == "gcr_geomagnetic_penetration" for e in result.log.entries)
                 and not any(("gcr_access_policy", MONTHLY_ACCESS_POLICY) in e.details
                             for e in result.log.entries)):
