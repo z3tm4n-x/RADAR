@@ -18,7 +18,7 @@ from radar.core.project import CalculationConfig, OrbitConfig
 from radar.geomagnetic.ost import ost_cutoff_rigidity_gv, ost_earth_shadow_factor
 from radar.geomagnetic.ost_mission import (
     MISSION_ACCESS_VERSION, MISSION_MLT_NODES, MISSION_STEPS_PER_ORBIT,
-    mission_access, mission_grid,
+    MONTHLY_ACCESS_POLICY, Array, mission_access, mission_grid, monthly_access,
 )
 from radar.geomagnetic.ost_orbit import (
     OST_ORBIT_SAMPLING_MODEL_VERSION,
@@ -481,17 +481,50 @@ def build_ost_penetration_function_for_config(
         raise ValueError("A start offset, custom weights or time history requires an explicit finite window.")
     density = MISSION_STEPS_PER_ORBIT if steps_per_orbit is None else steps_per_orbit
     duration = seconds_for_mission_years(config.mission.lifetime_years)
-    step, count, last = mission_grid(config.orbit, duration, density)
-    if max_samples is not None and (type(max_samples) is not int or max_samples < count):
-        raise ValueError(f"Full mission requires {count} cells; cannot coarsen to the requested sample budget.")
+    if max_samples is not None:
+        _, count, _ = mission_grid(config.orbit, duration, density)
+        if type(max_samples) is not int or max_samples < count:
+            raise ValueError(f"Full mission requires {count} cells; cannot coarsen to the requested sample budget.")
     values = mission_access(
         config.orbit, rigidity_grid, duration_s=duration, steps_per_orbit=density,
         raan_deg=raan_deg, kp=config.kp, mlt_sample_count=mlt_sample_count,
         apply_disturbance=apply_disturbance,
     )
+    return _mission_trace(
+        config, rigidity_grid, values, density=density, mlt_sample_count=mlt_sample_count,
+        raan_deg=raan_deg, apply_disturbance=apply_disturbance, model=model,
+    )
+
+
+def build_monthly_ost_penetration(
+    config: CalculationConfig, rigidity_grid: RigidityGrid,
+) -> tuple[PenetrationFunction, Array]:
+    """Return a trace with the mean for diagnostics AND the actual time operator."""
+    duration = seconds_for_mission_years(config.mission.lifetime_years)
+    months = config.mission.lifetime_years * 12
+    access = monthly_access(
+        config.orbit, rigidity_grid, duration_s=duration, months=months, kp=config.kp,
+    )
+    trace = _mission_trace(
+        config, rigidity_grid, tuple(access.mean(axis=0).tolist()),
+        density=MISSION_STEPS_PER_ORBIT, mlt_sample_count=MISSION_MLT_NODES,
+        raan_deg=0., apply_disturbance=True, model=OST_GEOMAGNETIC_PENETRATION_MODEL,
+        months=months,
+    )
+    return trace, access
+
+
+def _mission_trace(
+    config: CalculationConfig, rigidity_grid: RigidityGrid, values: tuple[float, ...], *,
+    density: int, mlt_sample_count: int, raan_deg: float, apply_disturbance: bool,
+    model: str, months: int = 0,
+) -> PenetrationFunction:
+    duration = seconds_for_mission_years(config.mission.lifetime_years)
+    step, count, last = mission_grid(config.orbit, duration, density)
     reasons: tuple[str, ...] = (
         _SHADOW_QUALIFICATION_REASON,
-        "Fixed external statistic times mean access does not resolve source-orbit correlation.",
+        ("Within-month source-orbit correlation is unresolved; access uses model-month means."
+         if months else "Fixed external statistic times mean access does not resolve source-orbit correlation."),
     )
     if apply_disturbance:
         reasons += (_LOCAL_TIME_CONVENTION_REASON, _MLT_QUALIFICATION_REASON)
@@ -519,7 +552,12 @@ def build_ost_penetration_function_for_config(
             ("orbit_end_time_s", f"{duration:.17g}"),
             ("orbit_time_reference", "elapsed_since_reference_perigee_not_UTC"),
             ("orbit_quadrature", "left_cells_clipped_to_duration"),
-            ("orbit_window_scope", "full_mission_fixed_source"),
+            ("orbit_window_scope", "full_mission_monthly" if months else "full_mission_fixed_source"),
+            *((("source_access_policy", MONTHLY_ACCESS_POLICY),
+               ("source_bin_count", str(months)),
+               ("source_bin_seconds", f"{duration / months:.17g}"),
+               ("boundary_cell", "split_elapsed_seconds_keep_global_phase"),
+               ("kp_policy", "constant_scenario")) if months else ()),
             ("secular_drift_model", "ost_literal_D9_D10_with_1_minus_e"),
             ("initial_raan_deg", f"{raan_deg:.17g}"),
             ("initial_node_reference", "relative_to_Greenwich_at_reference_perigee"),

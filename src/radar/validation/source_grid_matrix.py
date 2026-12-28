@@ -37,7 +37,7 @@ from radar.gcr.event_grid import (
 )
 from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
 from radar.geomagnetic.ost_mission import (
-    MISSION_ACCESS_VERSION, MISSION_MLT_NODES, MISSION_STEPS_PER_ORBIT, mission_grid,
+    MISSION_ACCESS_VERSION, MISSION_MLT_NODES, MISSION_STEPS_PER_ORBIT, MONTHLY_ACCESS_POLICY, mission_grid,
 )
 from radar.model_registry import source_model_instances_for_pipeline_config
 from radar.pipelines.catima_hze import CATIMA_ELECTRONIC_LET_PROVENANCE
@@ -134,7 +134,8 @@ def preflight(
                     ("sep_hze_mev_per_source_a", DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON),
                     ("sep_proton_mev", DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV))},
             "orbits": orbit_rows,
-            "orbit_policy": {"scope": "full_mission_fixed_source", "steps_per_orbit": MISSION_STEPS_PER_ORBIT,
+            "orbit_policy": {"scope": {"sep": "full_mission_fixed_source", "gcr": "full_mission_monthly"},
+                             "gcr_access": MONTHLY_ACCESS_POLICY, "steps_per_orbit": MISSION_STEPS_PER_ORBIT,
                              "mlt_sample_count": MISSION_MLT_NODES, "raan_deg": 0.,
                              "start_sample_index": 0, "kp": 3, "apply_disturbance": True},
             "assessment_modes": ["peak", "cumulative"],
@@ -398,8 +399,10 @@ def _event_node_inventory(products: tuple[SpectrumProduct, ...], level: int) -> 
     }}
 
 
-def _expected_orbit_parameters(row: dict[str, Any]) -> dict[str, str]:
-    return {"requested_steps_per_orbit": str(MISSION_STEPS_PER_ORBIT),
+def _expected_orbit_parameters(row: dict[str, Any], source: str) -> dict[str, str]:
+    if source not in ("sep", "gcr"):
+        raise ValueError("Unexpected orbit source.")
+    parameters = {"requested_steps_per_orbit": str(MISSION_STEPS_PER_ORBIT),
             "mlt_sample_count": str(MISSION_MLT_NODES), "initial_raan_deg": "0",
             "orbit_start_sample_index": "0", "orbit_window_scope": "full_mission_fixed_source",
             "orbit_start_time_s": "0", "orbit_end_time_s": f"{row['window_s']:.17g}",
@@ -412,6 +415,13 @@ def _expected_orbit_parameters(row: dict[str, Any]) -> dict[str, str]:
             "orbit_window_s": f"{row['window_s']:.17g}",
             "orbit_sampling_capped": "false", "mlt_policy": "uniform_ensemble",
             "sample_weight_policy": "elapsed_seconds", "cutoff_condition": "R>Rc_star"}
+    if source == "gcr":
+        parameters.update(
+            orbit_window_scope="full_mission_monthly", source_access_policy=MONTHLY_ACCESS_POLICY,
+            source_bin_count="60", source_bin_seconds="2629800", kp_policy="constant_scenario",
+            boundary_cell="split_elapsed_seconds_keep_global_phase",
+        )
+    return parameters
 
 
 def _assert_orbit_policy(
@@ -421,7 +431,8 @@ def _assert_orbit_policy(
         raise ValueError("Both production orbit operator traces are required.")
     for source, trace in traces.items():
         parameters = dict(trace["parameters"])
-        if trace["kp"] != 3 or any(parameters.get(k) != v for k, v in _expected_orbit_parameters(row).items()):
+        expected = _expected_orbit_parameters(row, source)
+        if trace["kp"] != 3 or any(parameters.get(k) != v for k, v in expected.items()):
             raise ValueError("Actual orbit sampling policy differs from the fixed preflight.")
         if previous is not None:
             old = previous[source]
@@ -437,7 +448,8 @@ def _integral(product: SpectrumProduct) -> float:
 def _source_rows(products: tuple[SpectrumProduct, ...]) -> list[dict[str, Any]]:
     return [{"key": _key(p), "integral": _integral(p),
              "integral_unit": "cm^-2 s^-1" if p.spectrum.assessment_mode is AssessmentMode.PEAK else "cm^-2",
-             "product": asdict(p)}
+             # Export the selected statistic, not the shared transient monthly arrays.
+             "product": asdict(SpectrumProduct(p.kind, p.spectrum, p.label))}
             for p in sorted(products, key=_key)]
 
 
@@ -720,7 +732,7 @@ def run_source_grid_matrix(
             "orbit_policy_held_fixed": True, "time_multiplier": "none",
             "limits": ["No physical-accuracy or stopping-model qualification.",
                        "No proton-shielding/secondary or ERB convergence claim.",
-                       "Fixed-source mission mean access does not reconstruct instantaneous peaks.",
+                       "Neither monthly GCR access nor mission-average SEP access gives instantaneous peaks.",
                        "Selected integral checks are not a bound for every narrow LET bin.",
                        "Missing pairs and below-anchor residuals remain INCOMPLETE."]}
 

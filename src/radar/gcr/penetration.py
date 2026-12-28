@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+from numpy.typing import NDArray
+
+from radar.core.display_units import seconds_for_mission_years
+
 from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig
 from radar.core.spectra import Spectrum1D, TransformationStep
@@ -13,16 +18,21 @@ from radar.core.spectrum_ops import (
 )
 from radar.core.types import Particle, SpectrumQuantity
 from radar.core.units import Unit
-from radar.geomagnetic.ost_penetration import build_ost_penetration_function_for_config
+from radar.geomagnetic.ost_penetration import (
+    build_monthly_ost_penetration, build_ost_penetration_function_for_config,
+)
 from radar.geomagnetic.penetration import PenetrationFunction
 from radar.geomagnetic.rigidity import RigidityGrid
 from radar.geomagnetic.spectrum import (
     apply_hze_penetration,
     apply_proton_penetration,
     hze_penetration_factors,
-    hze_spectrum_with_access,
+    spectrum_with_access,
 )
-from radar.gcr.charge import AKL_CHARGE_POLICY, gcr_akl_mass_to_charge, gcr_values_with_access
+from radar.gcr.charge import (
+    AKL_CHARGE_POLICY, TimeResolvedGcrProduct, gcr_akl_mass_to_charge, gcr_values_with_access,
+    monthly_values,
+)
 from radar.gcr.parameters import get_gost_gcr_ion_parameters
 from radar.gcr.products import GCR_FINITE_DOMAIN_INTEGRATION_STEP
 from radar.physics.ost_rigidity import (
@@ -284,7 +294,7 @@ def _penetrate_ion(product: SpectrumProduct, penetration: PenetrationFunction) -
         hze_penetration_factors(spectrum, penetration, main_ratio),
         hze_penetration_factors(spectrum, penetration, akl_ratio),
     )
-    return hze_spectrum_with_access(
+    return spectrum_with_access(
         spectrum=spectrum,
         penetration=penetration,
         values=values,
@@ -298,12 +308,77 @@ def _penetrate_ion(product: SpectrumProduct, penetration: PenetrationFunction) -
     )
 
 
+def _monthly_spectrum(
+    product: TimeResolvedGcrProduct, penetration: PenetrationFunction, monthly: NDArray[np.float64],
+) -> Spectrum1D:
+    """Gather exact rigidity columns from the common grid, without interpolation."""
+    grid = np.asarray(penetration.rigidity_grid.values_gv)
+
+    def access(ratio: float) -> NDArray[np.float64]:
+        if product.spectrum.particle is Particle.PROTON:
+            nodes = np.asarray([proton_kinetic_energy_to_rigidity_gv(e) for e in product.grid])
+        else:
+            nodes = np.asarray([ion_kinetic_energy_per_nucleon_to_rigidity_gv(
+                kinetic_energy_mev_per_nucleon=e, mass_to_charge=ratio,
+            ) for e in product.grid])
+        indices = np.searchsorted(grid, nodes)
+        if np.any(indices >= len(grid)) or not np.array_equal(grid[indices], nodes):
+            raise ValueError("Missing monthly rigidity nodes.")
+        return monthly[:, indices]
+
+    main = gcr_product_mass_to_charge(product)
+    akl = gcr_akl_mass_to_charge(product)
+    parameters: tuple[tuple[str, str], ...] = (("mass_to_charge", f"{main:.17g}"),)
+    if akl is not None:
+        parameters = (
+            ("main_nek_mass_to_charge", f"{main:.17g}"),
+            ("akl_mass_to_charge", f"{akl:.17g}"),
+            ("akl_ionic_charge_e", "1"), ("akl_charge_policy", AKL_CHARGE_POLICY),
+        )
+    return spectrum_with_access(
+        spectrum=product.spectrum, penetration=penetration,
+        values=monthly_values(product, access(main), access(akl) if akl is not None else None),
+        charge_parameters=(*parameters,
+            ("aggregation_order", "access_per_component_then_sum_per_bin_then_statistic")),
+    )
+
+
+def _requires_months(products: tuple[SpectrumProduct, ...], config: CalculationConfig) -> bool:
+    """An aggregate stripped of its time history must not silently use fixed access."""
+    kinds = set()
+    for product in products:
+        if not _is_gcr_differential_energy_product(product):
+            continue
+        count = next((int(dict(step.parameters)["time_bin_count"])
+                      for step in product.spectrum.transformation_chain
+                      if step.name == "mission_products"), 1)
+        if count > 1:
+            if not isinstance(product, TimeResolvedGcrProduct):
+                raise ValueError("Missing monthly GCR source history.")
+            if (count != len(product.bins) or count != config.mission.lifetime_years * 12
+                    or product.bin_seconds * count != seconds_for_mission_years(config.mission.lifetime_years)):
+                raise ValueError("GCR history does not match the mission interval.")
+        kinds.add(count > 1)
+    if len(kinds) > 1:
+        raise ValueError("Cannot mix static and monthly GCR sources.")
+    return True in kinds
+
+
 def apply_gcr_penetration_to_products(
     *,
     products: tuple[SpectrumProduct, ...],
     penetration: PenetrationFunction,
 ) -> tuple[SpectrumProduct, ...]:
-    """Apply an existing penetration function to GCR products."""
+    """Apply one fixed access to static sources or an explicit diagnostic."""
+    if "source_access_policy" in dict(penetration.parameters):
+        raise ValueError("The monthly operator cannot be replaced by its diagnostic mean.")
+    return _apply(products, penetration, None)
+
+
+def _apply(
+    products: tuple[SpectrumProduct, ...], penetration: PenetrationFunction,
+    monthly: NDArray[np.float64] | None,
+) -> tuple[SpectrumProduct, ...]:
 
     transformed_products: list[SpectrumProduct] = []
 
@@ -317,45 +392,22 @@ def apply_gcr_penetration_to_products(
             differential_product=product,
         )
 
-        if product.spectrum.particle is Particle.PROTON:
-            penetrated_product = SpectrumProduct(
-                kind=product.kind,
-                spectrum=apply_proton_penetration(
-                    spectrum=product.spectrum,
-                    penetration=penetration,
-                ),
-                label=product.label,
-            )
-            transformed_products.extend(
-                (
-                    penetrated_product,
-                    _integral_product_from_differential_product(
-                        penetrated_product,
-                        source_integral_product=source_integral_product,
-                    ),
-                )
-            )
-            continue
+        if monthly is not None:
+            if not isinstance(product, TimeResolvedGcrProduct):
+                raise ValueError("Missing GCR time history.")
+            spectrum = _monthly_spectrum(product, penetration, monthly)
+        elif product.spectrum.particle is Particle.PROTON:
+            spectrum = apply_proton_penetration(product.spectrum, penetration)
+        elif product.spectrum.particle is Particle.HZE:
+            spectrum = _penetrate_ion(product, penetration)
+        else:
+            raise ValueError("GCR geomagnetic penetration supports only proton and HZE products.")
 
-        if product.spectrum.particle is Particle.HZE:
-            penetrated_product = SpectrumProduct(
-                kind=product.kind,
-                spectrum=_penetrate_ion(product, penetration),
-                label=product.label,
-            )
-            transformed_products.extend(
-                (
-                    penetrated_product,
-                    _integral_product_from_differential_product(
-                        penetrated_product,
-                        source_integral_product=source_integral_product,
-                    ),
-                )
-            )
-            continue
-
-        msg = "GCR geomagnetic penetration supports only proton and HZE products."
-        raise ValueError(msg)
+        penetrated_product = SpectrumProduct(product.kind, spectrum, product.label)
+        transformed_products.append(penetrated_product)
+        transformed_products.append(_integral_product_from_differential_product(
+            penetrated_product, source_integral_product=source_integral_product,
+        ))
 
     if not transformed_products:
         msg = "GCR geomagnetic penetration requires at least one differential energy product."
@@ -372,16 +424,14 @@ def apply_ost_geomagnetic_penetration_to_gcr_products(
     """Build OST penetration from config and apply it to GCR products."""
 
     rigidity_grid = gcr_rigidity_grid_for_products(products)
-    penetration = build_ost_penetration_function_for_config(
-        config,
-        rigidity_grid=rigidity_grid,
-    )
-
+    if _requires_months(products, config):
+        penetration, monthly = build_monthly_ost_penetration(config, rigidity_grid)
+        output = _apply(products, penetration, monthly)
+    else:
+        penetration = build_ost_penetration_function_for_config(config, rigidity_grid=rigidity_grid)
+        output = apply_gcr_penetration_to_products(products=products, penetration=penetration)
     return GcrGeomagneticPenetrationOutput(
-        products=apply_gcr_penetration_to_products(
-            products=products,
-            penetration=penetration,
-        ),
+        products=output,
         penetration=penetration,
         rigidity_grid=rigidity_grid,
     )

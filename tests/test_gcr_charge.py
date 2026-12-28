@@ -1,22 +1,25 @@
 """Appendix Zh: access is applied to simultaneous charge components, not maxima."""
 
-from math import sqrt
+from dataclasses import replace
+from math import fsum, sqrt
 
 import pytest
 
 from radar.core.products import SpectrumProduct
-from radar.core.project import MissionConfig
+from radar.core.project import CalculationConfig, MissionConfig, OrbitConfig
 from radar.core.spectrum_ops import integrate_differential_spectrum_finite_upper_bound
 from radar.core.types import SpectrumCompleteness, SpectrumLocation
 from radar.gcr.model import GcrModelInput, GostGcrModel, OstGcrModel
 from radar.gcr.parameters import get_ost_akl_parameters
 from radar.gcr.penetration import (
     apply_gcr_penetration_to_products,
+    apply_ost_geomagnetic_penetration_to_gcr_products,
     gcr_akl_mass_to_charge,
     gcr_rigidity_grid_for_products,
     gcr_values_with_access,
 )
 from radar.geomagnetic.penetration import PenetrationFunction
+from radar.geomagnetic.ost_mission import monthly_access
 from radar.solar_activity.model import build_mission_solar_activity
 from radar.solar_activity.ost import ost_wolf_number_cycle_table
 
@@ -127,3 +130,46 @@ def test_static_charge_separation_and_missing_history() -> None:
     stripped = SpectrumProduct(peak.kind, peak.spectrum)
     with pytest.raises(ValueError, match="simultaneous charge history"):
         gcr_rigidity_grid_for_products((stripped,))
+
+
+@pytest.mark.parametrize("kind", [OstGcrModel, GostGcrModel])
+@pytest.mark.parametrize("kp", [0, 9])
+def test_time_resolved_protons_and_both_charges_use_the_same_month(kind, kp):
+    mission = MissionConfig(launch_year=2026, lifetime_years=1)
+    cfg = CalculationConfig(mission=mission, orbit=OrbitConfig.circular(35786., 0.), kp=kp)
+    solar = build_mission_solar_activity(
+        mission=mission, cycle_table=ost_wolf_number_cycle_table(mission.solar_activity_level),
+        reference_start_year=2020, reference_cycle_number=25,
+    )
+    model = kind(symbols=("H", "O"), energy_grid_mev_per_nucleon=(1., 10., 30., 100.))
+    products = model.calculate(GcrModelInput(mission, solar)).products
+    result = apply_ost_geomagnetic_penetration_to_gcr_products(config=cfg, products=products)
+    assert result.penetration.kp == kp
+    grid = result.rigidity_grid
+    access = monthly_access(cfg.orbit, grid, duration_s=31557600., months=12, kp=kp)
+    states = [model._source_spectra_for_month(solar, m) for m in range(12)]
+    for symbol, ratio, offset in (("H", 1., 0), ("O", 2., 6)):
+        mean, maximum, fluence = (p.spectrum for p in result.products[offset:offset+6:2])
+        for i, energy in enumerate(mean.x):
+            r = sqrt(energy * (energy + 1876.)) * ratio / 1000
+            column = grid.values_gv.index(r)
+            rates = []
+            for m, state in enumerate(states):
+                ion = state.ion(symbol)
+                main = ion.main.y[ion.main.x.index(energy)] if energy in ion.main.x else 0.
+                value = (main + ion.nek.y[i]) * access[m, column]
+                if symbol == "O":
+                    value += ion.akl.y[i] * access[m, grid.values_gv.index(8*r)]
+                rates.append(value)
+            assert mean.y[i] == pytest.approx(fsum(rates)/12, rel=2e-13, abs=0)
+            assert maximum.y[i] == pytest.approx(max(rates), rel=2e-13, abs=0)
+            assert fluence.y[i] == pytest.approx(fsum(rates)*2629800, rel=2e-13, abs=0)
+    with pytest.raises(ValueError, match="diagnostic mean"):
+        apply_gcr_penetration_to_products(products=products, penetration=result.penetration)
+    stripped = SpectrumProduct(products[2].kind, products[2].spectrum)
+    with pytest.raises(ValueError, match="Missing monthly"):
+        apply_ost_geomagnetic_penetration_to_gcr_products(config=cfg, products=(stripped,))
+    with pytest.raises(ValueError, match="mission interval"):
+        apply_ost_geomagnetic_penetration_to_gcr_products(
+            config=replace(cfg, mission=replace(mission, lifetime_years=2)), products=products,
+        )

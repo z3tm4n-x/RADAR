@@ -241,7 +241,7 @@ def _geo_levels(report: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str,
             or any(not isinstance(row, dict) or type(row.get("level")) is not int for row in levels)
             or tuple(row["level"] for row in levels) != LEVELS):
         raise ValueError("Exactly the ordered source levels 1, 2 and 4 are required.")
-    return levels, _expected_orbit_parameters(expected["orbits"][0])
+    return levels, _expected_orbit_parameters(expected["orbits"][0], "gcr")
 
 
 def _check_source(

@@ -688,6 +688,10 @@ def calculate_gcr_pipeline(
                 "products": str(len(products)),
                 "penetration_model": penetration_output.penetration.model,
                 "penetration_version": GCR_GEOMAGNETIC_PENETRATION_MODEL_VERSION,
+                "gcr_access_policy": dict(penetration_output.penetration.parameters).get(
+                    "source_access_policy", "full_mission_fixed_source",
+                ),
+                "gcr_access_kp": str(config.kp),
                 "akl_charge_policy_if_present": AKL_CHARGE_POLICY,
                 "rigidity_grid_points": str(len(penetration_output.rigidity_grid.values_gv)),
                 "qualification_reasons": "; ".join(on_orbit_incomplete_reasons) or "none",

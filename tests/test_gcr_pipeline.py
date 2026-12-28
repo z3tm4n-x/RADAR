@@ -573,7 +573,9 @@ def test_gcr_pipeline_geometric_qualification_blocks_each_selected_mode(
         step = next(s for s in spectrum.transformation_chain if s.name == "geomagnetic_penetration")
         params = dict(step.parameters)
         assert step.version == "appendix_zh_mission_access_v4"
-        assert params["operator_orbit_window_scope"] == "full_mission_fixed_source"
+        assert params["operator_orbit_window_scope"] == "full_mission_monthly"
+        assert params["operator_source_access_policy"] == "coincident_model_months_v1"
+        assert params["operator_source_bin_count"] == "12"
         assert float(params["operator_orbit_window_s"]) == config.mission.lifetime_years * 31557600
         assert params["time_multiplier"] == "none"
     with pytest.raises(ValueError, match="shadow qualification unresolved"):

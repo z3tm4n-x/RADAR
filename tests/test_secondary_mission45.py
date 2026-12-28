@@ -31,11 +31,14 @@ def _case(guards: bool = False) -> tuple[check.Row, dict[str, str]]:
         cfg = build_stage4_reference_config(sc, AssessmentMode.PEAK)
         case = deepcopy(template)
         case.update(scenario=sc.name, config=json.loads(json.dumps(asdict(cfg))))
-        trace = matrix._expected_orbit_parameters(window)
+        trace = matrix._expected_orbit_parameters(window, "gcr")
         for level in case["levels"]:
             operator = level["orbit_operators"]["gcr"]
             operator["parameters"] = [[k, v] for k, v in trace.items()]
             level["orbit_operators"]["sep"] = deepcopy(operator)
+            level["orbit_operators"]["sep"]["parameters"] = [
+                [k, v] for k, v in matrix._expected_orbit_parameters(window, "sep").items()
+            ]
             for record in level["on_orbit_sources"]:
                 s = record["product"]["spectrum"]
                 chain = s["transformation_chain"]

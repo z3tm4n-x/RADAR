@@ -91,14 +91,20 @@ def gcr_model_title(family: SourceModelFamily) -> str:
     return title
 
 
-def spectral_settings_lines(config: CalculationConfig) -> list[str]:
+def spectral_settings_lines(config: CalculationConfig, *, monthly: bool = True) -> list[str]:
     """Share the interpretation between the CLI and the readable protocol."""
     lines = [
         f"Режим расчёта: {assessment_mode_title(config.assessment_mode)}",
         f"Kp: {config.kp} (постоянный сценарий для СКЛ и ГКЛ, не прогноз)",
     ]
-    if config.mission_grid_v3:
-        lines.append("СКЛ и ГКЛ: среднее проникновение на орбиту за САС.")
+    if config.mission_grid_v3 or config.source_model_selection.gcr_model_family in (
+        SourceModelFamily.OST_134_1044_2007, SourceModelFamily.GOST_GCR,
+    ):
+        lines.append("СКЛ: среднее проникновение на орбиту за САС.")
+        lines.append("ГКЛ: поток и проникновение совмещены по модельным месяцам."
+                     if monthly else "ГКЛ: архивный результат без отметки помесячного доступа.")
+        if monthly:
+            lines.append("Тень Земли: сфера (не буквальная Ж.9); Ж.6: 24 равномерных часа.")
         if config.assessment_mode is AssessmentMode.PEAK:
             lines.append("СКЛ: статистический максимум; ГКЛ: максимум по модельным месяцам.")
     if config.assessment_mode is AssessmentMode.PEAK:

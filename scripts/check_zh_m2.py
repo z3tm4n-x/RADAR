@@ -1,4 +1,4 @@
-"""M2 diagnostic: independent time bins vs the fixed-source Appendix Zh contract.
+"""M2 diagnostic: independent time bins vs the coincident-month GCR and fixed SEP paths.
 
 Source generation is shared with RADAR. The orbit, shadow, disturbed cutoff,
 accumulation of visible time and temporal aggregation below are independent.
@@ -22,15 +22,22 @@ from scipy.optimize import brentq  # type: ignore[import-untyped]
 
 from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as BASE
 from radar.core.project import OrbitConfig
+from radar.core.spectra import Spectrum1D
 from radar.core.types import AssessmentMode
 from radar.gcr.model import OstGcrModel
+from radar.gcr.shielding import calculate_gcr_proton_shielding_spectrum
 from radar.geomagnetic.ost import OST_VERTICAL_CUTOFF_RIGIDITY_GV
 from radar.geomagnetic.ost_mission import mission_access
 from radar.report_io import write_new_json_report
+from radar.shielding.mission_gl4 import MissionGL4
+from radar.shielding.primary_transport import _source_integral, _source_support
+from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
+from radar.shielding.sep_proton import calculate_sep_proton_shielding_spectrum
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.validation import source_grid_matrix as matrix
 from radar.validation.stage4_spectra import (
     STAGE4_REFERENCE_SCENARIOS,
+    STAGE4_REFERENCE_SHIELD_THICKNESSES_G_CM2,
     build_stage4_reference_config,
 )
 from scripts.validate_heo_orbit_sampling import SourceAccess, _rigidity_grid
@@ -101,7 +108,7 @@ def visible(grid: Vec, cutoff: Vec, weights: Vec) -> Vec:
     return np.cumsum(np.bincount(first, weights=w, minlength=len(grid) + 1)[:-1])
 
 
-def trajectory(orbit: OrbitConfig, nodes: Vec, steps: int, hours: int) -> dict[str, Vec]:
+def trajectory(orbit: OrbitConfig, nodes: Vec, steps: int, hours: int, kp: int = 3) -> dict[str, Vec]:
     """D.1-10 via Cartesian coordinates and a bracketed Kepler solution."""
     a = R + 0.5 * (orbit.apogee_altitude_km + orbit.perigee_altitude_km)
     e = 1 - (R + orbit.perigee_altitude_km) / a
@@ -140,13 +147,13 @@ def trajectory(orbit: OrbitConfig, nodes: Vec, steps: int, hours: int) -> dict[s
         wp = dt * shadow(radius[p], True) / MONTH
         for first in range(0, hours, 4):
             h = np.arange(first, min(first + 4, hours), dtype=np.float64)[:, None] * (24.0 / hours)
-            cut = threshold(rc, h, 3)
+            cut = threshold(rc, h, kp)
             results["uniform"][m] += visible(nodes, cut, wt / hours)
             results["printed"][m] += visible(nodes, cut, wp / hours)
         # Hypothetical mean-solar clock. Not a calibrated magnetic local time.
         for shift in (0, 12):
             h = (shift + t / 3600.0 + lon / 15.0) % 24.0
-            results[f"clock{shift}"][m] = visible(nodes, threshold(rc, h, 3), wt)
+            results[f"clock{shift}"][m] = visible(nodes, threshold(rc, h, kp), wt)
     return results
 
 
@@ -177,10 +184,45 @@ def measure(x: Vec, baseline: Vec, alternative: Vec) -> Row:
     )
 
 
-def kp_sweep() -> Row:
+def _protons_al(s: Spectrum1D, tables: ShieldingNormativeTables) -> Row:
+    """Same finite-window transport as the mission pipeline, including secondaries."""
+    out = {}
+    for d in (0., *STAGE4_REFERENCE_SHIELD_THICKNESSES_G_CM2):
+        if s.source.value == "gcr":
+            result = calculate_gcr_proton_shielding_spectrum(
+                spectrum=s, tables=tables, thickness_g_cm2=d,
+                proton_output_energy_centers_mev=BASE if d else None,
+            )
+        else:
+            result = calculate_sep_proton_shielding_spectrum(
+                spectrum=s, tables=tables, thickness_g_cm2=d,
+            )
+        if not d and (result.total.y != s.y or result.total.x != s.x or any(result.secondary.y)):
+            raise ValueError("Nonidentity at zero Al.")
+        values = {}
+        for key in ("primary_survived", "secondary", "total"):
+            p = getattr(result, key)
+            if (p.y_unit != s.y_unit or p.quantity != s.quantity or p.assessment_mode != s.assessment_mode
+                    or p.mission_duration_s != s.mission_duration_s or p.bin_edges != result.total.bin_edges
+                    or p.transformation_chain[:len(s.transformation_chain)] != s.transformation_chain):
+                raise ValueError("Lost Kp, time or energy trace after transport.")
+            values[key] = _source_integral(p, *_source_support(p))
+        if not np.allclose(result.total.y, np.add(result.primary_survived.y, result.secondary.y),
+                           rtol=2e-13, atol=0):
+            raise ValueError("Unbalanced proton channel.")
+        out[str(d)] = dict(values, window_mev=_source_support(result.total),
+                           channels=len(result.total.y))
+    return out
+
+
+def kp_sweep(gl4: MissionGL4 | None = None) -> Row:
     """Vary Kp alone. Check paired time statistics before Al on the working grid."""
     products = matrix._selected(matrix._source_products(2, gcr_lag_boundary_grid=True))
     matrix._assert_roster(products)
+    tables = None
+    if gl4 is not None:
+        tables = replace(load_normative_shielding_tables(include_hze=False), mission_gl4=gl4)
+        products = tuple(p for p in products if matrix._key(p).endswith(":1"))
     orbits: Row = {}
     for case in STAGE4_REFERENCE_SCENARIOS:
         config = build_stage4_reference_config(case, AssessmentMode.PEAK)
@@ -190,8 +232,20 @@ def kp_sweep() -> Row:
         cases: Row = {}
         for kp in range(10):
             print(case.name, "Kp", kp, flush=True)
-            orbital, _ = matrix._on_orbit(products, replace(config, kp=kp))
-            matrix._assert_roster(orbital)
+            orbital, trace = matrix._on_orbit(products, replace(config, kp=kp))
+            for source, operator in trace.items():
+                policy = dict(operator["parameters"])
+                expected = "full_mission_monthly" if source == "gcr" else "full_mission_fixed_source"
+                if operator["kp"] != kp or policy["orbit_window_scope"] != expected:
+                    raise ValueError(f"Unexpected {source} Kp or time policy")
+            for item in orbital:
+                step = item.spectrum.transformation_chain[-1]
+                if step.name != "geomagnetic_penetration" or dict(step.parameters)["kp"] != str(kp):
+                    raise ValueError("Spectrum lost Kp")
+            if tables is None:
+                matrix._assert_roster(orbital)
+            elif len(orbital) != 4:
+                raise ValueError("Missing GCR/SEP proton statistic.")
             indexed = matrix._index(orbital)
             integrals: Row = {}
             channels = nonzero = 0
@@ -211,13 +265,16 @@ def kp_sweep() -> Row:
                         str(e): float(trapezoid(s.y[s.x.index(e):], s.x[s.x.index(e):]))
                         for e in (1, 10, 100)
                     }}
+                    if tables is not None:
+                        integrals[key]["after_al"] = _protons_al(s, tables)
             cases[str(kp)] = dict(protons=integrals, spectra=len(orbital),
                                   gcr_pairs=channels, gcr_positive_maxima=nonzero)
         orbits[case.name] = cases
     return dict(status="INCOMPLETE", normative_export_allowed=False, orbits=orbits,
                 duration_s=MONTH * MONTHS, launch_year=2026, probability=0.1,
-                scope="Constant Kp; before Al; integral of channel envelope in cm^-2 s^-1 "
-                      "or mission fluence in cm^-2, trapezoids up to the last energy centre.")
+                gl4_sha256=gl4.fingerprint if gl4 else None,
+                scope="Constant Kp; cm^-2 s^-1 or cm^-2. Incident integrals: trapezoids up to "
+                      "last centre. Optional after_al proton sums: entire declared output window.")
 
 
 def build(steps: int, hours: int) -> Row:
@@ -266,19 +323,7 @@ def build(steps: int, hours: int) -> Row:
             x = np.asarray(s.x)
             acc = SourceAccess.prepare(product, index)
             baseline = np.asarray(acc.apply(tuple(means["prod_uniform"])))
-            if production:
-                native = production[key].spectrum
-                if (
-                    native.x != s.x
-                    or native.y_unit != s.y_unit
-                    or not np.allclose(
-                        native.y,
-                        baseline,
-                        atol=0,
-                        rtol=2e-12,
-                    )
-                ):
-                    raise ValueError(f"Pipeline disagreement: {key}")
+            expected = baseline
             row = {
                 k: measure(x, baseline, np.asarray(acc.apply(tuple(means[k])))) for k in variants
             }
@@ -301,6 +346,7 @@ def build(steps: int, hours: int) -> Row:
                 if not np.allclose(control, baseline, rtol=2e-12, atol=0):
                     raise ValueError(f"Fixed average disagreement: {key}")
                 dynamic = statistics(main, akl, pos["uniform"][:, i], pos["uniform"][:, j])[mode]
+                expected = dynamic
                 row["monthly"] = measure(x, baseline, dynamic)
                 if s.species.symbol == "H":
                     row["low"] = dict(
@@ -309,6 +355,17 @@ def build(steps: int, hours: int) -> Row:
                         variant=float(dynamic[0]),
                         access=pos["uniform"][:, i[0]].tolist(),
                     )
+            if production:
+                native = production[key].spectrum
+                if native.x != s.x or native.y_unit != s.y_unit or native.quantity != s.quantity:
+                    raise ValueError(f"Pipeline dimension disagreement: {key}")
+                actual = np.asarray(native.y)
+                nz = expected != 0
+                residual = float(np.max(np.abs(actual[nz] / expected[nz] - 1), initial=0))
+                if (not np.isfinite(actual).all() or np.any(actual[~nz] != 0) or residual > 1e-9):
+                    raise ValueError(f"Pipeline disagreement: {case.name} {key} {residual}")
+                row["pipeline_check"] = dict(channels=len(actual), nonzero=int(nz.sum()),
+                                             max_relative_error=residual)
             checks[key] = row
         results[case.name] = dict(
             checks=checks,
@@ -336,10 +393,15 @@ if __name__ == "__main__":
     cli.add_argument("--hours", type=int, choices=(24, 48))
     cli.add_argument("--kp-sweep", action="store_true",
                      help="Compare Kp=0..9 on the production grid only, before Al.")
+    cli.add_argument("--proton-gl4", type=Path, help="With --kp-sweep, check protons before and after Al.")
+    cli.add_argument("--gl4-sha256")
     cli.add_argument("--output", type=Path, required=True)
     opt = cli.parse_args()
     if opt.output.exists():
         cli.error("Choose a new report path.")
     if opt.kp_sweep and (opt.steps or opt.hours):
         cli.error("--kp-sweep uses the production grid; do not specify --hours or --steps.")
-    write_new_json_report(opt.output, kp_sweep() if opt.kp_sweep else build(opt.steps or 120, opt.hours or 24))
+    if bool(opt.proton_gl4) != bool(opt.gl4_sha256) or (opt.proton_gl4 and not opt.kp_sweep):
+        cli.error("--proton-gl4 and --gl4-sha256 require each other and --kp-sweep.")
+    basis = MissionGL4.load(opt.proton_gl4, opt.gl4_sha256) if opt.proton_gl4 else None
+    write_new_json_report(opt.output, kp_sweep(basis) if opt.kp_sweep else build(opt.steps or 120, opt.hours or 24))

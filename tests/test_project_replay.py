@@ -29,6 +29,28 @@ def _result(options: HzeTransportOptions) -> CalculationResult:
     )
 
 
+def test_old_gcr_method_requires_a_new_file(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "before.json"
+    options = catima()
+    old = _result(options).add_log_entry(
+        LogLevel.INFO, "gcr_geomagnetic_penetration", "previous method",
+        {"penetration_version": "appendix_zh_mission_access_v4"},
+    )
+    run = Mock(return_value=old)
+    monkeypatch.setattr(project_io, "execute_calculation", run)
+    project_io.calculate_and_save_project_file(path, _config(), hze_transport=options)
+    before = path.read_bytes()
+    assert main(["show", str(path)]) == 0
+    report = capsys.readouterr().out
+    assert "без отметки помесячного доступа" in report
+    assert "совмещены по модельным месяцам" not in report
+    with pytest.raises(ValueError, match="временная модель"):
+        project_io.calculate_project_file(path, hze_transport=options)
+    assert run.call_count == 1
+    project_io.calculate_project_file(path, output_path=tmp_path / "next.json", hze_transport=options)
+    assert run.call_count == 2 and path.read_bytes() == before
+
+
 def test_pinned_replay_requires_same_provider_hash_and_grids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:

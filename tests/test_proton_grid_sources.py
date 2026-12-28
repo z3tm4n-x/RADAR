@@ -39,7 +39,7 @@ def _jsonable(value: Any) -> Any:
 def _fixture() -> tuple[dict[str, Any], dict[AssessmentMode, Spectrum1D]]:
     """Synthetic densities and explicit fake provenance exercise serialization only."""
     plan = preflight(("GEO",), max_level=4, gcr_lag_boundary_grid=True)
-    access = _expected_orbit_parameters(plan["orbits"][0])
+    access = _expected_orbit_parameters(plan["orbits"][0], "gcr")
     guards = (1.1, nextafter(1.1, inf))
     levels = []
     baseline = {}

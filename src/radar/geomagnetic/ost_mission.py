@@ -107,11 +107,44 @@ def mission_access(
     needs one sorted quiet-cutoff sequence and a prefix of visible seconds,
     not a trajectory × local-time × energy array.
     """
+    return tuple(_interval_access(
+        orbit, grid, duration_s=duration_s, intervals=1, steps_per_orbit=steps_per_orbit,
+        raan_deg=raan_deg, kp=kp, mlt_sample_count=mlt_sample_count,
+        shadow=shadow, apply_disturbance=apply_disturbance,
+    )[0].tolist())
+
+
+MONTHLY_ACCESS_POLICY = "coincident_model_months_v1"
+
+
+@lru_cache(maxsize=2, typed=True)
+def monthly_access(
+    orbit: OrbitConfig, grid: RigidityGrid, *, duration_s: float, months: int,
+    kp: int, steps_per_orbit: int = MISSION_STEPS_PER_ORBIT,
+    mlt_sample_count: int = MISSION_MLT_NODES,
+) -> Array:
+    """One access per model month. Never restart orbital phase at a boundary."""
+    values = _interval_access(
+        orbit, grid, duration_s=duration_s, intervals=months, steps_per_orbit=steps_per_orbit,
+        kp=kp, mlt_sample_count=mlt_sample_count, raan_deg=0.,
+        shadow="geometric", apply_disturbance=True,
+    )
+    # Cached arrays must not let one project mutate another project's access.
+    return np.frombuffer(values.tobytes(), dtype=np.float64).reshape(values.shape)
+
+
+def _interval_access(
+    orbit: OrbitConfig, grid: RigidityGrid, *, duration_s: float, intervals: int,
+    steps_per_orbit: int, raan_deg: float, kp: int, mlt_sample_count: int,
+    shadow: str, apply_disturbance: bool,
+) -> Array:
+    if type(intervals) is not int or intervals < 1:
+        raise ValueError("A positive number of access intervals is required.")
     _validate_kp(kp)
     _validate_mlt_sample_count(mlt_sample_count)
     if not math.isfinite(raan_deg) or isinstance(raan_deg, bool) or type(apply_disturbance) is not bool:
         raise ValueError("Invalid node phase or disturbance switch.")
-    step, count, last = mission_grid(orbit, duration_s, steps_per_orbit)
+    step, count, _ = mission_grid(orbit, duration_s, steps_per_orbit)
     m = _orbit_motion(orbit)
     e = m.eccentricity
     eccentric = [_solve_kepler_elliptic(m.mean_motion_rad_s * (i * step), e)
@@ -128,36 +161,47 @@ def mission_access(
         for i in range(mlt_sample_count)
     ] if apply_disturbance else []
     nodes = np.asarray(grid.values_gv, dtype=float)
-    total = np.zeros_like(nodes)
-    weight_sum = 0.
-    for start in range(0, count, _BLOCK):
-        stop = min(start + _BLOCK, count)
-        indices = np.arange(start, stop)
-        times = indices * step
-        pos = indices % steps_per_orbit
-        u = angles + m.perigee_precession_rad_s * times + anomaly[pos]
-        lat = np.degrees(np.arcsin(np.clip(np.sin(u) * sin_i, -1, 1)))
-        lon = np.degrees(
-            np.arctan2(np.sin(u) * cos_i, np.cos(u)) + phase
-            + (m.node_precession_rad_s - OST_EARTH_ROTATION_RATE_RAD_S) * times
-        )
-        cutoffs = _cutoff(lat, lon, radius[pos])
-        weights = visible[pos] * step
-        weight_sum += (len(pos) - int(stop == count)) * step
-        if stop == count:
-            weights[-1] = visible[pos[-1]] * last
-            weight_sum += last
-        order = np.argsort(cutoffs)
-        quiet = cutoffs[order]
-        prefix = np.r_[0., np.cumsum(weights[order])]
-        if coefficients:
-            for abc in coefficients:
-                total += prefix[_pass_indices(quiet, nodes, abc)]
-        else:
-            total += prefix[np.searchsorted(quiet, nodes, side="left")]
-    if not math.isclose(weight_sum, duration_s, rel_tol=1e-12):
-        raise ArithmeticError("Geomagnetic access cells do not cover the requested interval.")
-    result = total / (duration_s * max(1, len(coefficients)))
-    if not np.isfinite(result).all() or result.min() < 0 or result.max() > 1 + 1e-11:
+    values = np.empty((intervals, len(nodes)), dtype=float)
+    width = duration_s / intervals
+    for i, total in enumerate(values):
+        left = i * width
+        right = (i + 1) * width if i + 1 < intervals else duration_s
+        first = math.floor(left / step)
+        end = min(count, math.ceil(right / step))
+        total.fill(0.)
+        weight_sum = 0.
+        for start in range(first, end, _BLOCK):
+            stop = min(start + _BLOCK, end)
+            indices = np.arange(start, stop)
+            times = indices * step
+            pos = indices % steps_per_orbit
+            u = angles + m.perigee_precession_rad_s * times + anomaly[pos]
+            lat = np.degrees(np.arcsin(np.clip(np.sin(u) * sin_i, -1, 1)))
+            lon = np.degrees(
+                np.arctan2(np.sin(u) * cos_i, np.cos(u)) + phase
+                + (m.node_precession_rad_s - OST_EARTH_ROTATION_RATE_RAD_S) * times
+            )
+            cutoffs = _cutoff(lat, lon, radius[pos])
+            # A boundary cell contributes its overlap to BOTH adjacent intervals,
+            # with the same global left-endpoint cutoff and shadow in each.
+            seconds = np.full(len(pos), step)
+            if start == first:
+                seconds[0] = max(0., min(right, (first + 1) * step) - left)
+            if stop == end and (start != first or len(pos) > 1):
+                seconds[-1] = max(0., right - (end - 1) * step)
+            weights = visible[pos] * seconds
+            weight_sum += float(seconds.sum())
+            order = np.argsort(cutoffs)
+            quiet = cutoffs[order]
+            prefix = np.r_[0., np.cumsum(weights[order])]
+            if coefficients:
+                for abc in coefficients:
+                    total += prefix[_pass_indices(quiet, nodes, abc)]
+            else:
+                total += prefix[np.searchsorted(quiet, nodes, side="left")]
+        if not math.isclose(weight_sum, right - left, rel_tol=1e-12):
+            raise ArithmeticError("Geomagnetic access cells do not cover the requested interval.")
+        total /= (right - left) * max(1, len(coefficients))
+    if not np.isfinite(values).all() or values.min() < 0 or values.max() > 1 + 1e-11:
         raise ArithmeticError("Invalid mission access.")
-    return tuple(np.minimum(result, 1.).tolist())
+    return np.minimum(values, 1.)

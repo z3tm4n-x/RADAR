@@ -15,6 +15,7 @@ from radar.core.project import CalculationConfig
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
 from radar.project_transport import ProjectHzeSelection
+from radar.geomagnetic.ost_mission import MONTHLY_ACCESS_POLICY
 from radar.shielding.resources import proton_table_identity
 from radar.shielding.hze_policy import (
     HzeTransportOptions, resolve_hze_transport,
@@ -120,6 +121,13 @@ def calculate_project_file(
         )
     result = source_project_file.calculation_result
     if overwrite and result is not None:
+        if (any(e.stage == "gcr_geomagnetic_penetration" for e in result.log.entries)
+                and not any(("gcr_access_policy", MONTHLY_ACCESS_POLICY) in e.details
+                            for e in result.log.entries)):
+            raise ValueError(
+                "Изменена временная модель проникновения ГКЛ. "
+                "Для пересчёта укажите отдельный файл --output."
+            )
         mission = resolve_mission(source_project_file.calculation_config, mission)
         mission_pins = [
             (k, v) for e in result.log.entries for k, v in e.details

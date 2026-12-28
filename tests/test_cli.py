@@ -251,7 +251,22 @@ def test_init_infers_geometry_and_keeps_stable_mode_codes(
     assert "Kp: 2 (постоянный сценарий" in output
     assert "НЭК и АКЛ — по приложению В ОСТ 134-1044-2007" in output
     assert "среднее проникновение на орбиту за САС" in output
+    assert "ГКЛ: поток и проникновение совмещены по модельным месяцам" in output
     assert ("СКЛ: статистический максимум; ГКЛ: максимум по модельным месяцам" in output) == (code == "peak")
+
+
+@pytest.mark.parametrize("kp", range(10))
+def test_kp_init_show_roundtrip(tmp_path, capsys, kp):
+    path = str(tmp_path / "mission.json")
+    assert main([
+        "init", path, "--launch-year", "2026", "--lifetime-years", "5",
+        "--perigee-km", "400", "--apogee-km", "400", "--inclination-deg", "51.6",
+        "--assessment-mode", "peak", "--kp", str(kp),
+    ]) == 0
+    assert read_project_file(path).calculation_config.kp == kp
+    assert f"Kp: {kp} (постоянный сценарий" in capsys.readouterr().out
+    assert main(["show", path]) == 0
+    assert f"Kp: {kp} (постоянный сценарий" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("options", [

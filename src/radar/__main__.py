@@ -31,6 +31,7 @@ from radar.output_tables import TableCell
 from radar.project_file import ProjectFile
 from radar.project_io import calculate_project_file, read_project_file, save_project_file
 from radar.pipelines.execution import MissionRun
+from radar.geomagnetic.ost_mission import MONTHLY_ACCESS_POLICY
 from radar.shielding.mission_gl4 import MissionGL4
 from radar.proton_si_support_output import SUPPORT_TABLE_ID
 from radar.shielding.hze_policy import CatimaHzeTransportOptions
@@ -71,9 +72,9 @@ def _mode_code(value: str) -> str:
     raise argparse.ArgumentTypeError("Выберите «Максимальный поток» (peak) или «Флюенс» (cumulative).")
 
 
-def _print_spectral_settings(config: CalculationConfig) -> None:
+def _print_spectral_settings(config: CalculationConfig, *, monthly: bool = True) -> None:
     print(f"ГКЛ: {gcr_model_title(config.source_model_selection.gcr_model_family)}")
-    for line in spectral_settings_lines(config):
+    for line in spectral_settings_lines(config, monthly=monthly):
         print(line)
 
 
@@ -544,7 +545,9 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     print(f"Апогей, км: {config.orbit.apogee_altitude_km}")
     print(f"Наклонение, град: {config.orbit.inclination_deg}")
     print(f"Аргумент перигея, град: {config.orbit.argument_of_perigee_deg}")
-    _print_spectral_settings(config)
+    _print_spectral_settings(
+        config, monthly=result is None or pins.get("gcr_access_policy") == MONTHLY_ACCESS_POLICY,
+    )
     if config.ost_erb_longitude_deg is not None:
         print(f"ЕРПЗ ОСТ Е.1: 10 витков, начальная долгота узла "
               f"{config.ost_erb_longitude_deg}°, отрезков на виток: "

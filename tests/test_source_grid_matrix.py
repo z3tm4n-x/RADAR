@@ -192,11 +192,12 @@ def injected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str
         assert config.kp == 3 and config.mission.lifetime_years == 5
         name = next(s.name for s in STAGE4_REFERENCE_SCENARIOS if s.orbit == config.orbit)
         row = next(r for r in runner.preflight()["orbits"] if r["scenario"] == name)
-        trace = {"parameters": tuple(runner._expected_orbit_parameters(row).items()),
+        trace = {"parameters": tuple(runner._expected_orbit_parameters(row, "gcr").items()),
                  "model": "synthetic", "model_version": "1", "kp": 3, "incomplete_reasons": ()}
+        sep = dict(trace, parameters=tuple(runner._expected_orbit_parameters(row, "sep").items()))
         return tuple(replace(p, spectrum=replace(p.spectrum, location=SpectrumLocation.ON_ORBIT,
                                                 y=tuple(y*.5 for y in p.spectrum.y))) for p in products), {
-                                                    "gcr": trace, "sep": trace}
+                                                    "gcr": trace, "sep": sep}
 
     monkeypatch.setattr(runner, "_source_products", sources)
     monkeypatch.setattr(runner, "_on_orbit", orbit)
@@ -253,9 +254,9 @@ def test_empty_nesting_wrong_product_kind_and_other_sources_are_rejected() -> No
 
 def test_orbit_policy_drift_and_missing_traces_are_rejected() -> None:
     row = runner.preflight(("GEO",))["orbits"][0]
-    trace = {"kp": 3, "parameters": tuple(runner._expected_orbit_parameters(row).items()),
+    trace = {"kp": 3, "parameters": tuple(runner._expected_orbit_parameters(row, "gcr").items()),
              "model": "synthetic", "model_version": "1", "incomplete_reasons": ()}
-    traces = {"gcr": trace, "sep": trace}
+    traces = {"gcr": trace, "sep": dict(trace, parameters=runner._expected_orbit_parameters(row, "sep"))}
     runner._assert_orbit_policy(traces, row, traces)
     for changed in ({"gcr": trace}, {**traces, "gcr": {**trace, "kp": 4}},
                     {**traces, "gcr": {**trace, "parameters": ()}}):

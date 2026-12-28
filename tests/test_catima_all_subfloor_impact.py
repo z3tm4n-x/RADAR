@@ -101,8 +101,9 @@ def test_new_mission_rejects_old_window_and_missing_evidence(
     for row, scenario in zip(plan["orbits"], tool._scenarios(tool.ORBITS), strict=True):
         config = tool.build_stage4_reference_config(scenario, tool.AssessmentMode.PEAK)
         trace = dict(kp=3, model="test", model_version=tool.MISSION_ACCESS_VERSION,
-                     parameters=_expected_orbit_parameters(row), incomplete_reasons=["test"])
-        levels = [dict(level=i, orbit_operators=dict(gcr=trace, sep=trace),
+                     parameters=_expected_orbit_parameters(row, "gcr"), incomplete_reasons=["test"])
+        sep = dict(trace, parameters=_expected_orbit_parameters(row, "sep"))
+        levels = [dict(level=i, orbit_operators=dict(gcr=trace, sep=sep),
                        hze_cases=[dict(missing_pair=False, metadata_verified=True)]) for i in (1, 2, 4)]
         orbits.append(dict(scenario=scenario.name, config=json.loads(json.dumps(asdict(config))), levels=levels))
     data = dict(gcr_lag_boundary_grid=guards, schema_version=tool.SCHEMA, status="INCOMPLETE",

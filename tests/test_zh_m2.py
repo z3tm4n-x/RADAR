@@ -9,7 +9,7 @@ from radar.core.project import OrbitConfig
 from radar.core.types import OrbitType
 from radar.geomagnetic.ost import ost_cutoff_rigidity_gv
 from radar.geomagnetic.ost_disturbance import ost_disturbed_cutoff_rigidity_gv
-from radar.geomagnetic.ost_mission import mission_access
+from radar.geomagnetic.ost_mission import mission_access, monthly_access
 from radar.geomagnetic.rigidity import RigidityGrid
 from scripts import check_zh_m2 as m2
 
@@ -92,6 +92,21 @@ def test_cartesian_months_reproduce_fixed_access(
             orbit, grid, duration_s=3 * m2.MONTH, steps_per_orbit=120, shadow=policy
         )
         np.testing.assert_allclose(access[check].mean(axis=0), expected, atol=2e-13, rtol=0)
+
+
+@pytest.mark.parametrize("kp", range(10))
+@pytest.mark.parametrize("duration", [2.4, 47001.7])
+def test_monthly_pass_uses_the_requested_kp_and_global_cell_clock(monkeypatch, kp, duration):
+    monkeypatch.setattr(m2, "MONTH", duration)
+    monkeypatch.setattr(m2, "MONTHS", 4)
+    orbit = OrbitConfig(OrbitType.ELLIPTIC, 500., 39700., 63.4, 270.)
+    grid = RigidityGrid((.01, .1, .2, .5, 1., 2., 4., 8., 20.))
+    expected = m2.trajectory(orbit, np.asarray(grid.values_gv), 120, 24, kp=kp)["uniform"]
+    actual = monthly_access(orbit, grid, duration_s=4*duration, months=4, kp=kp)
+    np.testing.assert_allclose(actual, expected, atol=2e-13, rtol=0)
+    assert not actual.flags.writeable
+    fixed = mission_access(orbit, grid, duration_s=4*duration, steps_per_orbit=120, kp=kp)
+    np.testing.assert_allclose(actual.mean(axis=0), fixed, atol=2e-13, rtol=0)
 
 
 def test_different_source_and_access_maxima_are_not_simultaneous() -> None:

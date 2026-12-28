@@ -121,7 +121,7 @@ def test_pipeline_grid_selection_is_explicit_or_actual_discontinuity_model(
     monkeypatch.setattr(
         pipeline, "apply_ost_geomagnetic_penetration_to_gcr_products",
         lambda **kw: SimpleNamespace(
-            products=kw["products"], penetration=SimpleNamespace(model="test"),
+            products=kw["products"], penetration=SimpleNamespace(model="test", parameters=()),
             rigidity_grid=SimpleNamespace(values_gv=(1.0, 2.0)),
         ),
     )

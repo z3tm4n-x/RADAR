@@ -102,7 +102,7 @@ def isolated_orbit(monkeypatch: pytest.MonkeyPatch) -> None:
     def identity(*, products: tuple[SpectrumProduct, ...], config: CalculationConfig) -> SimpleNamespace:
         del config
         return SimpleNamespace(
-            products=products, penetration=SimpleNamespace(model="synthetic_identity_orbit"),
+            products=products, penetration=SimpleNamespace(model="synthetic_identity_orbit", parameters=()),
             rigidity_grid=SimpleNamespace(values_gv=(1., 2.)),
         )
 

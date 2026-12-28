@@ -1,9 +1,12 @@
-"""Charge-resolved input to Appendix Zh for ions present in Table V.3."""
+"""Time-resolved input to Appendix Zh, with separate charges for Table V.3."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Final
+
+import numpy as np
+from numpy.typing import NDArray
 
 from radar.core.products import SpectrumProduct
 from radar.core.types import SpectrumQuantity
@@ -22,6 +25,8 @@ class _ChargeBin:
 
     @classmethod
     def from_ion(cls, ion: GcrIonSourceSpectra) -> _ChargeBin:
+        if ion.symbol not in AKL_MASS_NUMBERS:
+            return cls(ion.total.y, ())
         # GOST main starts at 10 MeV/n; NEK and AKL cover the full grid.
         # Do not recover a weak component by subtracting two rounded totals.
         offset = len(ion.total.x) - len(ion.main.x)
@@ -30,7 +35,7 @@ class _ChargeBin:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _MixedChargeProduct(SpectrumProduct):
+class TimeResolvedGcrProduct(SpectrumProduct):
     """Keep simultaneous source values until the orbit operator is known."""
 
     bins: tuple[_ChargeBin, ...] = field(repr=False)
@@ -50,14 +55,14 @@ def retain_charge_history(
     ions: tuple[GcrIonSourceSpectra, ...],
     bin_seconds: float,
 ) -> tuple[SpectrumProduct, ...]:
-    """Share one history among the three differential statistics of each AKL ion."""
+    """Share one history among the three differential statistics of each species."""
 
     symbol = ions[0].symbol
-    if symbol not in AKL_MASS_NUMBERS:
+    if len(ions) == 1 and symbol not in AKL_MASS_NUMBERS:
         return products
     bins = tuple(_ChargeBin.from_ion(ion) for ion in ions)
     return tuple(
-        _MixedChargeProduct(
+        TimeResolvedGcrProduct(
             product.kind, product.spectrum, product.label, bins=bins,
             bin_seconds=bin_seconds, symbol=symbol, grid=ions[0].total.x,
         ) if product.spectrum.quantity in (
@@ -72,8 +77,9 @@ def retain_charge_history(
 def gcr_akl_mass_to_charge(product: SpectrumProduct) -> float | None:
     """A/q for the separate AKL branch; reject a total stripped of its history."""
 
-    if isinstance(product, _MixedChargeProduct):
-        return float(AKL_MASS_NUMBERS[product.symbol])
+    if isinstance(product, TimeResolvedGcrProduct):
+        mass = AKL_MASS_NUMBERS.get(product.symbol)
+        return float(mass) if mass is not None else None
     for step in product.spectrum.transformation_chain:
         if step.name != "gcr_source_spectrum":
             continue
@@ -101,7 +107,7 @@ def gcr_values_with_access(
         return tuple(v * p for v, p in zip(product.spectrum.y, main_factors, strict=True))
     if akl_factors is None:
         raise ValueError("AKL requires its own geomagnetic access factors.")
-    if not isinstance(product, _MixedChargeProduct):
+    if not isinstance(product, TimeResolvedGcrProduct):
         # A standalone AKL spectrum, not a mixed total.
         return tuple(v * p for v, p in zip(product.spectrum.y, akl_factors, strict=True))
 
@@ -122,3 +128,28 @@ def gcr_values_with_access(
                 raise ValueError("Unexpected mixed-charge GCR statistic.")
             values.append(fluence)
     return tuple(values)
+
+
+
+def monthly_values(
+    product: TimeResolvedGcrProduct,
+    main: NDArray[np.float64],
+    akl: NDArray[np.float64] | None,
+) -> tuple[float, ...]:
+    """Use coincident rates, not products of independently reduced statistics."""
+    shape = (len(product.bins), len(product.grid))
+    if main.shape != shape or (akl is not None and akl.shape != shape):
+        raise ValueError("GCR monthly access and source grids differ.")
+    rates = np.asarray([b.main_and_nek for b in product.bins]) * main
+    if product.symbol in AKL_MASS_NUMBERS:
+        if akl is None:
+            raise ValueError("Missing monthly AKL access.")
+        rates += np.asarray([b.akl for b in product.bins]) * akl
+    quantity = product.spectrum.quantity
+    if quantity is SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX:
+        return tuple(rates.max(axis=0).tolist())
+    if quantity is SpectrumQuantity.DIFFERENTIAL_FLUENCE:
+        return tuple((rates.sum(axis=0) * product.bin_seconds).tolist())
+    if quantity is SpectrumQuantity.MEAN_DIFFERENTIAL_FLUX:
+        return tuple(rates.mean(axis=0).tolist())
+    raise ValueError("Unexpected monthly GCR statistic.")

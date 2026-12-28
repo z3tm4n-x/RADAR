@@ -112,22 +112,11 @@ def apply_proton_penetration(
         penetration=penetration,
     )
 
-    output_model = model
-
-    if output_model is None:
-        output_model = f"{spectrum.model}+{penetration.model}"
-
-    transformed = derive_spectrum(
-        spectrum,
-        y=tuple(value * factor for value, factor in zip(spectrum.y, factors)),
-        model=output_model,
-        location=SpectrumLocation.ON_ORBIT,
-        shielding=None,
-        transformation=_penetration_transformation(
-            spectrum, penetration, (("particle", "proton"),),
-        ),
+    return spectrum_with_access(
+        spectrum=spectrum, penetration=penetration, model=model,
+        values=tuple(value * factor for value, factor in zip(spectrum.y, factors, strict=True)),
+        charge_parameters=(),
     )
-    return _retain_penetration_qualification(transformed, penetration)
 
 
 
@@ -195,7 +184,7 @@ def apply_hze_penetration(
         penetration=penetration,
         mass_to_charge=mass_to_charge,
     )
-    return hze_spectrum_with_access(
+    return spectrum_with_access(
         spectrum=spectrum,
         penetration=penetration,
         values=tuple(value * factor for value, factor in zip(spectrum.y, factors, strict=True)),
@@ -204,7 +193,7 @@ def apply_hze_penetration(
     )
 
 
-def hze_spectrum_with_access(
+def spectrum_with_access(
     *,
     spectrum: Spectrum1D,
     penetration: PenetrationFunction,
@@ -226,7 +215,7 @@ def hze_spectrum_with_access(
         shielding=None,
         transformation=_penetration_transformation(
             spectrum, penetration, (
-                ("particle", "hze"),
+                ("particle", spectrum.particle.value),
                 *charge_parameters,
             ),
         ),
