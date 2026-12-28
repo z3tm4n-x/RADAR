@@ -58,6 +58,7 @@ py-modules = [
     "radar.shielding.sep_let",
     "radar.shielding.sep_output_tables",
     "radar.shielding.sep_proton",
+    "radar.shielding.sphere_secondary",
 ]
 
 [tool.setuptools.packages.find]

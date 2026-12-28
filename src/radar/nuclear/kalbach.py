@@ -29,6 +29,8 @@ def _binding(a: int, z: int) -> float:
 # Both incoming and emitted particles are protons. The compound is Si-28;
 # removing that proton for the slope calculation gives Al-27 in both cases.
 _SEPARATION_MEV = _binding(28, 14) - _binding(27, 13)
+# AWI and AWR in neutron mass units from the retained ENDF MF1/451.
+PROTON_AL27_DRIFT = 0.9991673 / (26.74975 + 0.9991673)
 
 
 def proton_al27_slope(incident_lab_mev: float, emitted_cm_mev: float) -> float:
@@ -90,8 +92,7 @@ def proton_al27_lab_classical(
     """
     if not (0 < incident_lab_mev <= 200 and 0 <= emitted_cm_mev <= 200 and -1 <= mu_cm <= 1):
         raise ValueError("Invalid TENDL p+Al-27 energies or CM cosine.")
-    # AWI and AWR in neutron mass units from the retained ENDF MF1/451.
-    drift = sqrt(incident_lab_mev) * (0.9991673 / (26.74975 + 0.9991673))
+    drift = sqrt(incident_lab_mev) * PROTON_AL27_DRIFT
     longitudinal = drift + sqrt(emitted_cm_mev) * mu_cm
     transverse = sqrt(emitted_cm_mev * (1 - mu_cm) * (1 + mu_cm))
     speed = hypot(longitudinal, transverse)

@@ -148,6 +148,11 @@ class MissionGL4:
             raise ValueError("No matching GL4 response for aluminium thickness.")
         return self.kernels[key, d]
 
+    def _sphere_trace(self) -> tuple[tuple[str, str], ...]:
+        # Neither the original archive nor the native collinear operator
+        # contains angular parameters. Do not opt old projects in implicitly.
+        return ()
+
     def secondary(self, spectrum: Spectrum1D, primary: Spectrum1D, d: float) -> Spectrum1D:
         temporal_contract = (
             spectrum.assessment_mode is AssessmentMode.PEAK
@@ -233,16 +238,25 @@ class MissionGL4:
                 ("secondary_angular_transport", "not_included"),
             ),
         )
+        sphere = self._sphere_trace()
+        refs: tuple[str, ...] = RESOURCES
+        if sphere:
+            overrides = dict(sphere)
+            step = TransformationStep(
+                "proton_secondary_gl4_solid_sphere", "1",
+                tuple((k, v) for k, v in step.parameters if k not in overrides) + sphere,
+            )
+            refs = (*RESOURCES, "tendl/p-Al027.tendl.txt")
         sec = derive_spectrum(
             spectrum,
             x=primary.x,
             y=densities,
-            model=f"{spectrum.model}+{MODEL}",
+            model=f"{spectrum.model}+{step.name}",
             location=primary.location,
             shielding=primary.shielding,
             ordinate_basis=SpectrumOrdinateBasis.BIN_AVERAGE,
             bin_edges=edges,
-            additional_dataset_refs=RESOURCES,
+            additional_dataset_refs=refs,
             transformation=step,
         )
         reasons = [
@@ -252,6 +266,12 @@ class MissionGL4:
             inner.PROTON_AL_SECONDARY_DEPTH_CROSSING_QUADRATURE_REASON,
             "GL4 convergence of integrals does not certify individual exit channels or physical accuracy.",
         ]
+        if sphere:
+            reasons = [
+                inner.PROTON_AL_SECONDARY_HIGHER_GENERATION_REASON,
+                "R4: diagnostic solid sphere, classical CM-to-LAB; channel convergence not certified.",
+                "R4: only paths within the CATIMA range table are represented.",
+            ]
         if response.depth_budget_exceeded:
             reasons.append(inner.PROTON_AL_SECONDARY_PARTITION_BUDGET_REASON)
         if outside:

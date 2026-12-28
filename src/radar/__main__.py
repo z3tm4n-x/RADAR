@@ -270,6 +270,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
 
     run_parser.add_argument("--mission-gl4", type=Path, help="инженерный расчёт: отклики GL4")
+    run_parser.add_argument(
+        "--sphere-secondaries", action="store_true",
+        help="проверка Р4: вторичные протоны в центре однородной сферы (только с отдельным --output)",
+    )
     run_parser.add_argument("--mission-gl4-sha256", help="ожидаемый SHA256 откликов GL4")
     run_parser.add_argument("--irene-blocks", type=Path, help="повтор блоков полной миссии IRENE")
     run_parser.add_argument("--irene-blocks-sha256", help="ожидаемый SHA256 блоков IRENE")
@@ -432,15 +436,26 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
         raise ValueError("Укажите одновременно --mission-gl4 и --mission-gl4-sha256.")
     if (args.irene_blocks is None) != (args.irene_blocks_sha256 is None):
         raise ValueError("Укажите одновременно --irene-blocks и --irene-blocks-sha256.")
-    if args.irene_blocks is not None and args.mission_gl4 is None:
-        raise ValueError("--irene-blocks требует --mission-gl4.")
-    if args.mission_gl4 is not None:
+    if args.sphere_secondaries:
+        if args.mission_gl4 is not None:
+            raise ValueError("--sphere-secondaries несовместим с архивом --mission-gl4.")
+        if args.output is None or args.output.exists() or args.output.resolve() == args.input.resolve():
+            raise ValueError("--sphere-secondaries требует новый отдельный файл --output.")
+    if args.irene_blocks is not None and args.mission_gl4 is None and not args.sphere_secondaries:
+        raise ValueError("--irene-blocks требует --mission-gl4 или --sphere-secondaries.")
+    if args.mission_gl4 is not None or args.sphere_secondaries:
         replay = None
         if args.irene_blocks is not None:
             from radar.erb.irene_replay import IreneBlockReplay
 
             replay = IreneBlockReplay(args.irene_blocks, args.irene_blocks_sha256)
-        mission = MissionRun(MissionGL4.load(args.mission_gl4, args.mission_gl4_sha256), replay)
+        if args.sphere_secondaries:
+            from radar.shielding.sphere_secondary import SphereMissionGL4
+
+            response: MissionGL4 = SphereMissionGL4.for_config(read_project_file(args.input).calculation_config)
+        else:
+            response = MissionGL4.load(args.mission_gl4, args.mission_gl4_sha256)
+        mission = MissionRun(response, replay)
         catima = None if args.catima_hze_bundle is None else CatimaHzeTransportOptions.from_bundle(
             args.catima_hze_bundle, expected_sha256=args.catima_hze_sha256,
         )
@@ -460,6 +475,8 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
     _print_spectral_settings(project_file.calculation_config)
+    if args.sphere_secondaries:
+        print("Р4: вторичные протоны в центре однородной сферы, диагностический расчёт.")
     if args.mission_gl4 is not None:
         print(f"Миссия GL4 (инженерная проверка), SHA256: {args.mission_gl4_sha256}")
     family = project_file.calculation_config.source_model_selection.erb_model_family
