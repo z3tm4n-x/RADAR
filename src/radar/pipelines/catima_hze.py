@@ -6,7 +6,7 @@ from math import isfinite
 from typing import Mapping
 
 from radar.core.products import SpectrumProduct
-from radar.core.spectra import ShieldingDescriptor, TransformationStep
+from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
 from radar.core.types import (
     AssessmentMode, Particle, RadiationProductKind, RadiationSource, SpectrumAxisKind,
@@ -45,6 +45,7 @@ class CatimaHzeProductCase:
     transport: CatimaPrimaryTransport | None
     let_result: ElectronicLetResult | None
     incomplete_reasons: tuple[str, ...]
+    source_zero_by_model: bool = False
     completeness: SpectrumCompleteness = field(default=SpectrumCompleteness.INCOMPLETE, init=False)
     normative_export_allowed: bool = field(default=False, init=False)
 
@@ -64,6 +65,27 @@ class CatimaHzePipelineResult:
     @property
     def incomplete_reasons(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(reason for case in self.cases for reason in case.incomplete_reasons))
+
+
+def _zero_ost_input(source: Spectrum1D, mass: float) -> bool:
+    """A sampled zero alone (e.g. geomagnetic exclusion) proves nothing."""
+    ion = source.species
+    if source.source is not RadiationSource.GCR or ion is None or any(source.y):
+        return False
+    from radar.gcr.parameters import (
+        get_ost_akl_parameters, get_ost_gcr_ion_parameters, get_ost_nek_parameter,
+    )
+    from radar.gcr.source_spectra import GCR_TOTAL_COMPONENT, OST_GCR_SOURCE_VERSION
+
+    origin = source.transformation_chain[0]
+    params = get_ost_gcr_ion_parameters().get(ion.symbol)
+    return (
+        origin.name == "gcr_source_spectrum" and origin.version == OST_GCR_SOURCE_VERSION
+        and dict(origin.parameters).get("component") == GCR_TOTAL_COMPONENT
+        and params is not None and params.z == ion.atomic_number and params.mass_number == mass
+        and params.c == 0 and get_ost_nek_parameter(params.z) is None
+        and ion.symbol not in get_ost_akl_parameters()
+    )
 
 
 def calculate_catima_hze_products(
@@ -135,11 +157,14 @@ def calculate_catima_hze_products(
         assert source.species is not None and source.species.atomic_number is not None
         z = source.species.atomic_number
         table = tables.get(z)
+        zero = table is None and _zero_ost_input(source, mass)
         if table is not None and mass != table.mass_parameter_u:
             raise ValueError("Source/table mass mismatch; isotope rounding is forbidden.")
         for thickness in thicknesses_g_cm2:
             if table is None:
-                reason = f"CATIMA HZE table pair is unavailable for Z={z}; no SRIM/legacy fallback or zero fill."
+                reason = (f"OST GCR Z={z}: zero source coefficient and no NEK/AKL; no CATIMA pair used."
+                          if zero else
+                          f"CATIMA HZE table pair is unavailable for Z={z}; no SRIM/legacy fallback or zero fill.")
                 energy = None
                 if thickness == 0:
                     identity = derive_spectrum(
@@ -152,7 +177,8 @@ def calculate_catima_hze_products(
                                              f"{source.species.symbol}; Al 0 g/cm2; CATIMA incomplete")
                 cases.append(CatimaHzeProductCase(
                     product.kind, source.source, z, thickness, energy, None, None, None,
-                    tuple(dict.fromkeys((*source.incomplete_reasons, reason))),
+                    source.incomplete_reasons if zero else tuple(dict.fromkeys((*source.incomplete_reasons, reason))),
+                    source_zero_by_model=zero,
                 ))
                 continue
             transport = transport_catima_primary(

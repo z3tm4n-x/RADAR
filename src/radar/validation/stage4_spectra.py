@@ -1239,6 +1239,7 @@ def _native_transport_summary(
         let = case.let_result
         cases.append({
             "z": case.z, "source_kind": case.source_kind.value,
+            "source_zero_by_model": case.source_zero_by_model,
             "energy_product_available": case.energy_product is not None,
             "let_product_available": case.let_product is not None,
             "primary_ledger": None if transport is None else asdict(transport.ledger),

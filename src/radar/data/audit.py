@@ -162,6 +162,17 @@ class DataAuditReport:
         return sum(item.severity is AuditSeverity.WARNING for item in self.findings)
 
     @property
+    def qualification_finding_count(self) -> int:
+        """Only verified derivatives and the validated, bounded CATIMA bundle."""
+        return sum(item.code in {"unqualified_derived_resource", "unqualified_hze_transport"}
+                   for item in self.findings)
+
+    @property
+    def audited_inputs_intact(self) -> bool:
+        """Fail closed on other findings. Does not check an external ERB installation."""
+        return bool(self.audited_paths) and len(self.findings) == self.qualification_finding_count
+
+    @property
     def release_ready(self) -> bool:
         return not self.findings
 
@@ -183,6 +194,8 @@ class DataAuditReport:
                     "normative_export_allowed": False,
                 }} if self.hze_backend else {}),
                 "release_ready": self.release_ready,
+                "audited_inputs_intact": self.audited_inputs_intact,
+                "qualification_finding_count": self.qualification_finding_count,
                 "error_count": self.error_count,
                 "warning_count": self.warning_count,
                 "findings": [asdict(item) for item in self.findings],

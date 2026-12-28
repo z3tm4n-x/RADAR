@@ -523,6 +523,7 @@ def _mission_trace(
     step, count, last = mission_grid(config.orbit, duration, density)
     reasons: tuple[str, ...] = (
         _SHADOW_QUALIFICATION_REASON,
+        "R3: integral convergence does not certify individual energy channels near geomagnetic cutoffs.",
         ("Within-month source-orbit correlation is unresolved; access uses model-month means."
          if months else "Fixed external statistic times mean access does not resolve source-orbit correlation."),
     )
@@ -538,6 +539,7 @@ def _mission_trace(
             ("mlt_policy", "uniform_ensemble" if apply_disturbance else "not_used_quiet"),
             ("mlt_sample_count", str(mlt_sample_count if apply_disturbance else 0)),
             ("local_time_normative_qualified", "false"),
+            ("individual_channel_convergence_certified", "false"),
             ("sample_weight_policy", "elapsed_seconds"),
             ("orbit_sample_count", str(count)),
             ("requested_steps_per_orbit", str(density)),

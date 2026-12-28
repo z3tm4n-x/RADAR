@@ -110,6 +110,7 @@ def hze_shielding_output_tables(
         OutputTableColumn("let_balance_residual", "Невязка ЛПЭ-баланса", unit),
         OutputTableColumn("dataset_ref", "Данные Al/Si"),
         OutputTableColumn("status", "Статус"), OutputTableColumn("reasons", "Ограничения"),
+        OutputTableColumn("input_case", "Применение таблиц Al/Si"),
     )
     rows: list[dict[str, TableCell]] = []
     for case in native_result.cases:
@@ -118,7 +119,11 @@ def hze_shielding_output_tables(
         let = case.let_result.ledger if case.let_result is not None else None
         row: dict[str, TableCell] = {column.key: None for column in columns}
         row.update(z=case.z, kind=case.source_kind.value, status="INCOMPLETE",
+                   input_case="model_zero" if case.source_zero_by_model else (
+                       "missing_pair" if ledger is None else "transported"),
                    reasons="; ".join(case.incomplete_reasons))
+        if case.source_zero_by_model:
+            row["source_integral"] = 0.
         if ledger is not None:
             for key in (
                 "source_integral", "supported_exit_integral", "represented_integral",
