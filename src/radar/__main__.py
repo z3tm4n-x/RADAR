@@ -244,6 +244,11 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    prepare = subparsers.add_parser(
+        "prepare-gl4", help="заранее рассчитать отклики GL4 для защит проекта",
+    )
+    prepare.add_argument("input", type=Path, help="исходный проект на штатных сетках")
+
     run_parser = subparsers.add_parser(
         "run",
         help="прочитать файл проекта RADAR, выполнить расчёт и сохранить результат",
@@ -759,6 +764,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "init":
             return _run_init_command(args)
+
+        if args.command == "prepare-gl4":
+            from radar.shielding.mission_local import LocalMissionGL4
+
+            cfg = read_project_file(args.input).calculation_config
+            if not cfg.mission_grid_v3:
+                raise ValueError("Подготовка GL4 требует штатной сетки mission_grid_v3.")
+            model = LocalMissionGL4.for_config(cfg)
+            for d in model.depths:
+                reused, computed = model.prepare_depth(d)
+                print(f"GL4 Al {d:g} г/см²: готово {reused}, рассчитано {computed}", flush=True)
+            return 0
 
         if args.command == "run":
             return _run_calculation_command(args)

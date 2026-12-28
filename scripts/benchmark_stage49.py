@@ -66,6 +66,16 @@ def main():
     ):
         raise ValueError("Use new separate paths")
     measurements = {}
+    rows = {"reused": 0, "computed": 0}
+    compute = mission_local.PreparedRows.compute
+
+    @wraps(compute)
+    def count_rows(store, *a, **kw):
+        used, fresh = store.reused, store.computed
+        result = compute(store, *a, **kw)
+        rows["reused"] += store.reused - used
+        rows["computed"] += store.computed - fresh
+        return result
 
     def time_call(owner, name, key):
         original = getattr(owner, name)
@@ -94,6 +104,8 @@ def main():
         time_call(ost_penetration, "mission_access", "fixed_access")
         time_call(ost_penetration, "monthly_access", "monthly_access")
         time_call(mission_local, "_build_depth", "gl4_build")
+        stack.enter_context(patch.object(mission_local.PreparedRows, "compute", count_rows))
+        time_call(mission_local.Responses, "compute", "gl4_native")
         time_call(mission_local, "_decode_depth", "gl4_read")
         time_call(CatimaHzeTransportOptions, "calculate", "catima_hze")
         time_call(mcilwain.McIlwainAe8Ap8ErbModel, "calculate", "ae8")
@@ -122,6 +134,7 @@ def main():
         args.report,
         dict(
             seconds=measurements,
+            gl4_rows=rows,
             check=check,
             cache=args.cache_dir is not None,
             ae8_worker_limit=workers,

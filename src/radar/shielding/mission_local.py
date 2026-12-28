@@ -26,6 +26,7 @@ from radar.shielding import proton_al_secondary as inner
 from radar.shielding.mission_gl4 import MissionGL4, RESOURCES, _Response
 from radar.shielding.mission_grids import Grid, mission_grids, proton_windows
 from radar.shielding.mission_native import LIB, Responses
+from radar.shielding.mission_prepared import PreparedRows, prepared_directory
 from radar.shielding.proton_incident_panels import _outside_reaction_support_at_every_depth
 from radar.shielding.resources import (
     load_normative_proton_al_range_table,
@@ -66,6 +67,7 @@ def _basis(axis: Grid, a: float, b: float, *, binned: bool) -> tuple[tuple[int, 
 
 def _build_depth(
     axes: dict[str, Grid], windows: dict[str, Grid], d: float, engine: Responses,
+    prepared: PreparedRows | None = None,
 ) -> dict[tuple[str, float], _Response]:
     stop = load_normative_proton_al_range_table()
     kernel = load_normative_secondary_proton_kernel()
@@ -131,7 +133,9 @@ def _build_depth(
     # Use the complete last bin intersecting the emitted-energy support.
     top = max(g[-1] for p in kernel.products for g in p.emitted_energy_mev_by_incident)
     end = bisect_right(edges, top)
-    samples = engine.compute(energies, d, edges[:end + 1], 1, min(6, os.cpu_count() or 1))
+    workers = min(6, os.cpu_count() or 1)
+    samples = (engine.compute(energies, d, edges[:end + 1], 1, workers) if prepared is None
+               else prepared.compute(engine, energies, d, edges[:end + 1], workers))
     counts = np.zeros((rows, len(edges) - 1))
     counts[:, :end] = op @ samples[:, :-1]
     missing = (op @ samples[:, -1]) > 0
@@ -188,6 +192,7 @@ class LocalMissionGL4(MissionGL4):
     depths: tuple[float, ...]
     engine: Responses
     depth_identity: bytes = b""
+    prepared: PreparedRows | None = None
 
     @classmethod
     def for_config(cls, config: CalculationConfig) -> LocalMissionGL4:
@@ -205,12 +210,19 @@ class LocalMissionGL4(MissionGL4):
         # A depth depends on the full incident/exit grids, data and binary,
         # not on the order or presence of other requested shields.
         identity = json.dumps({**recipe, "depths": None}, sort_keys=True, allow_nan=False).encode()
-        return cls(digest, axes, windows, {}, depths, Responses(), identity)
+        engine = Responses()
+        # A monoenergetic response does not use any incident grid, only the
+        # exact entrance energy, native tables, output edges and thickness.
+        spec = dict(recipe, inputs=None, depths=None, halves=1)
+        row_key = sha256(json.dumps(spec, sort_keys=True, allow_nan=False).encode())
+        row_key.update(engine.packed_inputs())
+        prepared = PreparedRows(prepared_directory(), row_key.digest())
+        return cls(digest, axes, windows, {}, depths, engine, identity, prepared)
 
     def _depth(self, d: float) -> dict[tuple[str, float], _Response]:
         root = cache_directory()
         if root is None or not self.depth_identity:
-            return _build_depth(self.inputs, self.outputs, d, self.engine)
+            return _build_depth(self.inputs, self.outputs, d, self.engine, self.prepared)
         item = entry(root, "gl4-v1", self.depth_identity + float(d).hex().encode())
         data = item.load(16 * 1024**2)
         if data is not None:
@@ -218,9 +230,18 @@ class LocalMissionGL4(MissionGL4):
                 return _decode_depth(data, self.inputs, self.outputs, d)
             except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
                 pass
-        fresh = _build_depth(self.inputs, self.outputs, d, self.engine)
+        fresh = _build_depth(self.inputs, self.outputs, d, self.engine, self.prepared)
         item.store(_encode_depth(fresh, d))
         return fresh
+
+    def prepare_depth(self, d: float) -> tuple[int, int]:
+        """Populate only reusable energy rows, bypassing the whole-matrix cache."""
+        if self.prepared is None or not self.has_depth(d):
+            raise ValueError("No matching local GL4 preparation recipe.")
+        store = replace(self.prepared, preparing=True, reused=0, computed=0)
+        store.directory.mkdir(parents=True, exist_ok=True)
+        _build_depth(self.inputs, self.outputs, d, self.engine, store)
+        return store.reused, store.computed
 
     def has_depth(self, d: float) -> bool:
         return d in self.depths

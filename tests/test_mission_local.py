@@ -121,10 +121,11 @@ def test_packaged_response_matches_python_on_extra_depths(d: float) -> None:
 
 @pytest.mark.parametrize("depth,exceeded", [(0.73, True), (1e-6, False)])
 def test_all_sources_share_one_response_per_depth(
-    monkeypatch: pytest.MonkeyPatch, depth: float, exceeded: bool,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, depth: float, exceeded: bool,
 ) -> None:
     if not LIB.is_file():
         pytest.skip("Install the native wheel or build the editable project first")
+    monkeypatch.setattr(local, "prepared_directory", lambda: tmp_path / "empty")
     cfg = config(irene=True)
     cfg = replace(
         cfg, mission=replace(cfg.mission, launch_year=2027, lifetime_years=2),

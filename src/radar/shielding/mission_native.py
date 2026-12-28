@@ -121,6 +121,10 @@ class Responses:
         ]
         self._call.restype = ct.c_int
 
+    def packed_inputs(self) -> bytes:
+        """Exact coefficients consumed by the C ABI, including quadrature weights."""
+        return self._data.astype("<f8", copy=False).tobytes()
+
     def compute(
         self, energies: list[float], d: float, edges: tuple[float, ...], halves: int, workers: int
     ) -> Array:

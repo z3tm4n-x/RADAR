@@ -73,6 +73,7 @@ def test_irene_cache_observes_weights_stitches_and_probes(tmp_path, monkeypatch)
 def test_persistent_gl4_exact_per_depth_and_rebuild(tmp_path: Path, monkeypatch):
     if not local.LIB.is_file():
         pytest.skip("GL4 native build required")
+    monkeypatch.setattr(local, "prepared_directory", lambda: tmp_path / "empty")
     c = config()
     c = replace(c, shielding=replace(c.shielding, thicknesses_g_cm2=(1.0, 3.0)))
     calls = []
