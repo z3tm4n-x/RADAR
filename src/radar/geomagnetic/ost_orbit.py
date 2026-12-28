@@ -260,6 +260,8 @@ def _solve_kepler_elliptic(
 ) -> float:
     """Solve Kepler equation M = E - e sin(E) for elliptic orbit."""
 
+    if not math.isfinite(mean_anomaly_rad) or not 0.0 <= eccentricity < 1.0:
+        raise ValueError("Kepler equation requires finite M and 0 <= e < 1.")
     reduced_mean_anomaly = mean_anomaly_rad % TWO_PI
     eccentric_anomaly = reduced_mean_anomaly
 
@@ -278,9 +280,27 @@ def _solve_kepler_elliptic(
         eccentric_anomaly -= correction
 
         if abs(correction) < 1e-13:
+            residual = eccentric_anomaly - eccentricity * math.sin(eccentric_anomaly)
+            if (0.0 <= eccentric_anomaly <= TWO_PI
+                    and abs(residual - reduced_mean_anomaly) < 1e-13):
+                return eccentric_anomaly
             break
 
-    return eccentric_anomaly
+    # D.1 is strictly increasing (1 - e cos E > 0). At high eccentricity
+    # unguarded Newton steps can still be far outside the orbit after 60 tries.
+    low, high = 0.0, TWO_PI
+    for _ in range(64):
+        mid = (low + high) / 2
+        error = mid - eccentricity * math.sin(mid) - reduced_mean_anomaly
+        if error == 0.0 or high - low <= 2 * math.ulp(mid):
+            if abs(error) < 1e-13:
+                return mid
+            break
+        if error < 0:
+            low = mid
+        else:
+            high = mid
+    raise ArithmeticError("Kepler equation did not converge within the residual tolerance.")
 
 
 def _true_anomaly_from_eccentric_anomaly(
