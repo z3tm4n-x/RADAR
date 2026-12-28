@@ -23,6 +23,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.shielding.primary_balance import primary_balance
 
 ELECTRON_AL_PRIMARY_CSDA_MODEL = "electron_primary_al_spherical_csda"
 ELECTRON_AL_OUTPUT_ENERGY_SUPPORT_INCOMPLETE = (
@@ -341,6 +342,12 @@ def shield_electron_spectrum_primary_through_al(
         for integral, width, is_valid in zip(integrals, widths, valid)
     )
 
+    balance = primary_balance(
+        spectrum, table, thickness_g_cm2, edges, output_values,
+        integrate=None if reconstruction else (
+            lambda a, b: integrate_spectrum_loglog(spectrum, (a,), (b,))[0]
+        ),
+    )
     output = derive_spectrum(
         spectrum,
         x=output_energy,
@@ -355,11 +362,12 @@ def shield_electron_spectrum_primary_through_al(
         bin_edges=edges,
         transformation=TransformationStep(
             name=ELECTRON_AL_PRIMARY_CSDA_MODEL,
-            version="1",
+            version="2",
             parameters=(
                 ("geometry", "centered_spherical_shell"),
                 ("thickness_g_cm2", f"{thickness_g_cm2:.17g}"),
                 *reconstruction,
+                *balance,
             ),
         ),
         additional_dataset_refs=("stopping/electron_al_range.csv",),

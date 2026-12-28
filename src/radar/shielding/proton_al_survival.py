@@ -6,7 +6,8 @@ import csv
 from bisect import bisect_left
 from dataclasses import dataclass
 from enum import StrEnum
-from math import exp, isfinite
+import json
+from math import exp, fsum, isclose, isfinite
 from pathlib import Path
 from typing import Mapping
 
@@ -16,6 +17,7 @@ from radar.nuclear.tendl import (
     TendlIncidentEnergySupport,
     assess_tendl_incident_energy_coverage,
 )
+from radar.shielding.primary_balance import source_count
 from radar.shielding.proton_al import (
     PROTON_AL_PRIMARY_CSDA_MODEL,
     ProtonAlRangeEnergyTable,
@@ -404,9 +406,8 @@ def proton_nonelastic_survival_factor(
 
     number_per_gram = AVOGADRO_CONSTANT_MOL_INV / target_molar_mass_g_mol
     step = (input_energy_mev - output_energy_mev) / integration_steps
-    energy_knots = {
-        output_energy_mev + step * index for index in range(integration_steps + 1)
-    }
+    energy_knots = {output_energy_mev, input_energy_mev}
+    energy_knots.update(output_energy_mev + step * index for index in range(1, integration_steps))
     energy_knots.update(
         discontinuity.energy_mev
         for discontinuity in cross_section_table.discontinuities
@@ -485,19 +486,27 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
 
     relevant_energies: list[float] = []
     source_domain = spectrum.bin_edges or spectrum.x
-    source_edges = (
-        spectrum.bin_edges
-        if spectrum.bin_edges is not None
-        else log_bin_edges_from_centers(spectrum.x)
-    )
-    for index, (energy, value) in enumerate(
-        zip(spectrum.x, spectrum.y, strict=True),
-    ):
-        if value <= 0.0:
-            continue
-        relevant_energies.extend(
-            (source_edges[index], energy, source_edges[index + 1])
-        )
+    # Keep the pre-existing conservative release guard on the original
+    # source cells, even when a narrower exit grid is explicitly requested.
+    # These virtual edges must NOT add any particles to the transport ledger.
+    source_edges = spectrum.bin_edges or log_bin_edges_from_centers(spectrum.x)
+    for i, density in enumerate(spectrum.y):
+        if density > 0.:
+            relevant_energies.extend((source_edges[i], source_edges[i + 1]))
+    # Monotone CSDA: the entire trajectory is covered iff the exit is
+    # >= Emin and the entrance <= Emax. Split on the incoming axis, not
+    # at the nominal output centre. Never assign a cross section to the rest.
+    lower = max(stopping_table.energy_mev[0], support.minimum_mev)
+    upper = min(stopping_table.energy_mev[-1], support.maximum_mev)
+    first = float("inf")
+    if lower < upper:
+        distance = stopping_table.range_at_energy(lower) + thickness_g_cm2
+        if distance < stopping_table.range_at_energy(upper):
+            first = stopping_table.energy_at_range(distance)
+    uncorrected: dict[int, float] = {}
+    covered_counts: list[float] = []
+    removed_counts: list[float] = []
+    split_bins: list[int] = []
 
     for index, output_energy in enumerate(primary.x):
         if primary.y[index] == 0.0:
@@ -506,37 +515,40 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
 
         declared_output_lo = primary.bin_edges[index]
         declared_output_hi = primary.bin_edges[index + 1]
+        width = declared_output_hi - declared_output_lo
         output_lo = max(declared_output_lo, stopping_table.energy_mev[0])
         output_hi = min(declared_output_hi, stopping_table.energy_mev[-1])
-        if output_hi <= output_lo:
+        supported_range_lo = stopping_table.range_at_energy(output_lo) + thickness_g_cm2
+        supported_range_hi = min(
+            stopping_table.range_at_energy(output_hi) + thickness_g_cm2,
+            stopping_table.max_range_g_cm2,
+        )
+        raw_lo = max(stopping_table.energy_at_range(supported_range_lo), source_domain[0])
+        raw_hi = min(stopping_table.energy_at_range(supported_range_hi), source_domain[-1])
+        input_lo = max(raw_lo, first)
+        input_hi = min(raw_hi, upper)
+        if input_lo >= input_hi:
+            uncorrected[index] = primary.y[index]
+            relevant_energies.extend((raw_hi, output_lo))
             survived_values.append(primary.y[index])
             continue
-        mapped_range_lo = (
-            stopping_table.range_at_energy(output_lo) + thickness_g_cm2
-        )
-        mapped_range_hi = (
-            stopping_table.range_at_energy(output_hi) + thickness_g_cm2
-        )
-        supported_range_lo = max(mapped_range_lo, stopping_table.range_g_cm2[0])
-        supported_range_hi = min(mapped_range_hi, stopping_table.max_range_g_cm2)
-        if supported_range_hi <= supported_range_lo:
+
+        covered = primary.y[index]
+        if input_lo > raw_lo or input_hi < raw_hi:
+            supported = source_count(spectrum, input_lo, input_hi)
+            unknown = source_count(spectrum, raw_lo, input_lo) + source_count(spectrum, input_hi, raw_hi)
+            if not isclose(supported + unknown, covered * width, rel_tol=1e-10):
+                raise ArithmeticError("MT3 split does not conserve the primary CSDA count.")
+            if unknown > 0.:
+                relevant_energies.extend((raw_hi, output_lo))
+                uncorrected[index] = unknown / width
+                if supported > 0.:
+                    split_bins.append(index)
+                covered = supported / width
+        if not covered:
             survived_values.append(primary.y[index])
             continue
-        input_lo = max(
-            stopping_table.energy_at_range(supported_range_lo),
-            source_domain[0],
-        )
-        input_hi = min(
-            stopping_table.energy_at_range(supported_range_hi),
-            source_domain[-1],
-        )
-        if input_hi <= input_lo:
-            survived_values.append(primary.y[index])
-            continue
-        # Primary CSDA bins retain their supported fraction even when the
-        # nominal centre maps beyond the table/source domain.  Select the
-        # attenuation path inside that same fraction; discarding the entire
-        # bin based on its centre would lose valid particles even for sigma=0.
+        # The representative path must belong to this same supported part.
         valid_output_range_lo = max(
             stopping_table.range_g_cm2[0],
             stopping_table.range_at_energy(input_lo) - thickness_g_cm2,
@@ -547,7 +559,7 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
         )
         valid_output_lo = stopping_table.energy_at_range(valid_output_range_lo)
         valid_output_hi = stopping_table.energy_at_range(valid_output_range_hi)
-        output_energy = min(max(output_energy, valid_output_lo), valid_output_hi)
+        output_energy = min(max(output_energy, valid_output_lo, lower), valid_output_hi)
         input_range = min(
             max(
                 stopping_table.range_at_energy(output_energy) + thickness_g_cm2,
@@ -559,17 +571,6 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
             max(stopping_table.energy_at_range(input_range), input_lo),
             input_hi,
         )
-        # The survived ordinate describes the whole transported bin, not only
-        # its centre.  Release support therefore has to cover both output-bin
-        # edges and both CSDA-mapped entrance edges.
-        relevant_energies.extend(
-            (output_lo, output_energy, output_hi, input_lo, input_energy, input_hi)
-        )
-        if not support.contains(output_energy) or not support.contains(input_energy):
-            # Preserve a diagnostic primary estimate without inventing a
-            # nonelastic correction outside the evaluated TENDL domain.
-            survived_values.append(primary.y[index])
-            continue
         survival = proton_nonelastic_survival_factor(
             output_energy_mev=output_energy,
             input_energy_mev=input_energy,
@@ -577,8 +578,19 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
             cross_section_table=cross_section_table,
             integration_steps=integration_steps,
         )
+        known = covered * survival
+        covered_counts.append(known * width)
+        removed_counts.append((covered - known) * width)
+        survived_values.append(min(primary.y[index], known + uncorrected.get(index, 0.)))
 
-        survived_values.append(primary.y[index] * survival)
+    upper_count = fsum(
+        y * (primary.bin_edges[i+1] - primary.bin_edges[i]) for i, y in uncorrected.items()
+    )
+    if not isclose(
+        fsum(covered_counts) + fsum(removed_counts) + upper_count,
+        primary.integral_conserved(), rel_tol=1e-10,
+    ):
+        raise ArithmeticError("MT3 survival balance failed.")
 
     output_model = model
     if output_model is None:
@@ -590,10 +602,16 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
         model=output_model,
         transformation=TransformationStep(
             name=PROTON_AL_NONELASTIC_SURVIVAL_MODEL,
-            version="2",
+            version="3",
             parameters=(
                 ("integration_steps", str(integration_steps)),
-                ("bin_attenuation", "representative_path_clipped_to_supported_bin"),
+                ("bin_attenuation", "split_incident_support_then_clipped_path"),
+                ("mt3_covered_survived", str(fsum(covered_counts))),
+                ("mt3_covered_removed", str(fsum(removed_counts))),
+                ("mt3_unknown_csda_upper", str(upper_count)),
+                ("mt3_unknown_upper_density_by_bin", json.dumps(uncorrected)),
+                ("mt3_mixed_bins_zero_based", json.dumps(split_bins)),
+                ("mt3_display", "diagnostic_covered_plus_unattenuated_upper"),
                 ("nonelastic_mf_mt", f"3/{cross_section_table.mt}"),
                 ("thickness_g_cm2", f"{thickness_g_cm2:.17g}"),
                 (
@@ -613,4 +631,9 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
     )
     if reason is not None:
         output = mark_spectrum_incomplete(output, reason)
+    if upper_count > 0.:
+        output = mark_spectrum_incomplete(
+            output, "Primary MT3: diagnostic total includes an unattenuated upper bound "
+            "for paths outside reaction data, not a measured survival probability.",
+        )
     return output

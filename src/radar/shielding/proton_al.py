@@ -13,7 +13,6 @@ from typing import Mapping
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import (
     derive_spectrum,
-    integrate_linear_point_samples,
     mark_spectrum_incomplete,
 )
 from radar.core.types import (
@@ -24,6 +23,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.shielding.primary_balance import primary_balance, source_count
 
 PROTON_AL_PRIMARY_CSDA_MODEL = "proton_primary_al_spherical_csda"
 PROTON_AL_TRANSPORT_DOMAIN_REASON_PREFIX = "Proton Al transport domain incomplete"
@@ -420,15 +420,15 @@ def shield_proton_spectrum_primary_through_al(
             shielded_values.append(0.0)
             continue
 
-        supported_integral = (
-            spectrum.integral_over_bins(supported_source_lo, supported_source_hi)
-            if spectrum.bin_edges is not None
-            else integrate_linear_point_samples(
-                spectrum=spectrum, lo_mev=supported_source_lo, hi_mev=supported_source_hi,
-            )
-        )
+        supported_integral = source_count(spectrum, supported_source_lo, supported_source_hi)
         shielded_values.append(supported_integral / output_width)
 
+    transformation = TransformationStep(
+        name=transformation.name, version="3",
+        parameters=transformation.parameters + primary_balance(
+            spectrum, table, thickness_g_cm2, edges, shielded_values,
+        ),
+    )
     output = derive_spectrum(
         spectrum,
         x=output_centers,

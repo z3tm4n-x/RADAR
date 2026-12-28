@@ -43,6 +43,7 @@ py-modules = [
     "radar.shielding.mission_local",
     "radar.shielding.mission_native",
     "radar.shielding.point_let",
+    "radar.shielding.primary_balance",
     "radar.shielding.primary_let",
     "radar.shielding.primary_transport",
     "radar.shielding.proton_al",
