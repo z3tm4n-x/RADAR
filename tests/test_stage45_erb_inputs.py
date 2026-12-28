@@ -160,6 +160,13 @@ def _add_sep(level: Row) -> None:
             ],
         )
         access = spectrum["transformation_chain"][-1]
+        # The GCR template uses monthly access. SEP has a fixed mission
+        # source and must carry its own operator trace, even on the same orbit.
+        access["parameters"] = [
+            pair for pair in access["parameters"] if not pair[0].startswith("operator_")
+        ] + [
+            [f"operator_{k}", v] for k, v in level["orbit_operators"]["sep"]["parameters"]
+        ]
         chain = [step]
         if peak:
             raw["kind"] = "peak_flux"
