@@ -11,6 +11,7 @@ from bisect import bisect_right
 from dataclasses import replace
 import hashlib
 import math
+from typing import NamedTuple
 
 from radar.core.constants import DEFAULT_KP, MAX_KP, MIN_KP
 from radar.core.display_units import seconds_for_mission_years
@@ -18,7 +19,7 @@ from radar.core.project import CalculationConfig, OrbitConfig
 from radar.geomagnetic.ost import ost_cutoff_rigidity_gv, ost_earth_shadow_factor
 from radar.geomagnetic.ost_mission import (
     MISSION_ACCESS_VERSION, MISSION_MLT_NODES, MISSION_STEPS_PER_ORBIT,
-    MONTHLY_ACCESS_POLICY, Array, mission_access, mission_grid, monthly_access,
+    MONTHLY_ACCESS_POLICY, Array, joint_access, mission_access, mission_grid, monthly_access,
 )
 from radar.geomagnetic.ost_orbit import (
     OST_ORBIT_SAMPLING_MODEL_VERSION,
@@ -505,13 +506,40 @@ def build_monthly_ost_penetration(
     access = monthly_access(
         config.orbit, rigidity_grid, duration_s=duration, months=months, kp=config.kp,
     )
+    return _monthly_trace(config, rigidity_grid, access), access
+
+
+class JointPenetration(NamedTuple):
+    config: CalculationConfig
+    sep: PenetrationFunction
+    gcr_mean: PenetrationFunction
+    gcr_months: Array
+
+
+def build_joint_ost_penetration(
+    config: CalculationConfig, sep: RigidityGrid, gcr: RigidityGrid,
+) -> JointPenetration:
+    """Keep the original two traces; only their orbital sampling is shared."""
+    fixed, monthly = joint_access(
+        config.orbit, sep, gcr, duration_s=seconds_for_mission_years(config.mission.lifetime_years),
+        months=12 * config.mission.lifetime_years, kp=config.kp,
+    )
     trace = _mission_trace(
+        config, sep, fixed, density=MISSION_STEPS_PER_ORBIT, mlt_sample_count=MISSION_MLT_NODES,
+        raan_deg=0., apply_disturbance=True, model=OST_GEOMAGNETIC_PENETRATION_MODEL,
+    )
+    return JointPenetration(config, trace, _monthly_trace(config, gcr, monthly), monthly)
+
+
+def _monthly_trace(
+    config: CalculationConfig, rigidity_grid: RigidityGrid, access: Array,
+) -> PenetrationFunction:
+    return _mission_trace(
         config, rigidity_grid, tuple(access.mean(axis=0).tolist()),
         density=MISSION_STEPS_PER_ORBIT, mlt_sample_count=MISSION_MLT_NODES,
         raan_deg=0., apply_disturbance=True, model=OST_GEOMAGNETIC_PENETRATION_MODEL,
-        months=months,
+        months=len(access),
     )
-    return trace, access
 
 
 def _mission_trace(

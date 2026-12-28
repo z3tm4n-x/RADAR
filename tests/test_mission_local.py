@@ -13,7 +13,12 @@ from radar.core.project import CalculationConfig, MethodologyConfig, MissionConf
 from radar.erb.irene import IreneMissionErbModel
 from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
 from radar.gcr.model import OstGcrModel
-from radar.pipelines.execution import build_pipeline_source_models, resolve_mission
+from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
+from radar.pipelines.execution import JointSources, build_pipeline_source_models, resolve_mission
+from radar.pipelines.sep_source_products import (
+    apply_ost_geomagnetic_penetration_to_sep_products,
+    apply_sep_penetration,
+)
 from radar.shielding import mission_local as local
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.mission_native import LIB, Responses
@@ -32,6 +37,26 @@ def config(*, irene: bool = False) -> CalculationConfig:
         methodology=MethodologyConfig(profile=profile),
         mission_grid_v3=True, irene_full_mission=irene,
     )
+
+
+def test_joint_source_traces_and_all_ion_statistics_match_separate_calls() -> None:
+    cfg = replace(config(), mission=MissionConfig(launch_year=2026, lifetime_years=1),
+                  orbit=OrbitConfig.circular(35786., 0.))
+    sources = JointSources(cfg, build_pipeline_source_models(cfg))
+    both = sources.access
+    assert both is sources.access
+    assert apply_sep_penetration(
+        penetration=both.sep, products=sources.sep.products,
+    ) == apply_ost_geomagnetic_penetration_to_sep_products(config=cfg, products=sources.sep.products)
+    products = sources.gcr.products
+    assert apply_ost_geomagnetic_penetration_to_gcr_products(
+        config=cfg, products=products, _joint_access=both,
+    ) == apply_ost_geomagnetic_penetration_to_gcr_products(config=cfg, products=products)
+    for other in (replace(cfg, kp=9), replace(cfg, orbit=OrbitConfig.circular(400., 51.6))):
+        with pytest.raises(ValueError, match="does not match"):
+            apply_ost_geomagnetic_penetration_to_gcr_products(
+                config=other, products=products, _joint_access=both,
+            )
 
 
 def test_local_recipe_uses_actual_epoch_and_checked_refinements() -> None:

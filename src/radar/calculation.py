@@ -859,6 +859,10 @@ def execute_calculation(
     result = _set_solar_activity_state(result, config)
 
     bundle = source_model_bundle_for_selection(config.source_model_selection)
+    if bound is not None and {RadiationSource.SEP, RadiationSource.GCR}.issubset(
+        registration.source for registration in bundle.registrations
+    ):
+        bound = bound.with_joint_access()
 
     sep_pipeline_result: SepPipelineResult | None = None
     gcr_pipeline_result: GcrPipelineResult | None = None

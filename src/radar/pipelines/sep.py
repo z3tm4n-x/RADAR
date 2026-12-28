@@ -43,6 +43,7 @@ from radar.pipelines.sep_source_products import (
     SEP_GEOMAGNETIC_PENETRATION_COMPONENT,
     SEP_GEOMAGNETIC_PENETRATION_DOCUMENT,
     SEP_GEOMAGNETIC_PENETRATION_MODEL_VERSION,
+    apply_sep_penetration,
     apply_ost_geomagnetic_penetration_to_sep_products,
 )
 from radar.sep.pipeline_shielding import (
@@ -57,6 +58,7 @@ from radar.shielding.hze_policy import (
 )
 
 if TYPE_CHECKING:
+    from radar.pipelines.execution import JointSources
     from radar.shielding.mission_gl4 import MissionGL4
 
 SEP_PIPELINE_COMPONENT = "sep_pipeline"
@@ -447,6 +449,7 @@ def calculate_sep_pipeline(
     *,
     hze_transport: HzeTransportOptions | None = None,
     mission_gl4: MissionGL4 | None = None,
+    _joint: JointSources | None = None,
 ) -> SepPipelineResult:
     """Calculate SEP spectra and register calculation metadata."""
 
@@ -477,8 +480,9 @@ def calculate_sep_pipeline(
         profile=config.methodology.profile,
     )
 
-    sep_model_input = SepModelInput(mission=config.mission)
-    sep_model_result = sep_model.calculate(sep_model_input)
+    if _joint is not None and (_joint.config is not config or _joint.models.sep_model is not sep_model):
+        raise ValueError("Shared SEP access belongs to another calculation.")
+    sep_model_result = _joint.sep if _joint else sep_model.calculate(SepModelInput(config.mission))
     selected_source_products = select_products_for_assessment_mode(
         sep_model_result.products,
         config.assessment_mode,
@@ -550,10 +554,12 @@ def calculate_sep_pipeline(
             },
         )
 
-        penetration_output = apply_ost_geomagnetic_penetration_to_sep_products(
-            config=config,
-            products=products,
-        )
+        if _joint is None:
+            penetration_output = apply_ost_geomagnetic_penetration_to_sep_products(
+                config=config, products=products,
+            )
+        else:
+            penetration_output = apply_sep_penetration(penetration=_joint.access.sep, products=products)
         products = penetration_output.products
         on_orbit_products = products
         selected_on_orbit_products = select_products_for_assessment_mode(

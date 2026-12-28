@@ -10,7 +10,7 @@ import pytest
 from radar.erb import irbem, irene, irene_mission, mcilwain
 from radar.erb.irbem import Track
 from radar.erb.resources import load_ae8_ap8_radbelt_maps
-from radar.gcr.parameters import get_ost_gcr_ion_parameters
+from radar.gcr.parameters import get_gost_gcr_ion_parameters, get_ost_gcr_ion_parameters
 from radar.erb.model import ErbModelInput
 from radar.local_cache import cache_directory, entry, local_cache
 from radar.shielding import mission_local as local
@@ -159,10 +159,11 @@ def test_radbelt_cache_reweights_and_requires_identical_positions(tmp_path, monk
             calc(track)
 
 
-def test_gcr_parameter_mapping_is_not_shared():
-    params = get_ost_gcr_ion_parameters()
+@pytest.mark.parametrize("lookup", [get_ost_gcr_ion_parameters, get_gost_gcr_ion_parameters])
+def test_gcr_parameter_mapping_is_not_shared(lookup):
+    params = lookup()
     key, value = params.popitem()
-    assert get_ost_gcr_ion_parameters()[key] == value
+    assert lookup()[key] == value
 
 
 def test_field_cache_uses_binary_field_and_ordered_geo_points(tmp_path, monkeypatch):

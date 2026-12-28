@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from radar.core.constants import (
@@ -12,16 +13,20 @@ from radar.core.constants import (
 )
 from radar.core.project import CalculationConfig
 from radar.erb.model import ErbModelProtocol
-from radar.gcr.model import GcrModelProtocol
+from radar.gcr.model import GcrModelInput, GcrModelProtocol, GcrModelResult
+from radar.gcr.penetration import gcr_rigidity_grid_for_products
+from radar.geomagnetic.ost_penetration import JointPenetration, build_joint_ost_penetration
 from radar.model_registry import source_model_instances_for_pipeline_config
 from radar.pipelines.erb import ErbPipelineResult, calculate_erb_pipeline
 from radar.pipelines.gcr import GcrPipelineResult, calculate_gcr_pipeline
 from radar.pipelines.sep import SepPipelineResult, calculate_sep_pipeline
-from radar.sep.model import SepModelProtocol
+from radar.pipelines.sep_source_products import sep_rigidity_grid_for_products
+from radar.sep.model import SepModelInput, SepModelProtocol, SepModelResult
 from radar.shielding.hze_policy import (
     CatimaHzeTransportOptions, HzeTransportOptions, resolve_hze_transport,
 )
 from radar.shielding.mission_gl4 import MissionGL4
+from radar.solar_activity.model import build_calculation_solar_activity
 
 if TYPE_CHECKING:
     from radar.erb.irene_replay import IreneBlockReplay
@@ -70,23 +75,52 @@ def resolve_mission(config: CalculationConfig, mission: MissionRun | None) -> Mi
 
 
 @dataclass(frozen=True)
+class JointSources:
+    """Run-local source results and the two reductions of one trajectory."""
+
+    config: CalculationConfig
+    models: PipelineSourceModels
+
+    @cached_property
+    def sep(self) -> SepModelResult:
+        return self.models.sep_model.calculate(SepModelInput(self.config.mission))
+
+    @cached_property
+    def gcr(self) -> GcrModelResult:
+        return self.models.gcr_model.calculate(
+            GcrModelInput(self.config.mission, build_calculation_solar_activity(self.config))
+        )
+
+    @cached_property
+    def access(self) -> JointPenetration:
+        return build_joint_ost_penetration(
+            self.config, sep_rigidity_grid_for_products(self.sep.products),
+            gcr_rigidity_grid_for_products(self.gcr.products),
+        )
+
+
+@dataclass(frozen=True)
 class MissionPipelines:
     config: CalculationConfig
     models: PipelineSourceModels
     transport: CatimaHzeTransportOptions
     gl4: MissionGL4
+    joint: JointSources | None = None
+
+    def with_joint_access(self) -> MissionPipelines:
+        return replace(self, joint=JointSources(self.config, self.models))
 
     def sep(self) -> SepPipelineResult:
         return calculate_sep_pipeline(
             config=self.config, sep_model=self.models.sep_model,
-            hze_transport=self.transport, mission_gl4=self.gl4,
+            hze_transport=self.transport, mission_gl4=self.gl4, _joint=self.joint,
         )
 
     def gcr(self) -> GcrPipelineResult:
         return calculate_gcr_pipeline(
             config=self.config, gcr_model=self.models.gcr_model,
             proton_output_energy_centers_mev=DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
-            hze_transport=self.transport, mission_gl4=self.gl4,
+            hze_transport=self.transport, mission_gl4=self.gl4, _joint=self.joint,
         )
 
     def erb(self) -> ErbPipelineResult:

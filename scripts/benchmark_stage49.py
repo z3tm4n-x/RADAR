@@ -19,9 +19,11 @@ from radar import project_io
 from radar.erb import irbem, irene, mcilwain
 from radar.erb.irene_replay import IreneBlockReplay, _APPROVED_SHA256
 from radar.gcr.model import OstGcrModel
+from radar.geomagnetic import ost_penetration
 from radar.local_cache import local_cache
 from radar.pipelines.execution import MissionPipelines, MissionRun, resolve_mission
 from radar.report_io import write_new_json_report
+from radar.sep.model import OstSepModel
 from radar.shielding import mission_local
 from radar.shielding.hze_policy import CatimaHzeTransportOptions
 
@@ -81,9 +83,14 @@ def main():
         time_call(project_io, "execute_calculation", "execute")
         for stage in ("sep", "gcr", "erb"):
             time_call(MissionPipelines, stage, stage)
-        # Nested measurements, not additional stages to sum with gcr.
+        # A joint run may prepare both sources during the first pipeline.
+        # These are nested timings, not extra stages to add to the total.
+        time_call(OstSepModel, "calculate", "external_sep_ost")
         time_call(OstGcrModel, "calculate", "external_gcr_ost")
         time_call(OstGcrModel, "_prepare_event_grid", "external_gcr_grid")
+        time_call(ost_penetration, "joint_access", "joint_access")
+        time_call(ost_penetration, "mission_access", "fixed_access")
+        time_call(ost_penetration, "monthly_access", "monthly_access")
         time_call(mission_local, "_build_depth", "gl4_build")
         time_call(mission_local, "_decode_depth", "gl4_read")
         time_call(CatimaHzeTransportOptions, "calculate", "catima_hze")

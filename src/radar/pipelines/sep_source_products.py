@@ -151,7 +151,7 @@ def _hze_ion_record_for_product(
     raise ValueError(msg)
 
 
-def _rigidity_grid_for_products(
+def sep_rigidity_grid_for_products(
     products: tuple[SpectrumProduct, ...],
 ) -> RigidityGrid:
     hze_ion_records = _load_ost_sep_hze_ion_records_for_penetration()
@@ -185,17 +185,11 @@ def _rigidity_grid_for_products(
     return RigidityGrid(values_gv=tuple(sorted(values_gv)))
 
 
-def _apply_ost_geomagnetic_penetration_to_products(
+def apply_sep_penetration(
     *,
-    config: CalculationConfig,
+    penetration: PenetrationFunction,
     products: tuple[SpectrumProduct, ...],
 ) -> SepGeomagneticPenetrationOutput:
-    rigidity_grid = _rigidity_grid_for_products(products)
-    penetration = build_ost_penetration_function_for_config(
-        config,
-        rigidity_grid=rigidity_grid,
-    )
-
     hze_ion_records = _load_ost_sep_hze_ion_records_for_penetration()
     transformed_products: list[SpectrumProduct] = []
 
@@ -236,7 +230,7 @@ def _apply_ost_geomagnetic_penetration_to_products(
     return SepGeomagneticPenetrationOutput(
         products=tuple(transformed_products),
         penetration=penetration,
-        rigidity_grid=rigidity_grid,
+        rigidity_grid=penetration.rigidity_grid,
     )
 
 
@@ -247,8 +241,10 @@ def apply_ost_geomagnetic_penetration_to_sep_products(
 ) -> SepGeomagneticPenetrationOutput:
     """Apply OST geomagnetic penetration to SEP proton and HZE products."""
 
-    return _apply_ost_geomagnetic_penetration_to_products(
-        config=config,
+    return apply_sep_penetration(
+        penetration=build_ost_penetration_function_for_config(
+            config, rigidity_grid=sep_rigidity_grid_for_products(products),
+        ),
         products=products,
     )
 
@@ -371,7 +367,7 @@ def calculate_sep_source_products_pipeline(
             },
         )
 
-        penetration_output = _apply_ost_geomagnetic_penetration_to_products(
+        penetration_output = apply_ost_geomagnetic_penetration_to_sep_products(
             config=config,
             products=products,
         )

@@ -295,136 +295,8 @@ def _bracket_probability(probability: float) -> tuple[float, float, float]:
     raise ValueError(msg)
 
 
-def _parameter_value_at_exact_point(
-    records: tuple[SepProtonCoefficientRecord, ...],
-    *,
-    model: str,
-    product: SepProtonSpectrumProduct,
-    parameter: SepProtonCoefficientName,
-    event_count: int,
-    probability: float,
-) -> float:
-    point_records = _records_for_exact_point(
-        records,
-        model=model,
-        product=product,
-        event_count=event_count,
-        probability=probability,
-    )
-
-    return _required_parameter_value(point_records, parameter)
-
-
-def _linear_interpolate(
-    lower_value: float,
-    upper_value: float,
-    fraction: float,
-) -> float:
+def _linear_interpolate(lower_value: float, upper_value: float, fraction: float) -> float:
     return float(lower_value + (upper_value - lower_value) * fraction)
-
-
-def _interpolate_parameter(
-    records: tuple[SepProtonCoefficientRecord, ...],
-    *,
-    model: str,
-    product: SepProtonSpectrumProduct,
-    parameter: SepProtonCoefficientName,
-    event_count: float,
-    probability: float,
-) -> float:
-    lower_count, upper_count, event_fraction = _bracket_event_count(event_count)
-    lower_probability, upper_probability, probability_fraction = _bracket_probability(
-        probability,
-    )
-
-    if lower_count == upper_count and math.isclose(
-        lower_probability,
-        upper_probability,
-        rel_tol=0.0,
-        abs_tol=1e-12,
-    ):
-        return _parameter_value_at_exact_point(
-            records,
-            model=model,
-            product=product,
-            parameter=parameter,
-            event_count=lower_count,
-            probability=lower_probability,
-        )
-
-    lower_lower_value = _parameter_value_at_exact_point(
-        records,
-        model=model,
-        product=product,
-        parameter=parameter,
-        event_count=lower_count,
-        probability=lower_probability,
-    )
-
-    if lower_count == upper_count:
-        lower_upper_value = _parameter_value_at_exact_point(
-            records,
-            model=model,
-            product=product,
-            parameter=parameter,
-            event_count=lower_count,
-            probability=upper_probability,
-        )
-        return _linear_interpolate(
-            lower_lower_value,
-            lower_upper_value,
-            probability_fraction,
-        )
-
-    upper_lower_value = _parameter_value_at_exact_point(
-        records,
-        model=model,
-        product=product,
-        parameter=parameter,
-        event_count=upper_count,
-        probability=lower_probability,
-    )
-
-    if math.isclose(lower_probability, upper_probability, rel_tol=0.0, abs_tol=1e-12):
-        return _linear_interpolate(
-            lower_lower_value,
-            upper_lower_value,
-            event_fraction,
-        )
-
-    lower_upper_value = _parameter_value_at_exact_point(
-        records,
-        model=model,
-        product=product,
-        parameter=parameter,
-        event_count=lower_count,
-        probability=upper_probability,
-    )
-    upper_upper_value = _parameter_value_at_exact_point(
-        records,
-        model=model,
-        product=product,
-        parameter=parameter,
-        event_count=upper_count,
-        probability=upper_probability,
-    )
-
-    lower_probability_value = _linear_interpolate(
-        lower_lower_value,
-        upper_lower_value,
-        event_fraction,
-    )
-    upper_probability_value = _linear_interpolate(
-        lower_upper_value,
-        upper_upper_value,
-        event_fraction,
-    )
-
-    return _linear_interpolate(
-        lower_probability_value,
-        upper_probability_value,
-        probability_fraction,
-    )
 
 
 def lookup_sep_proton_coefficients_interpolated(
@@ -435,46 +307,38 @@ def lookup_sep_proton_coefficients_interpolated(
     event_count: float,
     probability: float,
 ) -> SepProtonSpectrumCoefficients:
-    """Return coefficients interpolated from SEP proton model tables.
+    """Interpolate in log2(N), then q, on a single statistic's table.
 
-    RADAR interpolation policy: linear interpolation in log2(<n>) and linear
-    interpolation in exceedance probability. Extrapolation is disabled, and
-    interpolation through unavailable table cells is rejected.
+    Use the original coordinates, not rounded fractions, to decide which
+    corners are required. A missing or duplicate coefficient is never skipped.
     """
+    n0, n1, fn = _bracket_event_count(event_count)
+    q0, q1, fq = _bracket_probability(probability)
+    corners = {
+        (n, q): _records_for_exact_point(
+            records, model=model, product=product, event_count=n, probability=q,
+        )
+        for n in {n0, n1} for q in {q0, q1}
+    }
+
+    def coefficient(parameter: SepProtonCoefficientName) -> float:
+        def at_probability(q: float) -> float:
+            lower = _required_parameter_value(corners[n0, q], parameter)
+            if n0 == n1:
+                return lower
+            upper = _required_parameter_value(corners[n1, q], parameter)
+            return _linear_interpolate(lower, upper, fn)
+
+        lower = at_probability(q0)
+        if q0 == q1:
+            return lower
+        return _linear_interpolate(lower, at_probability(q1), fq)
 
     return SepProtonSpectrumCoefficients(
-        log10_c=_interpolate_parameter(
-            records,
-            model=model,
-            product=product,
-            parameter=SepProtonCoefficientName.LOG10_C,
-            event_count=event_count,
-            probability=probability,
-        ),
-        break_energy_mev=_interpolate_parameter(
-            records,
-            model=model,
-            product=product,
-            parameter=SepProtonCoefficientName.BREAK_ENERGY_MEV,
-            event_count=event_count,
-            probability=probability,
-        ),
-        gamma1=_interpolate_parameter(
-            records,
-            model=model,
-            product=product,
-            parameter=SepProtonCoefficientName.GAMMA1,
-            event_count=event_count,
-            probability=probability,
-        ),
-        gamma2=_interpolate_parameter(
-            records,
-            model=model,
-            product=product,
-            parameter=SepProtonCoefficientName.GAMMA2,
-            event_count=event_count,
-            probability=probability,
-        ),
+        log10_c=coefficient(SepProtonCoefficientName.LOG10_C),
+        break_energy_mev=coefficient(SepProtonCoefficientName.BREAK_ENERGY_MEV),
+        gamma1=coefficient(SepProtonCoefficientName.GAMMA1),
+        gamma2=coefficient(SepProtonCoefficientName.GAMMA2),
     )
 
 def proton_momentum_mev(energy_mev: float) -> float:

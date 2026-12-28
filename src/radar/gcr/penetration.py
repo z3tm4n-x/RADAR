@@ -19,7 +19,7 @@ from radar.core.spectrum_ops import (
 from radar.core.types import Particle, SpectrumQuantity
 from radar.core.units import Unit
 from radar.geomagnetic.ost_penetration import (
-    build_monthly_ost_penetration, build_ost_penetration_function_for_config,
+    JointPenetration, build_monthly_ost_penetration, build_ost_penetration_function_for_config,
 )
 from radar.geomagnetic.penetration import PenetrationFunction
 from radar.geomagnetic.rigidity import RigidityGrid
@@ -310,9 +310,9 @@ def _penetrate_ion(product: SpectrumProduct, penetration: PenetrationFunction) -
 
 def _monthly_spectrum(
     product: TimeResolvedGcrProduct, penetration: PenetrationFunction, monthly: NDArray[np.float64],
+    grid: NDArray[np.float64],
 ) -> Spectrum1D:
     """Gather exact rigidity columns from the common grid, without interpolation."""
-    grid = np.asarray(penetration.rigidity_grid.values_gv)
 
     def access(ratio: float) -> NDArray[np.float64]:
         if product.spectrum.particle is Particle.PROTON:
@@ -381,6 +381,7 @@ def _apply(
 ) -> tuple[SpectrumProduct, ...]:
 
     transformed_products: list[SpectrumProduct] = []
+    grid = np.asarray(penetration.rigidity_grid.values_gv)
 
     for index, product in enumerate(products):
         if not _is_gcr_differential_energy_product(product):
@@ -395,7 +396,7 @@ def _apply(
         if monthly is not None:
             if not isinstance(product, TimeResolvedGcrProduct):
                 raise ValueError("Missing GCR time history.")
-            spectrum = _monthly_spectrum(product, penetration, monthly)
+            spectrum = _monthly_spectrum(product, penetration, monthly, grid)
         elif product.spectrum.particle is Particle.PROTON:
             spectrum = apply_proton_penetration(product.spectrum, penetration)
         elif product.spectrum.particle is Particle.HZE:
@@ -420,14 +421,25 @@ def apply_ost_geomagnetic_penetration_to_gcr_products(
     *,
     config: CalculationConfig,
     products: tuple[SpectrumProduct, ...],
+    _joint_access: JointPenetration | None = None,
 ) -> GcrGeomagneticPenetrationOutput:
     """Build OST penetration from config and apply it to GCR products."""
 
-    rigidity_grid = gcr_rigidity_grid_for_products(products)
+    rigidity_grid = (_joint_access.gcr_mean.rigidity_grid if _joint_access is not None
+                     else gcr_rigidity_grid_for_products(products))
     if _requires_months(products, config):
-        penetration, monthly = build_monthly_ost_penetration(config, rigidity_grid)
+        if _joint_access is None:
+            penetration, monthly = build_monthly_ost_penetration(config, rigidity_grid)
+        else:
+            penetration, monthly = _joint_access.gcr_mean, _joint_access.gcr_months
+            if _joint_access.config is not config or monthly.shape != (
+                config.mission.lifetime_years * 12, len(rigidity_grid.values_gv),
+            ):
+                raise ValueError("Shared GCR access does not match the mission.")
         output = _apply(products, penetration, monthly)
     else:
+        if _joint_access is not None:
+            raise ValueError("Shared GCR access requires monthly source history.")
         penetration = build_ost_penetration_function_for_config(config, rigidity_grid=rigidity_grid)
         output = apply_gcr_penetration_to_products(products=products, penetration=penetration)
     return GcrGeomagneticPenetrationOutput(

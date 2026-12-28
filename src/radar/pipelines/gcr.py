@@ -63,6 +63,7 @@ from radar.shielding.proton_al import validate_proton_output_energy_centers
 from radar.solar_activity.model import build_calculation_solar_activity
 
 if TYPE_CHECKING:
+    from radar.pipelines.execution import JointSources
     from radar.shielding.mission_gl4 import MissionGL4
 
 GCR_PIPELINE_COMPONENT = "gcr_pipeline"
@@ -518,6 +519,7 @@ def calculate_gcr_pipeline(
     hze_transport: HzeTransportOptions | None = None,
     proton_output_energy_centers_mev: tuple[float, ...] | None = None,
     mission_gl4: MissionGL4 | None = None,
+    _joint: JointSources | None = None,
 ) -> GcrPipelineResult:
     """Keep source discontinuity brackets out of the proton output bins.
 
@@ -563,12 +565,10 @@ def calculate_gcr_pipeline(
         profile=config.methodology.profile,
     )
 
-    solar_activity = build_calculation_solar_activity(config)
-    gcr_model_input = GcrModelInput(
-        mission=config.mission,
-        solar_activity=solar_activity,
-    )
-    gcr_model_result = gcr_model.calculate(gcr_model_input)
+    if _joint is not None and (_joint.config is not config or _joint.models.gcr_model is not gcr_model):
+        raise ValueError("Shared GCR access belongs to another calculation.")
+    gcr_model_input = GcrModelInput(config.mission, build_calculation_solar_activity(config))
+    gcr_model_result = _joint.gcr if _joint else gcr_model.calculate(gcr_model_input)
     gcr_model_result, _ = _apply_normative_source_domain_contract(
         gcr_model_result,
         model_family=gcr_model.metadata.model_family,
@@ -647,8 +647,7 @@ def calculate_gcr_pipeline(
         )
 
         penetration_output = apply_ost_geomagnetic_penetration_to_gcr_products(
-            config=config,
-            products=products,
+            config=config, products=products, _joint_access=_joint.access if _joint else None,
         )
         products = penetration_output.products
         selected_on_orbit_products = select_products_for_assessment_mode(

@@ -25,14 +25,14 @@ from radar.core.project import OrbitConfig
 from radar.core.spectra import Spectrum1D
 from radar.core.types import AssessmentMode
 from radar.gcr.model import OstGcrModel
-from radar.gcr.shielding import calculate_gcr_proton_shielding_spectrum
+from radar.gcr.shielding import GcrProtonShieldingResult, calculate_gcr_proton_shielding_spectrum
 from radar.geomagnetic.ost import OST_VERTICAL_CUTOFF_RIGIDITY_GV
 from radar.geomagnetic.ost_mission import mission_access
 from radar.report_io import write_new_json_report
 from radar.shielding.mission_gl4 import MissionGL4
 from radar.shielding.primary_transport import _source_integral, _source_support
 from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
-from radar.shielding.sep_proton import calculate_sep_proton_shielding_spectrum
+from radar.shielding.sep_proton import SepProtonShieldingResult, calculate_sep_proton_shielding_spectrum
 from radar.solar_activity.model import build_calculation_solar_activity
 from radar.validation import source_grid_matrix as matrix
 from radar.validation.stage4_spectra import (
@@ -187,6 +187,7 @@ def measure(x: Vec, baseline: Vec, alternative: Vec) -> Row:
 def _protons_al(s: Spectrum1D, tables: ShieldingNormativeTables) -> Row:
     """Same finite-window transport as the mission pipeline, including secondaries."""
     out = {}
+    result: GcrProtonShieldingResult | SepProtonShieldingResult
     for d in (0., *STAGE4_REFERENCE_SHIELD_THICKNESSES_G_CM2):
         if s.source.value == "gcr":
             result = calculate_gcr_proton_shielding_spectrum(

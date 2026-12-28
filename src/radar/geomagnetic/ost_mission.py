@@ -1,7 +1,9 @@
 """Time-weighted Appendix Zh access over an exact interval starting at perigee."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import lru_cache
+from heapq import merge
 import math
 
 import numpy as np
@@ -85,13 +87,13 @@ def _shadow(radius: Array, policy: str) -> Array:
     raise ValueError("Unknown Earth shadow policy.")
 
 
-def _pass_indices(quiet: Array, grid: Array, coefficients: tuple[float, float, float]) -> NDArray[np.intp]:
+def _disturbed(quiet: Array, coefficients: tuple[float, float, float]) -> Array:
     # For Kp=0..9 the Zh.6 coefficients give A>0 and B<0. Hence delta
     # never increases with Rc and the sorted Rc sequence stays sorted.
     limit, a, b = coefficients
     exponent = a * np.maximum(quiet, MIN_DISTURBANCE_CUTOFF_GV) ** b - 1
     delta = np.minimum(1 + .001 * np.exp(exponent), limit)
-    return np.searchsorted(quiet / delta, grid, side="left")
+    return quiet / delta
 
 
 @lru_cache(maxsize=24, typed=True)
@@ -107,11 +109,12 @@ def mission_access(
     needs one sorted quiet-cutoff sequence and a prefix of visible seconds,
     not a trajectory × local-time × energy array.
     """
-    return tuple(_interval_access(
-        orbit, grid, duration_s=duration_s, intervals=1, steps_per_orbit=steps_per_orbit,
+    values, = _interval_access(
+        orbit, ((grid, 1),), duration_s=duration_s, steps_per_orbit=steps_per_orbit,
         raan_deg=raan_deg, kp=kp, mlt_sample_count=mlt_sample_count,
         shadow=shadow, apply_disturbance=apply_disturbance,
-    )[0].tolist())
+    )
+    return tuple(values[0].tolist())
 
 
 MONTHLY_ACCESS_POLICY = "coincident_model_months_v1"
@@ -124,8 +127,8 @@ def monthly_access(
     mlt_sample_count: int = MISSION_MLT_NODES,
 ) -> Array:
     """One access per model month. Never restart orbital phase at a boundary."""
-    values = _interval_access(
-        orbit, grid, duration_s=duration_s, intervals=months, steps_per_orbit=steps_per_orbit,
+    values, = _interval_access(
+        orbit, ((grid, months),), duration_s=duration_s, steps_per_orbit=steps_per_orbit,
         kp=kp, mlt_sample_count=mlt_sample_count, raan_deg=0.,
         shadow="geometric", apply_disturbance=True,
     )
@@ -133,12 +136,52 @@ def monthly_access(
     return np.frombuffer(values.tobytes(), dtype=np.float64).reshape(values.shape)
 
 
+def joint_access(
+    orbit: OrbitConfig, sep: RigidityGrid, gcr: RigidityGrid, *,
+    duration_s: float, months: int, kp: int,
+) -> tuple[tuple[float, ...], Array]:
+    """Same cells and hourly cutoffs, independent grids and time reductions."""
+    fixed, monthly = _interval_access(
+        orbit, ((sep, 1), (gcr, months)), duration_s=duration_s,
+        steps_per_orbit=MISSION_STEPS_PER_ORBIT, kp=kp, mlt_sample_count=MISSION_MLT_NODES,
+        raan_deg=0., shadow="geometric", apply_disturbance=True,
+    )
+    monthly.setflags(write=False)
+    return tuple(fixed[0].tolist()), monthly
+
+
+def _windows(
+    grid: RigidityGrid, values: Array, step: float, count: int, duration: float, hours: int,
+) -> Iterator[tuple[int, int, Array, Array, Array]]:
+    """Yield the original integration blocks, including fractional edge cells."""
+    nodes = np.asarray(grid.values_gv, dtype=float)
+    width = duration / len(values)
+    for i, total in enumerate(values):
+        left = i * width
+        right = (i + 1) * width if i + 1 < len(values) else duration
+        first = math.floor(left / step)
+        end = min(count, math.ceil(right / step))
+        weight_sum = 0.
+        for start in range(first, end, _BLOCK):
+            stop = min(start + _BLOCK, end)
+            seconds = np.full(stop - start, step)
+            if start == first:
+                seconds[0] = max(0., min(right, (first + 1) * step) - left)
+            if stop == end and (start != first or len(seconds) > 1):
+                seconds[-1] = max(0., right - (end - 1) * step)
+            weight_sum += float(seconds.sum())
+            yield start, stop, seconds, nodes, total
+        if not math.isclose(weight_sum, right - left, rel_tol=1e-12):
+            raise ArithmeticError("Geomagnetic access cells do not cover the requested interval.")
+        total /= (right - left) * hours
+
+
 def _interval_access(
-    orbit: OrbitConfig, grid: RigidityGrid, *, duration_s: float, intervals: int,
+    orbit: OrbitConfig, requests: tuple[tuple[RigidityGrid, int], ...], *, duration_s: float,
     steps_per_orbit: int, raan_deg: float, kp: int, mlt_sample_count: int,
     shadow: str, apply_disturbance: bool,
-) -> Array:
-    if type(intervals) is not int or intervals < 1:
+) -> tuple[Array, ...]:
+    if any(type(n) is not int or n < 1 for _, n in requests):
         raise ValueError("A positive number of access intervals is required.")
     _validate_kp(kp)
     _validate_mlt_sample_count(mlt_sample_count)
@@ -160,48 +203,61 @@ def _interval_access(
         ost_disturbance_coefficients(kp=kp, magnetic_local_time_hours=24 * i / mlt_sample_count)
         for i in range(mlt_sample_count)
     ] if apply_disturbance else []
-    nodes = np.asarray(grid.values_gv, dtype=float)
-    values = np.empty((intervals, len(nodes)), dtype=float)
-    width = duration_s / intervals
-    for i, total in enumerate(values):
-        left = i * width
-        right = (i + 1) * width if i + 1 < intervals else duration_s
-        first = math.floor(left / step)
-        end = min(count, math.ceil(right / step))
-        total.fill(0.)
-        weight_sum = 0.
-        for start in range(first, end, _BLOCK):
-            stop = min(start + _BLOCK, end)
-            indices = np.arange(start, stop)
-            times = indices * step
-            pos = indices % steps_per_orbit
-            u = angles + m.perigee_precession_rad_s * times + anomaly[pos]
-            lat = np.degrees(np.arcsin(np.clip(np.sin(u) * sin_i, -1, 1)))
-            lon = np.degrees(
-                np.arctan2(np.sin(u) * cos_i, np.cos(u)) + phase
-                + (m.node_precession_rad_s - OST_EARTH_ROTATION_RATE_RAD_S) * times
-            )
-            cutoffs = _cutoff(lat, lon, radius[pos])
-            # A boundary cell contributes its overlap to BOTH adjacent intervals,
-            # with the same global left-endpoint cutoff and shadow in each.
-            seconds = np.full(len(pos), step)
-            if start == first:
-                seconds[0] = max(0., min(right, (first + 1) * step) - left)
-            if stop == end and (start != first or len(pos) > 1):
-                seconds[-1] = max(0., right - (end - 1) * step)
-            weights = visible[pos] * seconds
-            weight_sum += float(seconds.sum())
-            order = np.argsort(cutoffs)
-            quiet = cutoffs[order]
-            prefix = np.r_[0., np.cumsum(weights[order])]
-            if coefficients:
-                for abc in coefficients:
-                    total += prefix[_pass_indices(quiet, nodes, abc)]
-            else:
-                total += prefix[np.searchsorted(quiet, nodes, side="left")]
-        if not math.isclose(weight_sum, right - left, rel_tol=1e-12):
-            raise ArithmeticError("Geomagnetic access cells do not cover the requested interval.")
-        total /= (right - left) * max(1, len(coefficients))
-    if not np.isfinite(values).all() or values.min() < 0 or values.max() > 1 + 1e-11:
-        raise ArithmeticError("Invalid mission access.")
-    return np.minimum(values, 1.)
+
+    def geometry(start: int, stop: int) -> tuple[Array, Array]:
+        indices = np.arange(start, stop)
+        times = indices * step
+        pos = indices % steps_per_orbit
+        u = angles + m.perigee_precession_rad_s * times + anomaly[pos]
+        sin_u = np.sin(u)
+        lat = np.degrees(np.arcsin(np.clip(sin_u * sin_i, -1, 1)))
+        lon = np.degrees(
+            np.arctan2(sin_u * cos_i, np.cos(u)) + phase
+            + (m.node_precession_rad_s - OST_EARTH_ROTATION_RATE_RAD_S) * times
+        )
+        return _cutoff(lat, lon, radius[pos]), visible[pos]
+
+    # Windows are consumed in start order, each at most one block long.
+    # Two adjacent blocks therefore suffice, even across a month boundary.
+    @lru_cache(maxsize=2)
+    def cells(block: int) -> Array:
+        start = block * _BLOCK
+        stop = min(start + _BLOCK, count)
+        quiet, sky = geometry(start, stop)
+        data = np.empty((2 + len(coefficients), stop - start))
+        data[0], data[1] = quiet, sky
+        for row, abc in zip(data[2:], coefficients, strict=True):
+            row[:] = _disturbed(quiet, abc)
+        return data
+
+    outputs = tuple(np.zeros((n, len(grid.values_gv))) for grid, n in requests)
+    streams = [
+        _windows(grid, out, step, count, duration_s, max(1, len(coefficients)))
+        for (grid, _), out in zip(requests, outputs, strict=True)
+    ]
+    for start, stop, seconds, nodes, total in merge(*streams, key=lambda w: w[0]):
+        if len(requests) > 1:
+            block, offset = divmod(start, _BLOCK)
+            data = cells(block)[:, offset:offset + stop - start]
+            missing = stop - start - data.shape[1]
+            if missing:
+                data = np.concatenate((data, cells(block + 1)[:, :missing]), axis=1)
+            quiet, sky = data[0], data[1]
+        else:
+            quiet, sky = geometry(start, stop)
+        order = np.argsort(quiet)
+        prefix = np.r_[0., np.cumsum((sky * seconds)[order])]
+        if len(requests) > 1:
+            thresholds = (row[order] for row in data[2:])
+        else:
+            sorted_quiet = quiet[order]
+            thresholds = (_disturbed(sorted_quiet, abc) for abc in coefficients)
+        if not coefficients:
+            total += prefix[np.searchsorted(quiet[order], nodes, side="left")]
+        for threshold in thresholds:
+            total += prefix[np.searchsorted(threshold, nodes, side="left")]
+    for values in outputs:
+        if not np.isfinite(values).all() or values.min() < 0 or values.max() > 1 + 1e-11:
+            raise ArithmeticError("Invalid mission access.")
+        np.minimum(values, 1., out=values)
+    return outputs

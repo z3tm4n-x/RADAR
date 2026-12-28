@@ -265,6 +265,11 @@ def _gost_gamma_alpha(z: int) -> tuple[float, float]:
 def get_gost_gcr_ion_parameters() -> dict[str, GcrIonParameters]:
     """Return main GCR ion parameters from GOST 25645.150."""
 
+    return _gost_ion_rows().copy()
+
+
+@lru_cache(maxsize=1)
+def _gost_ion_rows() -> dict[str, GcrIonParameters]:
     result: dict[str, GcrIonParameters] = {}
 
     for symbol, z, mass_number, c_value in _GCR_C_TABLE:

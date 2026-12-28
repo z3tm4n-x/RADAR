@@ -9,9 +9,45 @@ from radar.core.project import OrbitConfig
 from radar.core.types import OrbitType
 from radar.geomagnetic.ost import ost_cutoff_rigidity_gv
 from radar.geomagnetic.ost_disturbance import ost_disturbed_cutoff_rigidity_gv
-from radar.geomagnetic.ost_mission import mission_access, monthly_access
+from radar.geomagnetic import ost_mission
+from radar.geomagnetic.ost_mission import joint_access, mission_access, mission_grid, monthly_access
 from radar.geomagnetic.rigidity import RigidityGrid
 from scripts import check_zh_m2 as m2
+
+
+@pytest.mark.parametrize("kp", [0, 3, 9])
+@pytest.mark.parametrize("orbit", [
+    OrbitConfig.circular(400., 51.6),
+    OrbitConfig.circular(35786., 0.),
+    OrbitConfig(OrbitType.ELLIPTIC, 500., 39700., 63.4, 270.),
+])
+@pytest.mark.parametrize("months", [3, 19])
+def test_joint_access_reuses_cells_without_changing_either_reduction(
+    orbit: OrbitConfig, kp: int, months: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Sub-month and multi-month blocks. Split a cell between two months
+    # and end the mission in the middle of a different cell.
+    monkeypatch.setattr(ost_mission, "_BLOCK", 17)
+    step, _, _ = mission_grid(orbit, 1., 120)
+    duration = 146.375 * step
+    sep = RigidityGrid((0.07, 0.1, 0.2, 0.5, 1., 2., 7., 13., 20.))
+    gcr = RigidityGrid((0.04, 0.18, 0.5, 0.8, 3., 9., 18.))
+    fixed = mission_access(orbit, sep, duration_s=duration, kp=kp, steps_per_orbit=120)
+    history = monthly_access(orbit, gcr, duration_s=duration, months=months, kp=kp)
+    original = ost_mission._cutoff
+    sampled = 0
+
+    def counted(lat: ost_mission.Array, lon: ost_mission.Array, r: ost_mission.Array) -> ost_mission.Array:
+        nonlocal sampled
+        sampled += len(lat)
+        return original(lat, lon, r)
+
+    monkeypatch.setattr(ost_mission, "_cutoff", counted)
+    actual, monthly = joint_access(orbit, sep, gcr, duration_s=duration, months=months, kp=kp)
+    assert sampled == 147
+    assert actual == fixed
+    assert monthly.tobytes() == history.tobytes()
+    assert not monthly.flags.writeable
 
 
 def test_table_and_all_interpolation_cells_including_the_seam() -> None:
@@ -96,7 +132,9 @@ def test_cartesian_months_reproduce_fixed_access(
 
 @pytest.mark.parametrize("kp", range(10))
 @pytest.mark.parametrize("duration", [2.4, 47001.7])
-def test_monthly_pass_uses_the_requested_kp_and_global_cell_clock(monkeypatch, kp, duration):
+def test_monthly_pass_uses_the_requested_kp_and_global_cell_clock(
+    monkeypatch: pytest.MonkeyPatch, kp: int, duration: float,
+) -> None:
     monkeypatch.setattr(m2, "MONTH", duration)
     monkeypatch.setattr(m2, "MONTHS", 4)
     orbit = OrbitConfig(OrbitType.ELLIPTIC, 500., 39700., 63.4, 270.)
@@ -106,6 +144,9 @@ def test_monthly_pass_uses_the_requested_kp_and_global_cell_clock(monkeypatch, k
     np.testing.assert_allclose(actual, expected, atol=2e-13, rtol=0)
     assert not actual.flags.writeable
     fixed = mission_access(orbit, grid, duration_s=4*duration, steps_per_orbit=120, kp=kp)
+    combined, history = joint_access(orbit, grid, grid, duration_s=4*duration, months=4, kp=kp)
+    assert combined == fixed
+    np.testing.assert_array_equal(history, actual)
     np.testing.assert_allclose(actual.mean(axis=0), fixed, atol=2e-13, rtol=0)
 
 
