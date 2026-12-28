@@ -149,12 +149,28 @@ def assess(path: Path, deadline: float = 0):
     _irene(run, name)
     if run["orbit"] != data["orbit"] or run["mission"] != asdict(cfg.mission):
         raise ValueError("Orbit or mission mismatch with reference.")
-    reference = _sources(name, run["spectra"])
-    candidate = _candidate(data, reference)
     tables = replace(
         load_normative_shielding_tables(include_hze=False),
         mission_gl4=LocalMissionGL4.for_config(cfg),
     )
+    return dict(
+        name=name,
+        factor=factor,
+        reference_sha256=key,
+        candidate_sha256=digest,
+        reference_rows=int(run["metadata"]["irene_total_samples"]),
+        rows=data["rows"],
+        probes=data["probes"],
+        per_turn=count,
+        max_dt=data["max_dt"],
+        cold_seconds=None if data["cached_blocks"] else data["elapsed"],
+        **compare_spectra(data, _sources(name, run["spectra"]), tables),
+    )
+
+
+def compare_spectra(data, reference, tables):
+    """Apply the same current transport and per-channel test to any sampling design."""
+    candidate = _candidate(data, reference)
     rows = []
     for label, src in candidate.items():
         species, kind = label.split()
@@ -171,16 +187,6 @@ def assess(path: Path, deadline: float = 0):
                     )
                 )
     return dict(
-        name=name,
-        factor=factor,
-        reference_sha256=key,
-        candidate_sha256=digest,
-        reference_rows=int(run["metadata"]["irene_total_samples"]),
-        rows=data["rows"],
-        probes=data["probes"],
-        per_turn=count,
-        max_dt=data["max_dt"],
-        cold_seconds=None if data["cached_blocks"] else data["elapsed"],
         comparisons=rows,
         all_products=summary(rows),
         normative_export_allowed=False,

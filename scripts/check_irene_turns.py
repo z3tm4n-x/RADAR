@@ -1,0 +1,327 @@
+"""Diagnostic only: estimate Mean from representative revolutions of a five-year run."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, replace
+import json
+from math import floor, isclose
+from pathlib import Path
+from time import monotonic
+
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+from radar.erb import irene as model
+from radar.erb.irene_cli import run_irene
+from radar.erb.irene_io import read_irene_samples
+from radar.erb.irene_mission import cell_widths, turn_design
+from radar.geomagnetic.ost_orbit import OST_EARTH_ROTATION_RATE_RAD_S, _orbit_motion
+from radar.report_io import write_new_json_report
+from radar.shielding.mission_local import LocalMissionGL4
+from radar.shielding.resources import load_normative_shielding_tables
+from scripts.check_irene_full import SPECIES, _setup, _signature
+from scripts.check_irene_grid import compare_spectra
+from scripts.check_irene_mean_al import _sources
+from scripts.sample_irene_grid import OFFSET
+from scripts.stage45_erb_inputs import AP9_INDEX, OUTPUTS, ORBITS, _irene, _read
+
+ARCHIVE = OUTPUTS / "irene_mission_20261213"
+BATCH = {"HEO": 32, "LEO": 64, "GEO": 128}
+
+
+def schedule(orbit, duration):
+    period = model._period(orbit)
+    widths = cell_widths(orbit)
+    step = period / int(widths.sum())
+    starts = np.cumsum(widths) - widths
+    turns = floor(duration / period)
+    ids, _ = turn_design(turns, 512)
+    tail = (turns * widths.sum() + starts) * step
+    dt = np.minimum(widths * step, duration - tail)
+    valid = dt > 0
+    return ids, widths * step, tail[valid] + dt[valid] / 2, dt[valid]
+
+
+def select(orbit, ids, count, balanced):
+    """Choose one turn per time stratum. Never consult flux or dense winners."""
+    if not 0 < count <= len(ids):
+        raise ValueError("Invalid sample size.")
+    if not balanced:
+        return np.argsort(ids[:count])
+    # Circular inclined: longitude of the ascending node nearest each
+    # nominal turn start. Elliptical: longitude at perigee (argument drifts).
+    motion = _orbit_motion(orbit)
+    times = ids * motion.orbital_period_s
+    if motion.eccentricity == 0 and orbit.inclination_deg != 0:
+        u = np.deg2rad(orbit.argument_of_perigee_deg) + times * motion.perigee_precession_rad_s
+        times = times - ((u + np.pi) % (2 * np.pi) - np.pi) / (
+            motion.mean_motion_rad_s + motion.perigee_precession_rad_s
+        )
+        longitude = times * (motion.node_precession_rad_s - OST_EARTH_ROTATION_RATE_RAD_S)
+    else:
+        pos = model._positions_at_seconds(orbit, 0, np.sort(times))
+        longitude = np.arctan2(pos[:, 2], pos[:, 1])[np.argsort(np.argsort(times))]
+    order = np.argsort(ids)
+    # Unequal strata differ by one turn. Pad each short group with its own
+    # last candidate to make a rectangular assignment, never an adjacent turn.
+    starts = np.arange(count + 1) * len(ids) // count
+    columns = np.arange(np.diff(starts).max())
+    groups = order[np.minimum(starts[:-1, None] + columns, starts[1:, None] - 1)]
+    # Minimum quadratic angular discrepancy to equally spaced longitude targets.
+    targets = (np.arange(count) + 0.5) / count
+    delta = (longitude[groups, None] / (2 * np.pi) - targets + 0.5) % 1 - 0.5
+    costs = delta**2
+    row, col = linear_sum_assignment(costs.min(axis=1))
+    return groups[row, costs[row, :, col].argmin(axis=1)]
+
+
+def archived(name, orbit, epoch, ids):
+    """Read original 1PtDiff rows, validating UTC, GEO, units, grids and species."""
+    widths = cell_widths(orbit)
+    n = int(widths.sum())
+    phase = 8 * np.cumsum(widths) - 4 * widths
+    batch = BATCH[name]
+    chunks = {key: [] for key in SPECIES}
+    checksums = []
+    for j in range(0, len(ids), batch):
+        chosen = ids[j : j + batch]
+        order = chosen.argsort()
+        ticks = (chosen[order, None] * (8 * n) + phase).ravel()
+        pos = model._peak_positions(orbit, n, epoch, ticks)
+        for key, db in (("proton", "AP9"), ("electron", "AE9")):
+            path = ARCHIVE / f"{name}-{j}-{batch}-{db}"
+            samples = read_irene_samples(path, db, pos, SPECIES[key][0], differential=True)
+            checksums.append((samples.flux_sha256, samples.adiabat_sha256))
+            y = model._MissionIntegral(*SPECIES[key])._expand(samples, len(pos))
+            chunks[key].append(y.reshape(batch, len(widths), -1)[order.argsort()])
+    return {key: np.vstack(v) for key, v in chunks.items()}, _signature(checksums)
+
+
+def query(orbit, epoch, times):
+    pos = model._positions_at_seconds(orbit, epoch, times)
+    raw = run_irene(pos, model.AP9_KNOTS_MEV, model.AE9_KNOTS_MEV, workers=2)
+    return {
+        key: model._MissionIntegral(*grids)._expand(s, len(pos))
+        for (key, grids), s in zip(SPECIES.items(), raw, strict=True)
+    }
+
+
+def reduce_turns(values, dt, ids, period, seconds, tail, tail_dt, tail_flux):
+    """Keep local peak brackets inside each sampled revolution, with no gap weights."""
+    complete = floor(seconds / period)
+    if not len(ids) or ids[0] < 0 or ids[-1] >= complete or np.any(np.diff(ids) <= 0):
+        raise ValueError("Invalid selected turn index or order.")
+    if (
+        not len(dt)
+        or np.any(dt <= 0)
+        or not isclose(dt.sum(), period, rel_tol=1e-12)
+        or values.ndim != 3
+        or values.shape[:2] != (len(ids), len(dt))
+        or tail_flux.shape != (len(tail), values.shape[2])
+        or tail_dt.shape != tail.shape
+        or np.any(tail_dt <= 0)
+        or not np.allclose(
+            tail - tail_dt / 2,
+            complete * period + np.cumsum(tail_dt) - tail_dt,
+            rtol=0,
+            atol=1.0e-5,
+        )
+    ):
+        raise ValueError("Missing or incomplete revolutions.")
+    weight = complete / len(ids)
+    if not isclose(weight * len(ids) * dt.sum() + tail_dt.sum(), seconds, rel_tol=1e-12):
+        raise ValueError("Selected turns and tail do not represent the full duration.")
+    y = np.vstack((values.reshape(-1, values.shape[-1]), tail_flux))
+    fluence = weight * (dt @ values.sum(axis=0)) + tail_dt @ tail_flux
+    phase = np.cumsum(dt) - dt / 2
+    edges = np.r_[0.0, phase, period]
+    neighbors = np.lib.stride_tricks.sliding_window_view(edges, 3)
+    triples = (ids[:, None, None] * period + neighbors).reshape(-1, 3)
+    if len(tail):
+        end = np.r_[complete * period, tail, seconds]
+        triples = np.vstack((triples, np.lib.stride_tricks.sliding_window_view(end, 3)))
+    peak = y.max(axis=0)
+    active = peak > 0
+    brackets = model._PeakBrackets(len(peak))
+    brackets.triples[active] = triples[y.argmax(axis=0)[active]]
+    return fluence, peak, brackets.instants(seconds)
+
+
+def designs_for(name, orbit, seconds, ids, fresh):
+    if not fresh:
+        return ids, {
+            (n, b): select(orbit, ids, n, b)
+            for n in (128, 256, 512)
+            for b in (False, True)
+            if n < 512 or not b
+        }
+    if name == "GEO":
+        chosen = np.sort(ids[:128])
+    else:
+        pool = np.arange(floor(seconds / model._period(orbit)))
+        chosen = pool[select(orbit, pool, 128, True)]
+    return chosen, {(128, name != "GEO"): np.arange(128)}
+
+
+def experiment(name, fresh=False):
+    start = monotonic()
+    cfg, epoch, seconds = _setup(name)
+    orbit = cfg.orbit
+    period = model._period(orbit)
+    ids, dt, tail, tail_dt = schedule(orbit, seconds)
+    ids, designs = designs_for(name, orbit, seconds, ids, fresh)
+    if fresh:
+        times = ids[:, None] * period + (np.cumsum(dt) - dt / 2)
+        print(name, "native rows", times.size + len(tail), flush=True)
+        raw = query(orbit, epoch, np.r_[times.ravel(), tail])
+        source = {k: y[: times.size].reshape(*times.shape, -1) for k, y in raw.items()}
+        tail_flux = {k: y[times.size :] for k, y in raw.items()}
+        digest = None
+    else:
+        print(name, "archive", len(ids) * len(dt), flush=True)
+        source, digest = archived(name, orbit, epoch, ids)
+        print(name, "tail", len(tail), flush=True)
+        tail_flux = query(orbit, epoch, tail)
+    utc = model._utc_peak_times(seconds, OFFSET)
+    cases = []
+    probes = []
+    for (count, balanced), indices in designs.items():
+        spectra = {}
+        local = []
+        for key, (_, axis) in SPECIES.items():
+            total, peak, extra = reduce_turns(
+                source[key][indices],
+                dt,
+                ids[indices],
+                period,
+                seconds,
+                tail,
+                tail_dt,
+                tail_flux[key],
+            )
+            spectra[key] = dict(x=list(axis), mission_fluence=total.tolist(), maximum_flux=peak)
+            local.append(extra)
+        probes.append(np.unique(np.concatenate([utc, *local])))
+        cases.append(
+            dict(
+                turns=ids[indices].tolist(),
+                count=count,
+                balanced=balanced,
+                rows=count * len(dt) + len(tail),
+                probes=len(probes[-1]),
+                spectra=spectra,
+            )
+        )
+    union = np.unique(np.concatenate(probes))
+    print(name, "independent peak probes, union", len(union), flush=True)
+    extra_flux = query(orbit, epoch, union)
+    for case, times in zip(cases, probes, strict=True):
+        rows = np.searchsorted(union, times)
+        for key, item in case["spectra"].items():
+            item["maximum_flux"] = np.maximum(
+                item["maximum_flux"], extra_flux[key][rows].max(axis=0)
+            ).tolist()
+    return dict(
+        name=name,
+        orbit=asdict(orbit),
+        epoch=epoch,
+        seconds=seconds,
+        per_turn=len(dt),
+        native_seconds=monotonic() - start if fresh else None,
+        archive_sha256=digest,
+        offset=OFFSET,
+        cases=cases,
+        normative_export_allowed=False,
+    )
+
+
+def compare_cases(data):
+    name = data["name"]
+    cfg, epoch, seconds = _setup(name)
+    if data["orbit"] != asdict(cfg.orbit) or data["seconds"] != seconds or data["epoch"] != epoch:
+        raise ValueError("Mission mismatch")
+    ids, dt, tail, _ = schedule(cfg.orbit, seconds)
+    ids, designs = designs_for(name, cfg.orbit, seconds, ids, data["archive_sha256"] is None)
+    for (count, balanced), case in zip(designs, data["cases"], strict=True):
+        if (
+            case["count"] != count
+            or case["balanced"] != balanced
+            or case["turns"] != ids[designs[count, balanced]].tolist()
+            or case["rows"] != count * len(dt) + len(tail)
+            or data["per_turn"] != len(dt)
+            or data["offset"] != OFFSET
+            or case["probes"] < len(model._utc_peak_times(seconds, OFFSET))
+        ):
+            raise ValueError("Unexpected selection, weights grid or probe count.")
+    tables = replace(
+        load_normative_shielding_tables(include_hze=False),
+        mission_gl4=LocalMissionGL4.for_config(cfg),
+    )
+    matrix = _read(OUTPUTS / "irene_43_matrix_v3.json", AP9_INDEX)
+    results = []
+    for scale in (2, 1):
+        key = matrix["runs"][name + str(scale)]
+        run = _read(OUTPUTS / f"irene_43_{name}_{scale}_v3.json", key, canonical=True)
+        if scale == 2:
+            _irene(run, name)
+        if (
+            run["orbit"] != data["orbit"]
+            or run["mission"] != asdict(cfg.mission)
+            or run["model"] != model.IreneMissionErbModel.version
+            or run["scale"] != scale
+        ):
+            raise ValueError("Invalid reference")
+        ref = _sources(name, run["spectra"])
+        for case in data["cases"]:
+            stats = compare_spectra(dict(seconds=seconds, spectra=case["spectra"]), ref, tables)
+            results.append(
+                dict(
+                    reference_scale=scale,
+                    reference_sha256=key,
+                    count=case["count"],
+                    balanced=case["balanced"],
+                    **stats,
+                )
+            )
+            print(
+                name,
+                scale,
+                case["count"],
+                case["balanced"],
+                [(k, v["integral_pct"], v["channel_pct"]) for k, v in stats["by_mode"].items()],
+                flush=True,
+            )
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--orbit", nargs="+", choices=ORBITS, default=ORBITS)
+    parser.add_argument("--compare-only", action="store_true")
+    parser.add_argument(
+        "--fresh", action="store_true", help="Recompute 128 turns from the full pool."
+    )
+    args = parser.parse_args()
+    for name in args.orbit:
+        path = args.folder / f"{name}_turns.json"
+        if args.compare_only:
+            data = json.loads(path.read_bytes())
+            signature = data.pop("sha256")
+            if _signature(data) != signature or data["name"] != name:
+                raise ValueError("Incompatible orbit sample")
+            write_new_json_report(
+                args.folder / f"{name}_comparison.json",
+                dict(sha256_of_input=signature, results=compare_cases(data)),
+            )
+            continue
+        if path.exists():
+            raise FileExistsError(path)
+        result = experiment(name, args.fresh)
+        write_new_json_report(path, dict(result, sha256=_signature(result)))
+        print(path, "saved", flush=True)
+
+
+if __name__ == "__main__":
+    main()
