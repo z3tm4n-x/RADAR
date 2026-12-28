@@ -12,7 +12,6 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from math import fsum, isfinite
-from numbers import Real
 from typing import Protocol, runtime_checkable
 
 from radar.core.spectra import Spectrum1D, TransformationStep
@@ -25,15 +24,11 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.shielding.primary_transport import _is_nonnegative
 
 
 def _nonnegative_integral(value: float) -> None:
-    try:
-        invalid = (isinstance(value, bool) or not isinstance(value, Real)
-                   or not isfinite(value) or value < 0)
-    except OverflowError:
-        invalid = True
-    if invalid:
+    if not _is_nonnegative(value):
         raise ValueError("LET integral components must be finite and nonnegative, not bool.")
 
 
@@ -72,15 +67,7 @@ def _edges(values: tuple[float, ...]) -> tuple[float, ...]:
     edges = tuple(values)
     if len(edges) < 2:
         raise ValueError("At least two LET edges are required.")
-    try:
-        invalid = any(
-            isinstance(value, bool) or not isinstance(value, Real)
-            or not isfinite(value) or value < 0
-            for value in edges
-        )
-    except OverflowError:
-        invalid = True
-    if invalid:
+    if not all(map(_is_nonnegative, edges)):
         raise ValueError("LET edges must be finite nonnegative real numbers, not bool.")
     if any(left >= right for left, right in zip(edges, edges[1:])):
         raise ValueError("LET edges must be strictly increasing.")
@@ -244,6 +231,12 @@ def convert_primary_electronic_let(
                 continue
 
             lmin, lmax = min(l0, l1), max(l0, l1)
+            start = bisect_right(edges, lmin) - 1
+            # A whole linear branch in one bin needs no inverse LET roots.
+            # The measure clips energy support, including partially covered end cells.
+            if 0 <= start < len(pieces) and lmax <= edges[start + 1]:
+                pieces[start].append(transport.integral_on_exit(e0, e1))
+                continue
 
             def count_between(left: float, right: float) -> float:
                 lower, upper = max(lmin, left), min(lmax, right)
@@ -265,9 +258,8 @@ def convert_primary_electronic_let(
                 below.append(count_between(lmin, edges[0]))
             if lmax > edges[-1]:
                 above.append(count_between(edges[-1], lmax))
-            start = max(0, bisect_right(edges, lmin) - 1)
             stop = min(len(pieces), bisect_left(edges, lmax))
-            for index in range(start, stop):
+            for index in range(max(0, start), stop):
                 pieces[index].append(count_between(edges[index], edges[index + 1]))
 
     counts = tuple(_sum_integrals(values) for values in pieces)

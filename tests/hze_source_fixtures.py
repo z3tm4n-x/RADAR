@@ -99,7 +99,10 @@ def _config(
 
 @pytest.fixture
 def isolated_orbit(monkeypatch: pytest.MonkeyPatch) -> None:
-    def identity(*, products: tuple[SpectrumProduct, ...], config: CalculationConfig) -> SimpleNamespace:
+    def identity(
+        *, products: tuple[SpectrumProduct, ...], config: CalculationConfig, _joint_access: object = None,
+    ) -> SimpleNamespace:
+        assert _joint_access is None, "An isolated source must not receive joint orbital access."
         del config
         return SimpleNamespace(
             products=products, penetration=SimpleNamespace(model="synthetic_identity_orbit", parameters=()),

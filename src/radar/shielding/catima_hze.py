@@ -227,6 +227,35 @@ class CatimaPrimaryTransport:
     _incident_support: tuple[float, float] | None = field(repr=False)
     normative_export_allowed: bool = field(default=False, init=False)
     _preimage_cache: dict[float, float] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _cell_counts: tuple[float, ...] = field(default=(), init=False, repr=False, compare=False)
+
+    def _incident_energy(self, energy: float, coordinate: float) -> float:
+        """Inverse CSDA map at a strictly interior exit energy."""
+        assert self._incident_support is not None
+        value = self.table.energy_at_range(coordinate + self.thickness_g_cm2)
+        if not self._incident_support[0] <= value <= self._incident_support[1] or value <= energy:
+            raise ValueError("Interior preimage escaped support or erased positive shield loss.")
+        return value
+
+    def _canonical_counts(self) -> tuple[float, ...]:
+        """Project adjacent Al cells using each tabulated range exactly once."""
+        energies = self.table.al_energy
+        if self.exit_support is None:
+            return (0.,) * (len(energies) - 1)
+        assert self._incident_support is not None
+        low, high = self.exit_support
+        left, last = self._incident_support
+        counts = [0.] * (len(energies) - 1)
+        ranges = self.table._al_path.ranges
+        for i in range(bisect_right(energies, low), len(energies)):
+            energy = energies[i]
+            # Use the exact source endpoints instead of round-tripping them.
+            right = last if energy >= high else self._incident_energy(energy, ranges[i])
+            counts[i - 1] = _source_integral(self.source, left, right)
+            if energy >= high:
+                break
+            left = right
+        return tuple(counts)
 
     def integral_on_exit(self, lower: float, upper: float) -> float:
         _finite(lower, "exit lower bound")
@@ -235,6 +264,13 @@ class CatimaPrimaryTransport:
             raise ValueError("Exit bounds must be ordered.")
         if self.exit_support is None:
             return 0.
+        if self._cell_counts:
+            # Reuse the pre-division count, never density * width. A partial cell
+            # still needs the actual inverse map and the original source.
+            edges = self.table.al_energy
+            i = bisect_right(edges, lower) - 1
+            if 0 <= i < len(self._cell_counts) and lower == edges[i] and upper == edges[i + 1]:
+                return self._cell_counts[i]
         lo, hi = max(lower, self.exit_support[0]), min(upper, self.exit_support[1])
         if lo >= hi:
             return 0.
@@ -249,10 +285,7 @@ class CatimaPrimaryTransport:
             if energy == self.exit_support[1]:
                 return self._incident_support[1]
             if energy not in self._preimage_cache:
-                value = self.table.energy_at_range(self.table.range_at_energy(energy) + self.thickness_g_cm2)
-                if not self._incident_support[0] <= value <= self._incident_support[1] or value <= energy:
-                    raise ValueError("Interior preimage escaped support or erased positive shield loss.")
-                self._preimage_cache[energy] = value
+                self._preimage_cache[energy] = self._incident_energy(energy, self.table.range_at_energy(energy))
             return self._preimage_cache[energy]
 
         return _source_integral(self.source, incident(lo), incident(hi))
@@ -307,7 +340,8 @@ def transport_catima_primary(
     if thickness_g_cm2 == 0 and output_edges is not None:
         raise ValueError("Zero shielding preserves the exact source identity; no rebinning.")
     edges = table.al_energy if output_edges is None else output_edges
-    _grid(edges, "output energy edges")
+    if output_edges is not None:
+        _grid(edges, "output energy edges")
     s0, s1 = _source_support(source)
     total = _source_integral(source, s0, s1)
     incident_support: tuple[float, float] | None = None
@@ -341,11 +375,15 @@ def transport_catima_primary(
     provisional = PrimaryTransportLedger(total, supported, 0., 0., 0., outside, unresolved, 0.)
     measure = CatimaPrimaryTransport(source, table, thickness_g_cm2, source, provisional,
                                      exit_support, incident_support)
+    canonical_counts: tuple[float, ...] = ()
     if thickness_g_cm2 == 0:
         represented, below, above = total, 0., 0.
         x, y, bin_edges, basis = source.x, source.y, source.bin_edges, source.ordinate_basis
     else:
-        counts = tuple(measure.integral_on_exit(a, b) for a, b in zip(edges, edges[1:]))
+        if edges == table.al_energy:
+            counts = canonical_counts = measure._canonical_counts()
+        else:
+            counts = tuple(measure.integral_on_exit(a, b) for a, b in zip(edges, edges[1:]))
         represented = fsum(counts)
         below = measure.integral_on_exit(0., edges[0])
         above = (measure.integral_on_exit(edges[-1], max(edges[-1], exit_support[1]))
@@ -388,5 +426,8 @@ def transport_catima_primary(
             ("normative_export_allowed", "false"),
         )),
     )
-    return CatimaPrimaryTransport(source, table, thickness_g_cm2, spectrum, ledger,
-                                  exit_support, incident_support)
+    result = CatimaPrimaryTransport(source, table, thickness_g_cm2, spectrum, ledger,
+                                    exit_support, incident_support)
+    if canonical_counts:
+        object.__setattr__(result, "_cell_counts", canonical_counts)
+    return result

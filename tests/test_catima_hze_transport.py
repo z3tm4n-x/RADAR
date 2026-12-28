@@ -161,6 +161,47 @@ def test_exact_electronic_let_integral_across_three_branches() -> None:
     assert let.ledger.balance_residual == pytest.approx(0., abs=1e-14)
 
 
+@pytest.mark.parametrize("shield", [.01, .1, 1., 3., 10.])
+@pytest.mark.parametrize("binned", [False, True])
+def test_whole_cells_match_direct_preimages_even_with_cropped_display(
+    shield: float, binned: bool,
+) -> None:
+    # Increasing, decreasing, flat and split Si segments, plus partial support.
+    stops = dict(zip(GRID, (500., 1500., 2000., 4000., 1000., 1000., 5000., 1000.), strict=True))
+    native = tuple(replace(row, stopping_electronic_mev_cm2_g=stops[row.energy_mev_per_nucleon])
+                   if row.material_z == 14 else row for row in rows())
+    model = CatimaIonStoppingTable.from_rows(native, right_limit_al=guard(), dataset_ref="synthetic")
+    upstream = _product(
+        x=(.5, 1.5, 3.5, 7., 13.), y=(1., 4., 2., 7., 1e-25),
+        bin_edges=(.2, 1., 2., 5., 10., 18.) if binned else None,
+        ordinate_basis=SpectrumOrdinateBasis.BIN_AVERAGE if binned else SpectrumOrdinateBasis.POINT_SAMPLE,
+    ).spectrum
+    full = transport_catima_primary(upstream, model, shield, source_mass_parameter_u=55.8)
+    cropped = transport_catima_primary(upstream, model, shield, source_mass_parameter_u=55.8,
+                                       output_edges=(1., 2.5, 6.))
+    assert cropped.ledger.represented_integral < full.ledger.represented_integral
+    for left, right in zip(GRID, GRID[1:]):
+        assert full.integral_on_exit(left, right) == cropped.integral_on_exit(left, right)
+    edges = (1., 1.5, 2., 2.5, 3.)
+    fast = convert_primary_electronic_let(full, let_edges=edges, provenance=PROVENANCE)
+    direct = convert_primary_electronic_let(cropped, let_edges=edges, provenance=PROVENANCE)
+    assert fast.ledger == direct.ledger
+    assert fast.spectrum.y == direct.spectrum.y
+
+
+def test_split_cell_uses_source_slope_not_the_output_histogram() -> None:
+    # Al removes 1 MeV/A. Si LET = E on [1, 2]. The incoming density is 2E.
+    native = tuple(replace(row, stopping_electronic_mev_cm2_g=1000.)
+                   if row.material_z == 14 and row.energy_mev_per_nucleon == 1. else row
+                   for row in rows())
+    model = CatimaIonStoppingTable.from_rows(native, right_limit_al=guard(), dataset_ref="synthetic")
+    source = _product(x=(2., 2.5, 3.), y=(4., 5., 6.)).spectrum
+    result = transport_catima_primary(source, model, 1., source_mass_parameter_u=55.8)
+    assert result.integral_on_exit(1., 2.) == pytest.approx(5.)
+    let = convert_primary_electronic_let(result, let_edges=(1., 1.5, 2.), provenance=PROVENANCE)
+    assert let.spectrum.y == pytest.approx((4.5, 5.5), abs=1e-13)
+
+
 def test_bin_average_input_keeps_piecewise_constant_original_measure() -> None:
     upstream = _product(x=(1.5, 4., 8.), y=(1., 3., 2.),
                         bin_edges=(1., 2., 6., 10.),
