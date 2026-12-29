@@ -46,13 +46,17 @@ def test_engineering_grid_keeps_mode_units_and_refines_the_correct_axis(
     path = tmp_path / "engineering.json"
     check.main(["--output", str(path), "--orbit", "GEO", "--erb-model", name])
     if name == "AE8/AP8":
-        assert counts[0] == 48*36 and counts[10] == 96*72
-        assert len(counts) == 20
+        # Circular GEO: four seeds per distinct longitude. The missing
+        # point has two adjacent edges, including the periodic seam.
+        assert counts == [576, *([2] * 6), 1152, *([2] * 6)]
     else:
         assert counts == [1000, 2000]
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert not payload["normative_export_allowed"]
     case = payload["cases"]["GEO"]
+    if name == "AE8/AP8":
+        assert case["runs"]["base"]["metadata"]["radbelt_grid"] == "ring:588"
+        assert case["runs"]["double"]["metadata"]["radbelt_grid"] == "ring:1164"
     assert len(case["comparisons"]) == 4
     assert all(c["below_one_percent"] is None for c in case["comparisons"].values())
     assert case["runs"]["base"]["spectra"]["electron maximum_flux"]["unit"] != (

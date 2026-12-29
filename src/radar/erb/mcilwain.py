@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
-from math import sqrt
+from math import lcm, sqrt
 
 import numpy as np
 from numpy.typing import NDArray
@@ -39,6 +39,7 @@ from radar.erb.irbem import (
     historical_peak_track,
     historical_tracks,
 )
+from radar.erb.map_sampling import longitude_ring, probe_contours
 from radar.erb.model import (
     AE8_AP8_ELECTRON_ENERGIES_MEV,
     AE8_AP8_MAP_DATASET_REFS,
@@ -245,13 +246,13 @@ def _merge_peak(states: list[_State]) -> _State:
 def _probe_maps(
     orbit: OrbitConfig, maps: dict[str, RadbeltAscMap], width: int, rounds: int,
     grid: NDArray[np.float64], initial: tuple[_State, _State], true_anomaly: bool,
-    irbem_sha256: str | None,
-) -> tuple[_State, _State]:
+    irbem_sha256: str | None, seed_track: Track | None,
+) -> tuple[_State, _State, int]:
     # Both peak maps use JC60. AP8MAX uses a different field for the mean only.
     protons, electrons = [initial[0]], [initial[1]]
     split = len(_PROTON_EDGES) - 1
 
-    def evaluate(angles: list[tuple[float, float]]) -> NDArray[np.float64]:
+    def evaluate(angles: list[tuple[float, float]]) -> tuple[Track, NDArray[np.float64]]:
         points = tuple(sample_erb_orbit_point(
             perigee_km=orbit.perigee_altitude_km, apogee_km=orbit.apogee_altitude_km,
             inclination_deg=orbit.inclination_deg, argument_of_perigee_deg=orbit.argument_of_perigee_deg,
@@ -266,10 +267,14 @@ def _probe_maps(
                                      proton=True, local=local[:, :split]))
         electrons.append(_evaluate_map(maps["AE8MAX"], track, _ELECTRON_EDGES,
                                        proton=False, local=local[:, split:]))
-        return local
+        return track, local
 
-    probe_periodic_peaks(grid, width, rounds, evaluate)
-    return _merge_peak(protons), _merge_peak(electrons)
+    probe_periodic_peaks(grid, width, rounds, lambda angles: evaluate(angles)[1])
+    extra = 0
+    if seed_track is not None:
+        for key in ("AP8MIN", "AE8MAX"):
+            extra += probe_contours(seed_track, width, maps[key], lambda angles: evaluate(angles)[0])
+    return _merge_peak(protons), _merge_peak(electrons), extra
 
 
 def _map_diagnostics(
@@ -366,9 +371,10 @@ class McIlwainAe8Ap8ErbModel:
     solar_activity: MissionSolarActivity | None = None
     peak_rounds: int = 0
     true_anomaly: bool = False
+    adaptive_sampling: bool = False
 
     model = "ae8_ap8_mcilwain"
-    version = "ae8_ap8_radbelt_mcilwain_v5"
+    version = "ae8_ap8_radbelt_mcilwain_v6"
     document = AE8_AP8_RADBELT_DOCUMENT
 
     def __post_init__(self) -> None:
@@ -376,6 +382,8 @@ class McIlwainAe8Ap8ErbModel:
             raise ValueError("Expected 0 to 16 peak refinement rounds.")
         if type(self.true_anomaly) is not bool:
             raise ValueError("Expected a boolean anomaly-grid choice.")
+        if type(self.adaptive_sampling) is not bool:
+            raise ValueError("Expected a boolean adaptive sampling choice.")
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -386,15 +394,32 @@ class McIlwainAe8Ap8ErbModel:
 
     def calculate(self, model_input: ErbModelInput) -> ErbModelResult:
         orbit = model_input.config.orbit
-        orbit_grid = sample_erb_orbit_grid(
-            perigee_km=orbit.perigee_altitude_km, apogee_km=orbit.apogee_altitude_km,
-            inclination_deg=orbit.inclination_deg, argument_of_perigee_deg=orbit.argument_of_perigee_deg,
-            anomaly_samples=self.anomaly_samples, node_samples=self.node_samples,
-            true_anomaly=self.true_anomaly,
-        )
-        samples = orbit_grid.samples
-        weights = (np.tile(orbit_grid.phase_weights, self.node_samples) / self.node_samples
-                   if orbit_grid.phase_weights else None)
+        maps = load_ae8_ap8_radbelt_maps()
+        ring = (self.adaptive_sampling and orbit.inclination_deg in (0., 180.)
+                and orbit.perigee_altitude_km == orbit.apogee_altitude_km)
+        if ring:
+            if min(self.anomaly_samples, self.node_samples) < 1:
+                raise ValueError("Expected positive phase and node counts.")
+            # The standard 4:3 grid has this many distinct longitudes. Bound
+            # custom coprime counts to avoid a quadratic growth in ring size.
+            sectors = min(lcm(self.anomaly_samples, self.node_samples),
+                          3 * max(self.anomaly_samples, self.node_samples))
+            (jc60, gsfc), weights = longitude_ring(
+                orbit.perigee_altitude_km, sectors, maps, historical_tracks,
+            )
+            size = len(weights)
+        else:
+            orbit_grid = sample_erb_orbit_grid(
+                perigee_km=orbit.perigee_altitude_km, apogee_km=orbit.apogee_altitude_km,
+                inclination_deg=orbit.inclination_deg,
+                argument_of_perigee_deg=orbit.argument_of_perigee_deg,
+                anomaly_samples=self.anomaly_samples, node_samples=self.node_samples,
+                true_anomaly=self.true_anomaly,
+            )
+            size = len(orbit_grid.samples)
+            weights = (np.tile(orbit_grid.phase_weights, self.node_samples) / self.node_samples
+                       if orbit_grid.phase_weights else None)
+            jc60, gsfc = historical_tracks(orbit_grid.samples)
         solar = _erb_solar_activity(
             model_input=model_input, configured=self.solar_activity, reference_start_year_override=None,
         )
@@ -402,15 +427,15 @@ class McIlwainAe8Ap8ErbModel:
             mission=model_input.config.mission, reference_start_year=solar.reference_start_year,
             solar_activity=solar,
         )
-        jc60, gsfc = historical_tracks(samples)
         if jc60.irbem_sha256 != gsfc.irbem_sha256:
             raise ValueError("Inconsistent IRBEM binaries for historical fields.")
-        if len(jc60.shell) != len(samples) or len(gsfc.shell) != len(samples):
+        if len(jc60.shell) != size or len(gsfc.shell) != size:
             raise ValueError("Historical tracks must cover the original orbit grid.")
         common = (
-            ("radbelt_grid", f"{self.anomaly_samples}x{self.node_samples}"),
-            ("radbelt_anomaly_grid", "true" if weights is not None else "mean"),
-            ("radbelt_sampling_policy", "kepler_periodic_v1" if self.true_anomaly
+            ("radbelt_grid", f"ring:{size}" if ring else f"{self.anomaly_samples}x{self.node_samples}"),
+            ("radbelt_anomaly_grid", "longitude" if ring else "true" if weights is not None else "mean"),
+            ("radbelt_sampling_policy", "adaptive_longitude_v1" if ring else
+             "kepler_periodic_v1" if self.true_anomaly
              else "mean_anomaly_periodic_v1"),
             ("radbelt_coordinate_solver", "spacepy_irbem_mcilwain_lm"),
             ("radbelt_spacepy_version", SPACEPY_VERSION),
@@ -429,8 +454,9 @@ class McIlwainAe8Ap8ErbModel:
             ("solar_mode", "ost"),
             ("solar_fraction_max", f"{weight:.12g}"),
             ("peak_state", "AP8MIN,AE8MAX"),
-            ("radbelt_mean_denominator", "1" if weights is not None else str(len(samples))),
-            ("radbelt_mean_weighting", "kepler_cell_time_over_full_grid" if weights is not None
+            ("radbelt_mean_denominator", "1" if weights is not None else str(size)),
+            ("radbelt_mean_weighting", "periodic_arc_length" if ring else
+             "kepler_cell_time_over_full_grid" if weights is not None
              else "known_contributions_over_full_grid"),
             *common, *solar.metadata,
         ]
@@ -440,25 +466,26 @@ class McIlwainAe8Ap8ErbModel:
                 (f"{label}_missing_traces", str(int(np.isnan(track.shell).sum()))),
                 (f"{label}_below_ratio_floor", str(int((track.ratio < 1).sum()))),
             ))
-        maps = load_ae8_ap8_radbelt_maps()
         products = []
         integrals = []
         split = len(_PROTON_EDGES) - 1
-        grid = (np.empty((len(samples), split + len(_ELECTRON_EDGES) - 1))
-                if self.peak_rounds else None)
+        grid = (np.empty((size, split + len(_ELECTRON_EDGES) - 1))
+                if self.peak_rounds and not ring else None)
         p_min = _evaluate_map(maps["AP8MIN"], jc60, _PROTON_EDGES, proton=True,
                               local=None if grid is None else grid[:, :split], weights=weights)
         e_max = _evaluate_map(maps["AE8MAX"], jc60, _ELECTRON_EDGES, proton=False,
                               local=None if grid is None else grid[:, split:], weights=weights)
         p_peak, e_peak = p_min, e_max
         if grid is not None:
-            p_peak, e_peak = _probe_maps(
+            p_peak, e_peak, extra = _probe_maps(
                 orbit, maps, self.anomaly_samples, self.peak_rounds, grid, (p_min, e_max),
                 weights is not None, jc60.irbem_sha256,
+                jc60 if self.adaptive_sampling else None,
             )
             metadata.extend((
                 ("radbelt_peak_rounds", str(self.peak_rounds)),
-                ("radbelt_peak_extra_samples", str(len(p_peak.valid) - len(samples))),
+                ("radbelt_peak_extra_samples", str(len(p_peak.valid) - size)),
+                ("radbelt_contour_probes", str(extra)),
             ))
         for particle, edges, prefix, low, high, peak_state in (
             (Particle.PROTON, _PROTON_EDGES, "AP8", p_min,
@@ -494,9 +521,12 @@ class McIlwainAe8Ap8ErbModel:
         needed = [item for w, item in ((1 - weight, minimum), (weight, maximum)) if w > 0]
         mean_meta, mean_reasons = _coverage(needed, weights)
         peak_meta, peak_reasons = _coverage([peak], peak=True)
-        if self.peak_rounds:
+        if dict(common).get("radbelt_anomaly_grid") == "longitude":
+            peak_meta += (("radbelt_peak_rule", "adaptive_longitude_v1"),)
+        elif self.peak_rounds:
             peak_meta += (
-                ("radbelt_peak_rule", "periodic_local_maxima_5x5_plus_wide_v2"),
+                ("radbelt_peak_rule", "periodic_plus_shared_contours_v3" if self.adaptive_sampling
+                 else "periodic_local_maxima_5x5_plus_wide_v2"),
                 ("radbelt_peak_rounds", str(self.peak_rounds)),
                 ("radbelt_peak_extra_samples", str(len(peak_state.valid) - len(low.valid))),
             )

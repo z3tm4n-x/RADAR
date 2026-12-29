@@ -351,7 +351,7 @@ def source_model_instances_for_config(
         if config.source_model_selection.erb_model_family is SourceModelFamily.AE8_AP8_MCILWAIN:
             phases, nodes = engineering_grid(config.orbit)
             erb_kwargs.update(anomaly_samples=phases, node_samples=nodes,
-                              true_anomaly=True, peak_rounds=9)
+                              true_anomaly=True, peak_rounds=9, adaptive_sampling=True)
         if config.ost_erb_longitude_deg is not None:
             erb_kwargs["trajectory"] = ErbTimeTrack(
                 config.ost_erb_longitude_deg, config.ost_erb_steps_per_orbit,

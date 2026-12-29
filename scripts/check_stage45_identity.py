@@ -241,7 +241,7 @@ def _historical(row: Row) -> Spectrum1D:
         product_kind=kind,
         mission_seconds=SECONDS,
         model=f"ae8_ap8_mcilwain:{particle.value}:{kind.value}",
-        version=mcilwain.McIlwainAe8Ap8ErbModel.version,
+        version=erb.ARCHIVE_MAP_VERSION,
         document_refs=(mcilwain.McIlwainAe8Ap8ErbModel.document, AE8_AP8_FIELDS_DOCUMENT),
         dataset_refs=(*AE8_AP8_MAP_DATASET_REFS[particle], ERB_WOLF_DATASET_REF),
         transformation_name="ae8_ap8_orbit_spectrum",

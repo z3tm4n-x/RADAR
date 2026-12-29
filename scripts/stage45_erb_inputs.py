@@ -19,6 +19,8 @@ from scripts.check_irene_mean_al import SECONDS, _sources
 from scripts.stage4_secondary_batch_operator import Row, digest
 
 OUTPUTS = Path(__file__).resolve().parents[1] / "outputs"
+# The pinned 4.3 archive predates adaptive longitude and contour sampling.
+ARCHIVE_MAP_VERSION = "ae8_ap8_radbelt_mcilwain_v5"
 AP8_INDEX = "3d622ec780bc27d878d41bfbcd8942a23beccd373b0a0b0c64c42aae423f6d3e"
 AP9_INDEX = "b5a65598359aacc2244e353f2b2002bbf37d3d5b766a467c7dddf783f8df69f8"
 ORBITS = ("LEO", "GEO", "HEO")
@@ -106,7 +108,7 @@ def refined_runs(folder: Path = OUTPUTS) -> dict[tuple[str, str], Row]:
         )
         if (
             old["schema"] != "radar.stage4.engineering_erb_sampling.v1"
-            or case["version"] != mcilwain.McIlwainAe8Ap8ErbModel.version
+            or case["version"] != ARCHIVE_MAP_VERSION
             or case["profile"] != PROFILE.value
             or case["kp"] != cfg.kp
             or case["orbit"] != current["orbit"]
@@ -146,7 +148,7 @@ def load_rows(folder: Path = OUTPUTS) -> list[Row]:
                     xy_sha256=digest((x, y)),
                     incident_unit=spec["unit"],
                     time_factor="none",
-                    version=mcilwain.McIlwainAe8Ap8ErbModel.version if binned else run["model"],
+                    version=ARCHIVE_MAP_VERSION if binned else run["model"],
                     provenance=dict(
                         index_sha256=AP8_INDEX if binned else AP9_INDEX,
                         sampling="double" if binned else "scale=2",

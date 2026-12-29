@@ -383,7 +383,7 @@ def _check_case(alt, inc, years, p10, p_band, e_band, retained):
         assert peak.mission_duration_s is None
         assert mean.y @ np.diff(integral.energies_mev) == pytest.approx(band, rel=1e-10)
         np.testing.assert_allclose(fluence.y, np.array(mean.y) * years * ERB_SECONDS_PER_YEAR)
-        assert mean.model_reference.version == "ae8_ap8_radbelt_mcilwain_v5"
+        assert mean.model_reference.version == "ae8_ap8_radbelt_mcilwain_v6"
 
 
 def _check_low_l_orbit():

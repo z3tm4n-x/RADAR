@@ -60,6 +60,13 @@ def observe():
     """Keep actual incident products for a 0 Al test, never replace solver outputs."""
     inputs, tracks = {}, []
     historical = mcilwain.historical_tracks
+    ring = mcilwain.longitude_ring
+
+    def trace_ring(*args, **kwargs):
+        pair, weights = ring(*args, **kwargs)
+        # Replace first-batch counts with the entire merged longitude mesh.
+        tracks[:] = [track_stats(t) for t in pair]
+        return pair, weights
 
     def trace(*args, **kwargs):
         pair = historical(*args, **kwargs)
@@ -80,6 +87,7 @@ def observe():
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(mcilwain, "historical_tracks", trace))
+        stack.enter_context(patch.object(mcilwain, "longitude_ring", trace_ring))
         for name in ("sep", "gcr", "erb"):
             method = getattr(MissionPipelines, name)
             stack.enter_context(patch.object(MissionPipelines, name, capture(method, name)))

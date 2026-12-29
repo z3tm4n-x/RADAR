@@ -74,7 +74,7 @@ def reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         case = dict(
             **common,
             profile=PROFILE.value,
-            version=mcilwain.McIlwainAe8Ap8ErbModel.version,
+            version=erb.ARCHIVE_MAP_VERSION,
             kp=3,
             runs={"double": {"spectra": bins}},
         )
