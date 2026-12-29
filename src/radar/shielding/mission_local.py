@@ -21,6 +21,7 @@ from radar.data.integrity import validate_normative_resource_integrity
 from radar.local_cache import cache_directory, entry
 from radar.erb.irene import AP9_MEV
 from radar.erb.mcilwain import _PROTON_EDGES
+from radar.gcr.cutoff_grid import CutoffGrid
 from radar.gcr.event_grid import build_ost_event_grid_plan
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.mission_gl4 import MissionGL4, RESOURCES, _Response
@@ -45,9 +46,12 @@ def _axes(config: CalculationConfig) -> dict[str, Grid]:
         grids = mission_grids(level, full_protons=True)
         plan = build_ost_event_grid_plan(
             base_grid=grids.gcr_proton, symbols=("H",), solar_activity=solar,
+            cutoff_grid=CutoffGrid(config.orbit, config.kp) if level == 2 else None,
         )
         axes[f"gcr{level}"] = plan.ions[0].energy_grid_mev_per_nucleon
         axes[f"sep{level}"] = grids.sep_proton
+    # Keep the common panel partition nested without a second cutoff search.
+    axes["gcr4"] = tuple(sorted(set(axes["gcr4"]).union(axes["gcr2"])))
     return axes
 
 

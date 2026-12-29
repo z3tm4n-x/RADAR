@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -70,10 +71,10 @@ def test_month_blocks_match_the_scalar_calendar(
         # A tiny NEK contribution can disappear when added to a large main flux.
         # Compare components directly, not by subtracting rounded totals.
         ions = [month.ions[j] for month in expected]
-        np.testing.assert_array_equal(
-            monthly._main_rates(solar, first, params[first.symbol]), [i.main.y for i in ions]
-        )
-        np.testing.assert_array_equal(monthly._nek_rates(solar, first), [i.nek.y for i in ions])
+        args = solar, first.total.x, params[first.symbol]
+        for launch in (first, None):
+            np.testing.assert_array_equal(monthly._main_rates(*args, launch), [i.main.y for i in ions])
+            np.testing.assert_array_equal(monthly._nek_rates(*args, launch), [i.nek.y for i in ions])
         if first.symbol in akl:
             rows, _ = monthly._akl_rates(solar, first, akl[first.symbol])
             assert rows == tuple(i.akl.y for i in ions)
@@ -103,6 +104,15 @@ def test_month_blocks_match_the_scalar_calendar(
             )
 
 
+def test_nek_pilot_does_not_require_the_launch_wolf_number_to_repeat() -> None:
+    months = tuple(SimpleNamespace(wolf_number=w) for w in (30., 50., 50.))
+    ion = get_ost_gcr_ion_parameters()["H"]
+    y = monthly._nek_rates(SimpleNamespace(months=months), (1., 2.), ion)
+    assert y.shape == (3, 2)
+    assert (y[0] < y[1]).all()
+    np.testing.assert_array_equal(y[1], y[2])
+
+
 def test_zero_normalization_still_checks_lagged_wolf_after_launch() -> None:
     mission = MissionConfig(launch_year=2026, lifetime_years=5)
     level = mission.solar_activity_level
@@ -115,4 +125,4 @@ def test_zero_normalization_still_checks_lagged_wolf_after_launch() -> None:
     assert get_ost_gcr_ion_parameters()["Po"].c == 0.0
     first = model._source_spectra_for_month(solar, 0).ions[0]
     with pytest.raises(ValueError, match="lagged Wolf"):
-        monthly._main_rates(solar, first, get_ost_gcr_ion_parameters()["Po"])
+        monthly._main_rates(solar, first.total.x, get_ost_gcr_ion_parameters()["Po"], first)

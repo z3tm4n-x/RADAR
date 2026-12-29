@@ -1,18 +1,19 @@
 """Bounded opt-in per-ion grids for the declared annual-step GCR timeline.
 
-Plans only insert verified annual-lag brackets. The source formulae, mission
+Plans insert annual-lag brackets before optional cutoff refinement. The source formulae, mission
 timeline and default grids remain unchanged. Discovery is cached by literal
 A/Z and energy bounds within a mission plan, never repeated for every month.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from math import isfinite
 from typing import Final
 
 from radar.core.spectra import TransformationStep
+from radar.gcr.cutoff_grid import CutoffGrid
 from radar.gcr.lag_boundaries import (
     OstLagBoundarySearch, augment_energy_grid_with_lag_boundaries, find_ost_lag_boundaries,
 )
@@ -87,11 +88,12 @@ def validate_event_grid_inputs(
 def build_ost_event_grid_plan(
     *, base_grid: tuple[float, ...], symbols: tuple[str, ...], solar_activity: MissionSolarActivity,
     proton_energy_grid_mev: tuple[float, ...] | None = None,
+    cutoff_grid: CutoffGrid | None = None,
 ) -> OstEventGridPlan:
-    """Prepare every ion before evaluating any monthly source ordinates.
+    """Reserve every ion's lag brackets before probing the monthly cutoff.
 
     Hard budgets bound discovery and the later number of ion/energy/month
-    source points. Exhaustion raises; no truncated roster or partial plan is
+    output source points. Exhaustion raises; no truncated roster or partial plan is
     returned. A subset remains a diagnostic subset under the model's existing
     whole-roster contract, applied only after assembling all requested ions.
     """
@@ -158,4 +160,40 @@ def build_ost_event_grid_plan(
         ))
         ions.append(OstIonEventGrid(parameter.symbol, nodes, trace))
     unique_ratios = len({p.mass_to_charge for p in parameters})
-    return OstEventGridPlan(tuple(ions), unique_ratios, evaluations, candidates, source_points)
+    plan = OstEventGridPlan(tuple(ions), unique_ratios, evaluations, candidates, source_points)
+    if cutoff_grid is None:
+        return plan
+    return _with_cutoff(plan, cutoff_grid, solar_activity)
+
+
+def _with_cutoff(
+    plan: OstEventGridPlan, cutoff_grid: CutoffGrid, solar: MissionSolarActivity,
+) -> OstEventGridPlan:
+    """Reserve every original node first; the choice must not depend on ion order."""
+    params = get_ost_gcr_ion_parameters()
+    for compact in (False, True):
+        grids = [
+            cutoff_grid.refine(params[ion.symbol], ion.energy_grid_mev_per_nucleon, solar,
+                               compact=compact)
+            for ion in plan.ions
+        ]
+        points = sum(map(len, grids)) * solar.mission_month_count
+        if (points <= MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS
+                and max(map(len, grids)) <= MAX_EVENT_GRID_NODES_PER_ION):
+            break
+    else:
+        raise ValueError("GCR cutoff refinement exceeds the mission grid budget.")
+
+    ions = []
+    for ion, nodes in zip(plan.ions, grids, strict=True):
+        fields = dict(ion.transformation.parameters)
+        fields.update(
+            final_node_count=str(len(nodes)),
+            cutoff_policy="monthly_access_cosine_v1",
+            cutoff_compact=str(compact and ion.symbol != "H").lower(),
+            cutoff_inserted_node_count=str(len(nodes) - len(ion.energy_grid_mev_per_nucleon)),
+            cutoff_final_grid_sha256=grid_sha256(nodes),
+        )
+        trace = replace(ion.transformation, parameters=tuple(fields.items()))
+        ions.append(OstIonEventGrid(ion.symbol, nodes, trace))
+    return replace(plan, ions=tuple(ions), source_point_evaluations=points)

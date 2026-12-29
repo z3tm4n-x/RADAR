@@ -41,6 +41,7 @@ from radar.gcr.components import (
     OstGcrSolarState,
     ost_gcr_delay_months,
 )
+from radar.gcr.cutoff_grid import CutoffGrid
 from radar.gcr.event_grid import OstEventGridPlan, build_ost_event_grid_plan, validate_event_grid_inputs
 from radar.gcr.kinematics import gcr_rigidity_gv_from_mev_per_nucleon
 from radar.gcr.monthly import (
@@ -767,6 +768,7 @@ class OstGcrModel:
     version: str = OST_GCR_SOURCE_VERSION
     lag_boundary_grid: bool = False
     proton_energy_grid_mev: tuple[float, ...] | None = None
+    cutoff_grid: CutoffGrid | None = None
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -784,6 +786,8 @@ class OstGcrModel:
         _ = self.metadata
         if type(self.lag_boundary_grid) is not bool:
             raise ValueError("GCR lag_boundary_grid must be an explicit bool.")
+        if self.cutoff_grid is not None and not self.lag_boundary_grid:
+            raise ValueError("Cutoff refinement requires the annual lag brackets.")
         if self.lag_boundary_grid:
             validate_event_grid_inputs(
                 self.energy_grid_mev_per_nucleon, self.symbols,
@@ -805,6 +809,7 @@ class OstGcrModel:
             base_grid=self.energy_grid_mev_per_nucleon, symbols=self.symbols,
             solar_activity=solar_activity,
             proton_energy_grid_mev=self.proton_energy_grid_mev,
+            cutoff_grid=self.cutoff_grid,
         )
 
     def _source_spectra_for_month(

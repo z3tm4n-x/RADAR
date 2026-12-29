@@ -12,6 +12,7 @@ from radar.core.profiles import MethodologyProfile
 from radar.core.project import CalculationConfig, MethodologyConfig, MissionConfig, OrbitConfig
 from radar.erb.irene import IreneMissionErbModel
 from radar.erb.mcilwain import McIlwainAe8Ap8ErbModel
+from radar.gcr.cutoff_grid import CutoffGrid
 from radar.gcr.model import OstGcrModel
 from radar.gcr.penetration import apply_ost_geomagnetic_penetration_to_gcr_products
 from radar.pipelines.execution import JointSources, build_pipeline_source_models, resolve_mission
@@ -22,12 +23,13 @@ from radar.pipelines.sep_source_products import (
 from radar.shielding import mission_local as local
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.mission_native import LIB, Responses
-from radar.shielding.mission_grids import mission_grids, proton_windows
+from radar.shielding.mission_grids import mission_grids, mission_source_models, proton_windows
 from radar.sep.model import OstSepModel
 from radar.shielding.resources import (
     load_normative_proton_al_range_table,
     load_normative_secondary_proton_kernel,
 )
+from radar.solar_activity.model import build_calculation_solar_activity
 
 
 def config(*, irene: bool = False) -> CalculationConfig:
@@ -90,6 +92,26 @@ def test_local_recipe_uses_actual_epoch_and_checked_refinements() -> None:
         assert isinstance(model, OstGcrModel) and model.lag_boundary_grid
     with pytest.raises(ValueError, match="grids"):
         build_pipeline_source_models(cfg, sep_energy_grid_mev=(1.0, 2.0))
+
+
+def test_local_gl4_matches_orbital_proton_axis_and_keeps_archived_grid() -> None:
+    cfg = replace(config(), orbit=OrbitConfig.circular(1600., 0.), kp=5)
+    solar = build_calculation_solar_activity(cfg)
+    axes = local._axes(cfg)
+    working = mission_source_models(cfg)[1]
+    control = mission_source_models(cfg, level=4)[1]
+    archived = mission_source_models(cfg, full_protons=False)[1]
+    assert working.cutoff_grid == CutoffGrid(cfg.orbit, cfg.kp)
+    assert control.cutoff_grid is archived.cutoff_grid is None
+    assert archived.proton_energy_grid_mev is None
+
+    def hydrogen_axis(model: OstGcrModel) -> tuple[float, ...]:
+        plan = replace(model, symbols=("H",))._prepare_event_grid(solar)
+        assert plan is not None
+        return plan.ions[0].energy_grid_mev_per_nucleon
+
+    assert axes["gcr2"] == hydrogen_axis(working)
+    assert axes["gcr4"] == tuple(sorted(set(hydrogen_axis(control)).union(axes["gcr2"])))
 
 
 def test_missing_native_does_not_fall_back_to_centers(

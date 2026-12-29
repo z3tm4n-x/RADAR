@@ -106,12 +106,17 @@ def compare(working, refined):
                             for e, v, w in zip(cuts[:-1], *tails, strict=True)])
 
 
-def gcr_protons(case):
+def gcr_protons(case, *, include_refined=True):
     cfg = case.expected()
     solar = build_calculation_solar_activity(cfg)
     result = {}
-    for level in (2, 4):
+    for level in ((2, 4) if include_refined else (2,)):
         model = replace(mission_source_models(cfg, level=level)[1], symbols=("H",))
+        if level == 4:
+            # Same union as LocalMissionGL4._axes: retain the actual cutoff nodes.
+            working = result[2, Kind.MAXIMUM_FLUX].x
+            union = tuple(sorted(set(model.proton_energy_grid_mev).union(working)))
+            model = replace(model, proton_energy_grid_mev=union)
         raw = model.calculate(GcrModelInput(cfg.mission, solar)).products
         flux = apply_ost_geomagnetic_penetration_to_gcr_products(config=cfg, products=raw)
         for kind in (Kind.MAXIMUM_FLUX, Kind.MISSION_FLUENCE):
@@ -135,11 +140,11 @@ def refined_backend(tables):
 
 
 def run(orbits):
-    tables = transport(Case("EQ350", "8", "cumulative"))
-    backends = (tables, refined_backend(tables))
     rows = []
     for orbit in orbits:
         case = Case(orbit, "8", "cumulative")
+        tables = transport(case)
+        backends = (tables, refined_backend(tables))
         for source, inputs, fn, peak in (
             ("sep", solar_protons, calculate_sep_proton_shielding_spectrum, Kind.PEAK_FLUX),
             ("gcr", gcr_protons, calculate_gcr_proton_shielding_spectrum, Kind.MAXIMUM_FLUX),

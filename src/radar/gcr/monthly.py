@@ -77,10 +77,10 @@ def lagged_wolves(
 
 def _main_rates(
     solar: MissionSolarActivity,
-    first: GcrIonSourceSpectra,
+    grid: tuple[float, ...],
     ion: GcrIonParameters,
+    first: GcrIonSourceSpectra | None = None,
 ) -> NDArray[np.float64]:
-    grid = first.total.x
     lagged = lagged_wolves(solar, grid, ion.mass_to_charge)
     if ion.c == 0.0:
         return np.zeros_like(lagged)
@@ -113,7 +113,7 @@ def _main_rates(
             values = np.array(
                 [
                     first.main.y[j]
-                    if rows[0] == 0 and lagged[0, j] == wolf
+                    if first is not None and rows[0] == 0 and lagged[0, j] == wolf
                     else main_gcr_directional_m2_gev_to_omnidirectional_cm2_mev(
                         terms[j].directional_flux(r0_gv, drift_m)
                     )
@@ -124,16 +124,27 @@ def _main_rates(
     return rates
 
 
-def _nek_rates(solar: MissionSolarActivity, first: GcrIonSourceSpectra) -> NDArray[np.float64]:
-    nek = {solar.months[0].wolf_number: first.nek.y}
-    for point in solar.months[1:]:
+def _nek_rates(
+    solar: MissionSolarActivity, grid: tuple[float, ...], ion: GcrIonParameters,
+    first: GcrIonSourceSpectra | None = None,
+) -> NDArray[np.float64]:
+    nek = {solar.months[0].wolf_number: first.nek.y} if first is not None else {}
+    for point in solar.months:
         if point.wolf_number not in nek:
             nek[point.wolf_number] = _nek_values(
-                energy_grid_mev_per_nucleon=first.total.x,
-                z=first.z,
+                energy_grid_mev_per_nucleon=grid,
+                z=ion.z,
                 wolf_number=point.wolf_number,
             )
     return np.asarray([nek[point.wolf_number] for point in solar.months])
+
+
+def charged_rates(
+    solar: MissionSolarActivity, grid: tuple[float, ...], ion: GcrIonParameters,
+    first: GcrIonSourceSpectra | None = None,
+) -> NDArray[np.float64]:
+    """Main + NEK for one charge branch. Reuse launch values when available."""
+    return _main_rates(solar, grid, ion, first) + _nek_rates(solar, grid, ion, first)
 
 
 def _akl_rates(
@@ -176,7 +187,7 @@ def ost_monthly_products(
 ) -> tuple[SpectrumProduct, ...]:
     """Keep separate charges for orbital access; sum simultaneous rates outside."""
     ion = get_ost_gcr_ion_parameters()[first.symbol]
-    charged = _main_rates(solar, first, ion) + _nek_rates(solar, first)
+    charged = charged_rates(solar, first.total.x, ion, first)
     if not np.all(np.isfinite(charged)) or np.any(charged < 0):
         raise ValueError(f"Invalid monthly GCR rates for {first.symbol}.")
     akl = get_ost_akl_parameters().get(first.symbol)

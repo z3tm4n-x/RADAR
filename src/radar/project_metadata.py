@@ -7,13 +7,15 @@ from radar.version import __version__
 PROJECT_SCHEMA_VERSION: Final[str] = "1.2"
 PROJECT_PROGRAM_NAME: Final[str] = "RADAR"
 # Bump when numerical semantics change, even within a package release.
-CALCULATION_ALGORITHM_ID: Final[str] = "radar.spectra.100gev.union.exit-junction.v5"
+CALCULATION_ALGORITHM_ID: Final[str] = "radar.spectra.100gev.union.gcr-cutoff.v6"
 
 
 def algorithm_for_version(version: str) -> str:
     """Keep the original algorithm and checksum when reading an earlier run."""
     if version == __version__:
         return CALCULATION_ALGORITHM_ID
+    if version == "0.2.4":
+        return "radar.spectra.100gev.union.exit-junction.v5"
     if version == "0.2.3":
         return "radar.spectra.100gev.union.let-edges.v4"
     if version == "0.2.2":

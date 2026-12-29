@@ -26,7 +26,7 @@ def sources(outputs: Path, orbit: str):
     folder = outputs / "validation"
     case = Case(orbit, "8", "cumulative")
     solar = solar_protons(case)
-    cosmic = gcr_protons(case)
+    cosmic = gcr_protons(case, include_refined=False)
     maps, _ = belts.maps_pair(folder / "map410_v6b", orbit)
     fast, _ = belts.fast_results(folder / "s410_v1", orbit)
     for mode, kind in belts.PRODUCTS.items():
@@ -134,16 +134,15 @@ def run(outputs, target, orbits, cache=None):
         if digest(folder / name / "manifest.json") != pin:
             raise ValueError(f"{name}: wrong validation matrix")
     target.mkdir(exist_ok=False)
-    tables = transport(Case("GEO", "8", "cumulative", depths=AL))
-    sums = []
+    sums, comparisons = [], []
     with local_cache(cache or target / "cache"):
         for orbit in orbits:
+            tables = transport(Case(orbit, "8", "cumulative", depths=AL))
             sums.extend(audit(orbit, outputs, tables, target))
+            comparisons.extend(compare_belts(outputs, tables, target, [orbit]))
             print(orbit, len(sums), flush=True)
         store_csv(target / "sums.csv", sums)
-        store_csv(
-            target / "belt_comparison.csv", list(compare_belts(outputs, tables, target, orbits))
-        )
+        store_csv(target / "belt_comparison.csv", comparisons)
 
 
 if __name__ == "__main__":

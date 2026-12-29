@@ -6,7 +6,20 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scripts.check_proton_shape410 import compare
+from radar.core.types import RadiationProductKind
+from radar.shielding.mission_local import _axes
+from scripts.check_proton_shape410 import compare, gcr_protons
+from scripts.stage410_plan import Case
+
+
+def test_current_and_doubled_hydrogen_use_the_same_nested_axes_as_gl4():
+    case = Case("GEO", "8", "cumulative", year=2009, years=1)
+    spectra = gcr_protons(case)
+    axes = _axes(case.expected())
+    for kind in (RadiationProductKind.MAXIMUM_FLUX, RadiationProductKind.MISSION_FLUENCE):
+        for level in (2, 4):
+            assert spectra[level, kind].x == axes[f"gcr{level}"]
+        compare(spectra[2, kind], spectra[4, kind])
 
 
 def _curve(x, y, edges=None):

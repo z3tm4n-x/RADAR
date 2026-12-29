@@ -23,6 +23,7 @@ from radar.core.project import CalculationConfig
 from radar.erb.irene import AP9_MEV, IreneMissionErbModel
 from radar.erb.mcilwain import _PROTON_EDGES, McIlwainAe8Ap8ErbModel, engineering_grid
 from radar.erb.model import ErbModelProtocol
+from radar.gcr.cutoff_grid import CutoffGrid
 from radar.gcr.model import OstGcrModel
 from radar.model_registry import source_model_instances_for_pipeline_config
 from radar.sep.model import OstSepModel
@@ -141,4 +142,5 @@ def mission_source_models(
     return sep, replace(
         gcr, lag_boundary_grid=True,
         proton_energy_grid_mev=grids.gcr_proton if full_protons else None,
+        cutoff_grid=CutoffGrid(config.orbit, config.kp) if full_protons and level == 2 else None,
     ), erb
