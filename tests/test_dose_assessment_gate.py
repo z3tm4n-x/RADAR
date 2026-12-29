@@ -129,7 +129,10 @@ def test_invalid_proton_input_never_produces_a_partial_total(case: str, reason: 
     elif case == "wrong_mission":
         protons[0] = (_T, replace(p, spectrum=replace(p.spectrum, mission_duration_s=2*_DURATION)))
     else:
-        protons[0] = (_T, replace(p, spectrum=replace(p.spectrum, bin_edges=(0.01, 2., 3.))))
+        from math import nextafter
+
+        edge = nextafter(support.load_normative_proton_si_let_table().energy_mev[0], 0.)
+        protons[0] = (_T, replace(p, spectrum=replace(p.spectrum, bin_edges=(edge, 2., 3.))))
     _refused(_run(protons, electrons), reason)
 
 

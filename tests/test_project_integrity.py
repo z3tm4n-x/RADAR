@@ -104,6 +104,7 @@ def test_legacy_replay_is_a_new_result_not_a_relabelled_copy(tmp_path, monkeypat
     ("0.2.0", "radar.spectra.100gev.union.ap9-boundary.v1"),
     ("0.2.1", "radar.spectra.100gev.union.proton-let.v2"),
     ("0.2.2", "radar.spectra.100gev.union.exit-10kev.v3"),
+    ("0.2.3", "radar.spectra.100gev.union.let-edges.v4"),
 ])
 def test_archived_results_keep_their_operator_and_require_a_new_file(tmp_path, version, algorithm):
     current = _saved()
