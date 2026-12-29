@@ -538,18 +538,23 @@ def test_gcr_lower_extension_on_common_exit_window_at_every_stage4_depth(
 ) -> None:
     _, production, _, lower_extended = domain_products
 
+    # Vary only the incident lower bound. Automatic windows follow the
+    # incident grid; an explicit window on just one side drops the 10 keV
+    # extension on that side alone. Keep the original common-window control.
+    common_grid = DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
     for thickness_g_cm2 in _THICKNESSES_G_CM2:
         for symbol in _REPRESENTATIVE_SYMBOLS:
             production_spectrum = _shielded_spectrum(
                 production[symbol],
                 tables=shielding_tables,
                 thickness_g_cm2=thickness_g_cm2,
+                proton_output_grid=common_grid,
             )
             lower_extended_spectrum = _shielded_spectrum(
                 lower_extended[symbol],
                 tables=shielding_tables,
                 thickness_g_cm2=thickness_g_cm2,
-                proton_output_grid=DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
+                proton_output_grid=common_grid,
             )
             production_integral = production_spectrum.integral_conserved()
             lower_extended_integral = lower_extended_spectrum.integral_conserved()
