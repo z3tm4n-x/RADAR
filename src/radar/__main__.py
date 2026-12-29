@@ -347,8 +347,13 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "--proton-table", choices=("sep", "gcr", "erb"),
         help="таблица для ТЗ: дифференциальные спектры протонов СКЛ, ГКЛ или ЕРПЗ",
     )
+    show_detail.add_argument(
+        "--sep-ion-table", choices=("orbit", "energy", "let"),
+        help="ТЗЧ СКЛ He–Ni: энергии на орбите либо энергии/ЛПЭ за защитой --al",
+    )
+    show_parser.add_argument("--al", type=float, help="толщина Al в г/см² для --sep-ion-table energy или let")
     show_parser.add_argument(
-        "--tsv", type=Path, help="новый файл с таблицей --proton-table для вставки в документ",
+        "--tsv", type=Path, help="новый файл с таблицей --proton-table или --sep-ion-table",
     )
     show_detail.add_argument(
         "--spectral-coverage", action="store_true",
@@ -777,8 +782,10 @@ def _print_proton_dose_support(project_file: ProjectFile) -> None:
 def _run_show_command(args: argparse.Namespace) -> int:
     """Run show command."""
 
-    if args.tsv is not None and not args.proton_table:
-        raise ValueError("--tsv требует --proton-table.")
+    if args.tsv is not None and not (args.proton_table or args.sep_ion_table):
+        raise ValueError("--tsv требует --proton-table или --sep-ion-table.")
+    if args.al is not None and args.sep_ion_table not in ("energy", "let"):
+        raise ValueError("--al применим только к --sep-ion-table energy или let.")
     project_file = read_project_file(args.input)
     if args.list_tables:
         if project_file.calculation_result is None:
@@ -793,8 +800,9 @@ def _run_show_command(args: argparse.Namespace) -> int:
         write_new_json_report(args.spectral_forms, spectral_forms(project_file))
         print(f"Инженерные формы: {args.spectral_forms}. См. статус каждого столбца. Не нормативный выпуск.")
         return 0
-    if args.proton_table:
+    if args.proton_table or args.sep_ion_table:
         from radar.compact_spectra import compact_proton_tsv
+        from radar.sep.ion_columns import sep_ion_tsv
 
         result = project_file.calculation_result
         if result is None:
@@ -822,22 +830,26 @@ def _run_show_command(args: argparse.Namespace) -> int:
                 settings += "; AP8MIN" if config.assessment_mode is AssessmentMode.PEAK else "; AP8MIN/MAX"
         else:
             settings += f"; Kp = {config.kp}"
-            if args.proton_table == "sep":
+            if args.proton_table == "sep" or args.sep_ion_table:
                 settings += f"; P превышения = {mission.sep_exceedance_probability:g}"
         if config.assessment_mode is AssessmentMode.PEAK:
             settings += "; поканальная огибающая, не одновременный спектр"
         origin = (f"RADAR {project_file.program_version}; {project_file.algorithm_id}; "
                   f"SHA256: {project_file.result_sha256}; инженерная оценка")
-        table = origin + "\n" + settings.replace(".", ",") + "\n" + compact_proton_tsv(
-            result.output_tables, source=args.proton_table,
-            mode=config.assessment_mode.value,
-        )
+        if args.sep_ion_table:
+            body = sep_ion_tsv(result.output_tables, mode=config.assessment_mode,
+                               view=args.sep_ion_table, depth=args.al)
+        else:
+            body = compact_proton_tsv(result.output_tables, source=args.proton_table,
+                                      mode=config.assessment_mode.value)
+        table = origin + "\n" + settings.replace(".", ",") + "\n" + body
         if args.tsv is None:
             print(table, end="")
         else:
             with args.tsv.open("x", encoding="utf-8-sig") as stream:
                 stream.write(table)
-            print(f"Таблица протонов сохранена: {args.tsv}")
+            label = "ТЗЧ СКЛ" if args.sep_ion_table else "протонов"
+            print(f"Таблица {label} сохранена: {args.tsv}")
         return 0
     if args.proton_dose_support:
         _print_proton_dose_support(project_file)

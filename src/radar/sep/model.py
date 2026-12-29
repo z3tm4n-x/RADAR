@@ -282,12 +282,17 @@ def _load_ost_sep_hze_ion_records() -> tuple[OstSepHzeIonRecord, ...]:
         return load_ost_sep_hze_ion_records(path)
 
 
+def ost_sep_table_ions() -> tuple[OstSepHzeIonRecord, ...]:
+    """Verified Appendix B.9 rows for display, including explicit K=0."""
+    return _load_ost_sep_hze_ion_records()
+
+
 def ost_sep_required_hze_ions() -> tuple[tuple[int, str], ...]:
     """Return the exact positive-abundance ion roster from OST table B.9."""
 
     return tuple(
         (record.z, record.symbol)
-        for record in _load_ost_sep_hze_ion_records()
+        for record in ost_sep_table_ions()
         if record.relative_abundance > 0.0
     )
 

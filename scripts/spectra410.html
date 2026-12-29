@@ -25,13 +25,13 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
 <div class="scroll"><table><thead><tr><th>От порога</th><th>До</th><th>RADAR</th><th>Сравнение</th><th>Отношение</th><th>При лин. интерп.</th></tr></thead><tbody id="cuts"></tbody></table></div>
 <p class="dim">Отношение = RADAR / сравнение. Прочерк — нет знаменателя или есть пропуск; при пропусках показаны только известные части. Первая строка — вся общая область, затем пороги внутри неё.</p></section>
 <section><h2>Условия сравнения</h2>
-<p>Сферическая защита Al. Модели СКЛ и ГКЛ по ОСТ, пояса — AE8/AP8 Мак-Илвейна, Kp = 3. Сравнение диагностическое, не подтверждение нормативного соответствия. Класс орбит не задаёт точную траекторию. ОСТ и COSRAD связаны (§ 6.5).</p>
+<p>Сферическая защита Al. Модели СКЛ и ГКЛ по ОСТ, пояса — AE8/AP8 Мак-Илвейна, Kp = 3. Сравнение диагностическое, не подтверждение нормативного соответствия. Класс орбит не задаёт точную траекторию. Версия и настройки расчёта таблиц ОСТ неизвестны.</p>
 <p>Узлы — степенная интерполяция положительных значений, линейная при нуле. Гистограммы — средние по каналам. Затенённые участки вне общей области исключены из интегралов. Нули на логарифмической оси не рисуются. Исходные числа и точные границы — в CSV.</p>
 <p>Для К: столбцы считаются с нуля после энергии, для COSRAD — номер колонки файла. Флюенс не участвует в расчёте пика. Условная сумма протонов и ТЗЧ нужна только для проверки состава таблицы ЛПЭ, не для расчёта одиночных эффектов.</p></section>
 <script id="data" type="application/json">@@JSON@@</script>
 <script>
 const $=id=>document.getElementById(id), {rows,curves}=JSON.parse($('data').textContent);
-const names={sep:'СКЛ',gcr:'ГКЛ',erb:'ЕРПЗ',ion:'Ионы',proton:'Протоны',electron:'Электроны',hze_let:'ЛПЭ · ТЗЧ',proton_let:'ЛПЭ · протоны',mixed_let:'ЛПЭ · ТЗЧ + p (гипотеза)'};
+const names={sep:'СКЛ',gcr:'ГКЛ',erb:'ЕРПЗ',ion:'Ионы',proton:'Протоны',electron:'Электроны',hze_let:'ЛПЭ · ТЗЧ',proton_let:'ЛПЭ · протоны',mixed_let:'ЛПЭ · ТЗЧ + p'};
 const modes={orbital_vs_peak:'Пик и сутки COSRAD¹',orbital_vs_mean:'Среднее и сутки COSRAD¹',class_mean:'Средний за сутки',class_peak:'Максимум за секунду',typical_orbit:'Флюенс за 10 лет'};
 const fmt=v=>v==null?'—':Number(v.toPrecision(5)).toLocaleString('ru-RU',{maximumSignificantDigits:5,notation:v!==0&&(v<.001||v>=1e5)?'scientific':'standard'});
 $('count').textContent=rows.length.toLocaleString('ru-RU')+' сопоставлений, включая альтернативные гипотезы · не число независимых опытов';
@@ -55,7 +55,11 @@ function render(){
  if(r.limits)warning.push('В диагностическом запуске подняты два лимита поиска границ ГКЛ.');
  if(r.test.startsWith('orbital'))warning.push('¹ Максимальный орбитальный поток COSRAD за сутки и '+(r.model_mode==='peak'?'пик':'среднее за САС')+' RADAR — разные статистики.');
  if(r.test.startsWith('class'))warning.push('Представитель класса, не точное воспроизведение условий Л.');
- if(r.kind.endsWith('_let')&&r.kind!=='proton_let')warning.push('Состав частиц в таблице сравнения требует проверки.');
+ if(r.status==='model_zero')warning.push('СКЛ: по Б.9 коэффициент K = 0. Нули не отображаются на логарифмической оси.');
+ if(r.kind==='mixed_let'||r.kind==='hze_let'){
+   if(r.origin==='cosrad')warning.push(r.kind==='mixed_let'?'В RADAR сложены ТЗЧ и протоны для сопоставления с COSRAD.':'Контроль: в RADAR только ТЗЧ, в COSRAD предполагается вклад протонов.');
+   else warning.push('В заголовке ОСТ указаны ТЗЧ. Включение протонов в исходный расчёт не подтверждено.');
+ }
  if(r.flags.includes('conflicting'))warning.push('Две конфликтующие строки при 50 100 МэВ исключены.');
  if(r.flags.includes('identical'))warning.push('Совпадающий повтор при 0,501 учтён один раз.');
  if(r.flags.includes('height_unit'))warning.push('Единица высоты не напечатана. Таблица до 126 МэВ.');

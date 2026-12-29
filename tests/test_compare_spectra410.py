@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from scripts.compare_spectra410 import GEO, combined_let, l_cases, proposals, triangle
+from scripts.compare_spectra410 import GEO, combined_let, l_cases, let_low_band, proposals, triangle
 from scripts.run_all_k410 import columns
 from scripts.spectral_metrics410 import Curve, compare
 
@@ -49,6 +49,16 @@ def test_added_let_conserves_each_population():
     assert np.dot(np.diff(out["edges"]), out["y"]) == 17
     with pytest.raises(ValueError):
         combined_let(h, dict(p, mode="fluence"))
+
+
+def test_let_low_fraction_uses_reference_support_once():
+    ref = dict(id="Л.3.2.4", kind="hze_let", source="gcr", column=0, depth=.01, mode="peak",
+               x=[.002, .010], y=[1., 1.])
+    row, = let_low_band("ost", [ref, dict(ref, kind="proton_let")])
+    for key in ("fraction", "linear_fraction"):
+        assert row[key] == pytest.approx((.00630 - .002) / .008, abs=1e-14)
+    with pytest.raises(ValueError):
+        list(let_low_band("ost", [dict(ref, x=[.1, 1.])]))
 
 
 def test_durations_are_not_interchangeable():

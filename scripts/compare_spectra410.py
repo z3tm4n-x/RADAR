@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from radar.core.display_units import DAYS_PER_YEAR, SECONDS_PER_DAY
+from radar.sep.model import ost_sep_table_ions
 from scripts.run_comparison410 import SCENARIOS, validate
 from scripts.spectral_metrics410 import Curve, compare, ratio
 
@@ -75,6 +76,24 @@ def combined_let(heavy, proton):
                 edges=grid.tolist(), y=density.tolist())
 
 
+def sep_display_zeros(series):
+    """Only for the fixed B.9 campaign; never infer a zero from a missing file."""
+    ions = ost_sep_table_ions()
+    required = {r.z for r in ions if r.relative_abundance > 0}
+    for mode in ("peak", "fluence"):
+        active = [r for r in series if r["source"] == "sep" and r["kind"] == "ion"
+                  and r["depth"] is None and r["mode"] == mode]
+        if len(active) != len(required) or {r["z"] for r in active} != required:
+            raise ValueError("Incomplete B.9 active roster")
+        base = active[0]
+        if any(r["x"] != base["x"] or r["edges"] is not None for r in active):
+            raise ValueError("Expected common SEP point grid")
+        for ion in ions:
+            if ion.relative_abundance == 0:
+                yield dict(base, z=ion.z, y=[0.] * len(base["x"]), status="model_zero",
+                           table=f"sep_b9_zero_{ion.symbol}_{mode}")
+
+
 def load_models(read):
     models = {}
     for stem in ("k_erb_fast", "k_sep", *("radar_" + r for r in SCENARIOS)):
@@ -94,7 +113,10 @@ def load_models(read):
                 raise ValueError(f"{stem}: unexpected mission")
             if report["kp"] != 3 or len(report["series"]) != (46 if stem == "k_sep" else 92):
                 raise ValueError(f"{stem}: incomplete orbit set or incorrect Kp")
-        for r in report["series"]:
+        series = report["series"]
+        if stem.startswith("radar_"):
+            series = [*series, *sep_display_zeros(series)]
+        for r in series:
             k = key(r, r["run"], r["mode"])
             if k in models:
                 raise ValueError(f"Duplicated spectrum: {k}")
@@ -119,6 +141,32 @@ def hypotheses(series):
         yield ref
         if ref["kind"] == "hze_let":
             yield dict(ref, kind="mixed_let")
+
+
+def let_low_band(origin, series):
+    """Integral below the first occupied CATIMA heavy-ion bin, once per printed column.
+
+    The fixed cut is just below 10^-2.2, not a universal physical limit.
+    Compare use of native edges and two interpolation laws on the same support.
+    """
+    cut = 0.00630
+    for r in series:
+        if r["kind"] != "hze_let":
+            continue
+        curve = Curve.read(r)
+        if not curve.axis[0] < cut < curve.axis[-1] or curve.missing.any() or curve.binned:
+            raise ValueError("Expected complete printed LET points straddling the control cut")
+        grid = np.union1d(curve.axis, [cut])
+        low = grid[1:] <= cut
+
+        def fraction(power):
+            area, _ = curve.areas(grid, power)
+            return ratio(float(area[low].sum()), float(area.sum()))
+
+        yield dict(origin=origin, run=r.get("run"), ref=r.get("file", r.get("id")),
+                   source=r["source"], column=r["column"], depth=r["depth"], mode=r["mode"],
+                   lo=grid[0], cut=cut, hi=grid[-1], fraction=fraction(True),
+                   linear_fraction=fraction(False))
 
 
 def store_csv(path, rows):
@@ -234,7 +282,7 @@ def campaign(folder, output):
         return json.loads(raw)
 
     models = load_models(read)
-    matches, bands, skipped, plots = [], [], [], []
+    matches, bands, skipped, plots, low_band = [], [], [], [], []
     output.mkdir(parents=True, exist_ok=False)
     with (output / "differential.csv").open("x", encoding="utf-8-sig", newline="") as stream:
         writer = csv.writer(stream, delimiter=";")
@@ -243,6 +291,7 @@ def campaign(folder, output):
             references = read(origin)["series"]
             if len(references) != expected:
                 raise ValueError(f"Unexpected {origin} series count")
+            low_band.extend(let_low_band(origin, references))
             for ref in hypotheses(references):
                 for run, mode, test, scale, unit in proposals(ref):
                     k = key(ref, run, mode)
@@ -251,11 +300,7 @@ def campaign(folder, output):
                                 kind=ref["kind"], z=ref.get("z"), depth=ref["depth"],
                                 native=ref["mode"], model_mode=mode, model_scale=scale, ref_scale=unit)
                     if k not in models:
-                        if not (ref["source"] == "sep" and ref["kind"] == "ion"
-                                and ref["z"] in (3, 4, 5) and not any(ref["y"])):
-                            raise ValueError(f"Unexpected missing product: {k}")
-                        skipped.append(dict(**info, reason="no_matching_species_zero_reference"))
-                        continue
+                        raise ValueError(f"Unexpected missing product: {k}")
                     m = models[k]
                     a, b = Curve.read(m, scale), Curve.read(ref, unit)
                     result = compare(a, b, THRESHOLDS[ref["kind"].replace("mixed", "hze")])
@@ -276,9 +321,10 @@ def campaign(folder, output):
                     plots.append((m, ref))
     for title, rows in (("spectra", matches), ("thresholds", bands), ("excluded", skipped)):
         store_csv(output / (title + ".csv"), rows)
-    if len(matches) != 4859 or len(skipped) != 72:
+    if len(matches) != 4931 or skipped or sum(r["status"] == "model_zero" for r in matches) != 72:
         raise ValueError("Check missing products or changed spectral support")
     chart_book(output, matches, bands, plots)
+    store_csv(output / "let_low_band.csv", low_band)
     store_csv(output / "triangle.csv", list(triangle(matches, plots)))
     manifest = dict(inputs=files, pairs=len(matches), exclusions=len(skipped), diagnostic_only=True)
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf8")
