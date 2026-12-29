@@ -346,7 +346,15 @@ IRENE и пакет `aep8` для этого варианта не нужны.
 python -m radar init maps.json --erb-model AE8/AP8 --altitude-km 400 --inclination-deg 51.6 --launch-year 2026 --lifetime-years 5 --assessment-mode Флюенс
 python -m radar run maps.json --output maps-result.json
 python -m radar show maps-result.json --spectral-coverage
+python -m radar show maps-result.json --spectral-coverage --tsv coverage.tsv
 ```
+
+Последние две команды одинаково работают для сохранённых проектов AE8/AP8
+и IRENE. Они не запускают модели. В консоли видны исходные предупреждения,
+а в новом TSV — одна строка на каждый выход № 6–16 и толщину, режим,
+назначение, проверка чисел и единиц, покрытие входов, нулевые каналы,
+исходный статус, допуск, версия и SHA-256 результата. Существующий TSV не
+перезаписывается. [Как читать ведомость](validation/acceptance_411.md).
 
 Это профиль `ost_with_ae8_ap8_mcilwain` (v5), не старый вариант с IGRF.
 В новых результатах `show` показывает версию SpacePy и SHA-256 файла
