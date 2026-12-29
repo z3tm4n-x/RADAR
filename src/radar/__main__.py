@@ -361,7 +361,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     show_parser.add_argument("--al", type=float, help="толщина Al в г/см² для --sep-ion-table energy или let")
     show_parser.add_argument(
-        "--tsv", type=Path, help="новый файл с таблицей --proton-table, --sep-ion-table или --let-threshold",
+        "--tsv", type=Path, help="новый TSV для спектров, порогов или --spectral-coverage",
     )
     show_detail.add_argument(
         "--spectral-coverage", action="store_true",
@@ -702,11 +702,16 @@ def _print_project_summary(project_file: ProjectFile) -> None:
             print(", ".join(t.table_id for t in result.output_tables))
         coverage = next((t for t in result.output_tables if t.table_id == COVERAGE_TABLE_ID), None)
         if coverage is not None:
-            i = next(i for i, col in enumerate(coverage.columns) if col.key == "status")
-            counts = Counter(row.cells[i] for row in coverage.rows)
-            print(f"Спектры: доступны {counts['available']}, неполные {counts['incomplete']}, "
-                  f"отсутствуют {counts['missing'] + counts['unavailable']}, "
-                  f"неоднозначны {counts['ambiguous']}, не запрошены {counts['not_requested']}.")
+            from radar.spectral_review import review_spectra
+
+            reviews = review_spectra(project_file)
+            checks = Counter(r.check for r in reviews)
+            levels = Counter(r.coverage for r in reviews)
+            print(f"Проверка спектров: числа, сетка и единицы — {checks['checked']}/{len(reviews)}; "
+                  f"ошибок {checks['invalid']}, отсутствуют {checks['missing'] + checks['unavailable']}, "
+                  f"неоднозначны {checks['ambiguous']}, не запрошены {checks['not_requested']}.")
+            print("Покрытие входов: " + "; ".join(f"{_COVERAGE[k]}: {n}" for k, n in levels.items()))
+            print(f"Исходный статус INCOMPLETE: {sum(r.status == 'incomplete' for r in reviews)}.")
             print("Причины по каждой защите: show <проект> --spectral-coverage.")
         if result.component_status("single_event_effects") is not ComponentStatus.COMPLETED:
             print("ОРЭ не рассчитаны. Числовых значений нет.")
@@ -773,11 +778,73 @@ def _print_proton_dose_support(project_file: ProjectFile) -> None:
                   f"МэВ: {_support_value(fields.get('common_window_dose_rad'), 'рад(Si)')}")
 
 
+_CHECKS = {
+    "checked": "числа и формат проверены", "invalid": "ошибка проверки",
+    "missing": "нет таблицы", "unavailable": "нет численных данных",
+    "ambiguous": "неоднозначный выход", "not_requested": "диагностика отключена",
+}
+_COVERAGE = {
+    "covered": "в заданной области", "bounded": "ограничено областью модели",
+    "partial": "частичное", "unavailable": "нет данных",
+    "unknown": "не подтверждено", "not_requested": "не запрошено",
+}
+
+
+def _print_spectral_review(project: ProjectFile, target: Path | None = None) -> None:
+    from radar.spectral_review import review_spectra
+
+    rows = review_spectra(project)
+    if not rows:
+        msg = "В файле нет сохранённого реестра спектров. Для его получения нужен новый расчёт."
+        if target is not None:
+            raise ValueError(msg)
+        print(msg)
+        return
+    mode = assessment_mode_title(project.calculation_config.assessment_mode)
+    if target is not None:
+        import csv
+
+        with target.open("x", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream, delimiter="\t")
+            writer.writerow(("Режим", "Al, г/см²", "№", "Спектр", "Назначение", "Проверка выхода",
+                             "Покрытие входов", "Уточнение", "Все каналы нулевые", "Статус расчёта",
+                             "Нормативный допуск", "Версия", "SHA256 результата"))
+            digest = project.result_sha256
+            for r in rows:
+                writer.writerow((mode, str(r.depth).replace(".", ","), r.item, r.product, r.role,
+                                 _CHECKS[r.check], _COVERAGE[r.coverage], r.detail,
+                                 "—" if r.zero is None else "да" if r.zero else "нет",
+                                 r.status.upper(), "да" if r.release_allowed else "нет",
+                                 project.program_version, digest))
+        print(f"Проверка спектральных выходов: {target}")
+        return
+    print(f"Спектральные выходы по ТЗ; режим: {mode}")
+    print("Проверка чисел, сетки и единиц не подтверждает сходимость или нормативный допуск.")
+    for r in rows:
+        label = _CHECKS[r.check]
+        if r.zero:
+            label += "; все численные каналы нулевые"
+        if r.role == "diagnostic_peak_envelope":
+            label += "; сумма раздельных пиков, не одновременный максимум"
+        elif r.role == "diagnostic_proton_let":
+            label += "; диагностика ЛПЭ протонов"
+        print(f"Al {r.depth} г/см² | №{r.item} {r.product} | {label} | "
+              f"покрытие: {_COVERAGE[r.coverage]} | {r.status.upper()} | {r.table_id or '—'}")
+        if r.detail:
+            print(f"  {r.detail}")
+        if r.reason:
+            print(f"  {r.reason}")
+    allowed = project.calculation_result is not None and project.calculation_result.is_release_ready()
+    print(f"Нормативный выпуск: {'разрешён' if allowed else 'не разрешён'}")
+
+
 def _run_show_command(args: argparse.Namespace) -> int:
     """Run show command."""
 
-    if args.tsv is not None and not (args.proton_table or args.sep_ion_table or args.let_threshold):
-        raise ValueError("--tsv требует --proton-table, --sep-ion-table или --let-threshold.")
+    if args.tsv is not None and not (
+        args.proton_table or args.sep_ion_table or args.let_threshold or args.spectral_coverage
+    ):
+        raise ValueError("--tsv требует --proton-table, --sep-ion-table, --let-threshold или --spectral-coverage.")
     if args.al is not None and args.sep_ion_table not in ("energy", "let"):
         raise ValueError("--al применим только к --sep-ion-table energy или let.")
     project_file = read_project_file(args.input)
@@ -853,31 +920,7 @@ def _run_show_command(args: argparse.Namespace) -> int:
         _print_proton_dose_support(project_file)
         return 0
     if args.spectral_coverage:
-        result = project_file.calculation_result
-        tables = result.output_tables if result is not None else ()
-        coverage = next((t for t in tables if t.table_id == COVERAGE_TABLE_ID), None)
-        if coverage is None:
-            print("В файле нет сохранённого реестра спектров. Для его получения нужен новый расчёт.")
-            return 0
-        mode = assessment_mode_title(project_file.calculation_config.assessment_mode)
-        print(f"Спектральные выходы по ТЗ; режим: {mode}")
-        statuses = {
-            "available": "доступен", "incomplete": "неполный", "missing": "нет таблицы",
-            "unavailable": "нет численных данных", "ambiguous": "неоднозначный выход",
-            "not_requested": "диагностика отключена",
-        }
-        column_keys = tuple(col.key for col in coverage.columns)
-        for row in coverage.rows:
-            fields = dict(zip(column_keys, row.cells, strict=True))
-            label = statuses.get(str(fields["status"]), str(fields["status"]))
-            if fields["role"] == "diagnostic_peak_envelope":
-                label += "; сумма раздельных пиков, не одновременный максимум"
-            print(f"Al {fields['thickness_g_cm2']} г/см² | №{fields['item']} "
-                  f"{fields['product']} | {label} | {fields['table_id'] or '—'}")
-            if fields["reason"]:
-                print(f"  {fields['reason']}")
-        allowed = result is not None and result.is_release_ready()
-        print(f"Нормативный выпуск: {'разрешён' if allowed else 'не разрешён'}")
+        _print_spectral_review(project_file, args.tsv)
         return 0
     _print_project_summary(project_file)
     return 0

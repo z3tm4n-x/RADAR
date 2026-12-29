@@ -122,12 +122,13 @@ def _inputs(meta: dict[str, str]) -> list[dict[str, object]]:
     return value if isinstance(value, list) and all(isinstance(p, dict) for p in value) else []
 
 
-def _status(
+def _contract_issues(
     req: _Requirement,
     table: OutputTable,
     meta: dict[str, str],
     mode: AssessmentMode,
-) -> tuple[str, str]:
+) -> list[str]:
+    """Dimension, source and time errors, independent of model qualification."""
     is_let = req.family.endswith("_let")
     x_unit = Unit.LET if is_let else Unit.MEV
     if mode is AssessmentMode.CUMULATIVE:
@@ -135,7 +136,7 @@ def _status(
     else:
         y_unit = Unit.DIFFERENTIAL_LET_FLUX if is_let else Unit.DIFFERENTIAL_FLUX
     units = {column.key: column.unit for column in table.columns}
-    reasons = _array(meta["incomplete_reasons"]) if "incomplete_reasons" in meta else []
+    reasons: list[str] = []
     if units.get("x") != x_unit.value or units.get("value") != y_unit.value:
         reasons.append("unexpected axis/density units for this output and assessment mode")
     if table.rows:
@@ -172,6 +173,18 @@ def _status(
                 )
             if meta.get("quantity") != quantity or meta.get("temporal_basis") != basis:
                 reasons.append("source quantity or temporal basis does not match selected mode")
+    return reasons
+
+
+def _status(
+    req: _Requirement,
+    table: OutputTable,
+    meta: dict[str, str],
+    mode: AssessmentMode,
+) -> tuple[str, str]:
+    # This receipt is part of the project checksum. Keep its legacy reasons and order.
+    reasons = _array(meta["incomplete_reasons"]) if "incomplete_reasons" in meta else []
+    reasons.extend(_contract_issues(req, table, meta, mode))
     if not table.rows:
         reasons.append("no numerical bins were emitted")
         status = "unavailable"
