@@ -15,6 +15,8 @@ from radar.core.types import AssessmentMode, DoseQuantity
 from radar.core.units import Unit
 from radar.output_tables import OutputTableColumn, OutputTableKind, output_table_from_rows
 from radar.spectral_coverage import coverage_blocks_required_spectra, spectral_coverage_table
+from radar.spectral_forms import spectral_forms
+from radar.project_file import ProjectFile
 
 
 def _result(*tables, mode="cumulative", shields=(0.1,), diagnostics=True):
@@ -105,6 +107,33 @@ def _spectrum(item=6, *, mode="cumulative", shield=0.1, empty=False, **override)
         rows=() if empty else ({"x": 1.0, "value": 0.0},),
         metadata=meta,
     )
+
+
+@pytest.mark.parametrize("mode,first,scale", [("peak", 1, 1.), ("cumulative", 6, 1826.25)])
+def test_five_engineering_views_do_not_forge_missing_or_daily_values(mode, first, scale):
+    tables = []
+    for item in (6, 7, 8, 11, 12):
+        table = _spectrum(item, mode=mode, **({"radbelt_trace_support": "unavailable",
+                                               "completeness": "incomplete"} if item == 8 else {}))
+        if item != 8:
+            table = replace(table, rows=(replace(table.rows[0], cells=(1.0, 3.75)),))
+        tables.append(table)
+    data = _result(*tables, mode=mode)
+    saved = ProjectFile.create(data.config, calculation_result=data)
+    report = spectral_forms(saved)
+    assert report["purpose"] == "diagnostic_only"
+    assert report["result_sha256"] == saved.result_sha256
+    for i, form in enumerate(report["forms"]):
+        assert form["form"] == f"П.{i + first}"
+        assert form["project_item"] == (7, 12, 6, 11, 8)[i]
+        assert len(form["columns"]) == 5
+        missing, present = form["columns"][:2]
+        assert missing["status"] == "not_requested" and missing["spectrum"] is None
+        if i == 4:
+            assert present["status"] == "incomplete" and present["spectrum"]["values"] == [None]
+        else:
+            assert present["spectrum"]["values"][0] * scale == pytest.approx(3.75)
+            assert ("day^-1" in present["spectrum"]["unit"]) == (first == 6)
 
 
 def _rows(table):

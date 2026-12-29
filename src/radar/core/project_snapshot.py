@@ -46,10 +46,12 @@ def orbit_config_snapshot(orbit: OrbitConfig) -> dict[str, object]:
 
     return {
         "orbit_type": orbit.orbit_type.value,
-        "perigee_altitude_km": orbit.perigee_altitude_km,
-        "apogee_altitude_km": orbit.apogee_altitude_km,
-        "inclination_deg": orbit.inclination_deg,
-        "argument_of_perigee_deg": orbit.argument_of_perigee_deg,
+        # Match the reader's numeric type so canonical result IDs survive an
+        # API caller passing e.g. 400 instead of 400.0 to OrbitConfig.circular.
+        "perigee_altitude_km": float(orbit.perigee_altitude_km),
+        "apogee_altitude_km": float(orbit.apogee_altitude_km),
+        "inclination_deg": float(orbit.inclination_deg),
+        "argument_of_perigee_deg": float(orbit.argument_of_perigee_deg),
     }
 
 
@@ -57,7 +59,7 @@ def shielding_config_snapshot(shielding: ShieldingConfig) -> dict[str, object]:
     """Return JSON-compatible shielding configuration snapshot."""
 
     return {
-        "thicknesses_g_cm2": list(shielding.thicknesses_g_cm2),
+        "thicknesses_g_cm2": list(map(float, shielding.thicknesses_g_cm2)),
         "geometry": shielding.geometry.value,
     }
 
@@ -116,7 +118,7 @@ def calculation_config_snapshot(config: CalculationConfig) -> dict[str, object]:
         **({"irene_fast": True} if config.irene_fast else {}),
         **({"irene_fast_group": config.irene_fast_group} if config.irene_fast_group != 1 else {}),
         **({"mission_grid_v3": True} if config.mission_grid_v3 else {}),
-        **({"ost_erb_longitude_deg": config.ost_erb_longitude_deg}
+        **({"ost_erb_longitude_deg": float(config.ost_erb_longitude_deg)}
            if config.ost_erb_longitude_deg is not None else {}),
         **({"ost_erb_steps_per_orbit": config.ost_erb_steps_per_orbit}
            if config.ost_erb_steps_per_orbit is not None else {}),

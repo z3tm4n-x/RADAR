@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "radar-radiation"
-version = "0.1.0"
+version = "0.2.0"
 description = "RADAR — Radiation Analysis and Design Assessment Resource"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -54,6 +54,7 @@ py-modules = [
     "radar.shielding.proton_incident_panels",
     "radar.shielding.proton_let_diagnostic",
     "radar.shielding.proton_si_let",
+    "radar.shielding.proton_windows",
     "radar.shielding.resources",
     "radar.shielding.sep_hze",
     "radar.shielding.sep_let",

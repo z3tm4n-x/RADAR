@@ -381,7 +381,7 @@ def test_main_init_rejects_circular_orbit_without_altitude(tmp_path, capsys) -> 
     assert "Для круговой орбиты укажите --altitude-km" in captured.err
 
 
-def test_main_run_overwrites_input_project_file(
+def test_main_run_keeps_input_and_rejects_accidental_replacement(
     tmp_path,
     capsys,
     monkeypatch: pytest.MonkeyPatch,
@@ -398,7 +398,9 @@ def test_main_run_overwrites_input_project_file(
     _stub_project_io_execute_calculation(monkeypatch)
 
     exit_code = main(["run", str(input_path)])
-    restored = read_project_file(input_path)
+    assert read_project_file(input_path).calculation_result is None
+    result_path = input_path.with_name("input.radar.result.json")
+    restored = read_project_file(result_path)
     captured = capsys.readouterr()
 
     assert exit_code == 0
@@ -406,6 +408,34 @@ def test_main_run_overwrites_input_project_file(
     assert restored.calculation_result is not None
     assert restored.calculation_config.kp == 4  # Persisted projects keep their own Kp.
     assert "Расчёт проекта RADAR сохранён" in captured.out
+    before = result_path.read_bytes()
+    assert main(["run", str(input_path)]) == 1
+    assert result_path.read_bytes() == before
+    assert main(["run", str(input_path), "--overwrite"]) == 0
+    assert main(["verify", str(result_path)]) == 0
+    assert main(["verify", str(input_path)]) == 1
+
+
+@pytest.mark.parametrize("years,q", [("5", "0.95"), ("100", "0.1")])
+def test_init_checks_sep_coefficients_before_writing(tmp_path, capsys, years, q):
+    dest = tmp_path / "unsupported.json"
+    assert main(["init", str(dest), "--launch-year", "2026", "--lifetime-years", years,
+                 "--sep-exceedance-probability", q]) == 1
+    assert not dest.exists()
+    error = capsys.readouterr().err
+    assert "СКЛ: n=" in error and f"q={q}" in error
+
+
+def test_init_marks_extended_probability_and_needs_explicit_overwrite(tmp_path, capsys):
+    dest = tmp_path / "extension.json"
+    args = ["init", str(dest), "--launch-year", "2026", "--lifetime-years", "5",
+            "--sep-exceedance-probability", "0.001"]
+    assert main(args) == 0
+    assert "расширение по таблицам" in capsys.readouterr().out
+    original = dest.read_bytes()
+    assert main(args) == 1
+    assert dest.read_bytes() == original
+    assert main([*args, "--overwrite"]) == 0
 
 
 def test_main_run_writes_output_project_file(

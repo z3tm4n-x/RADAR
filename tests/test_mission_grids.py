@@ -258,8 +258,13 @@ def test_unsplit_incident_grid_and_zero_shield_identity(
         include_secondary_protons=enabled,
     )
     if d:
-        assert result.primary.bin_edges == result.primary_survived.bin_edges == windows[key]
-        assert result.total.bin_edges == windows[key]
+        expected = windows[key]
+        if key == "ap9":
+            table = proton_tables.proton_al_range
+            cutoff = table.energy_at_range(table.range_at_energy(AP9_MEV[-1]) - d)
+            expected = (*expected[:-1], cutoff, AP9_MEV[-1])
+        assert result.primary.bin_edges == result.primary_survived.bin_edges == expected
+        assert result.total.bin_edges == expected
     else:
         assert (result.total.x, result.total.y) == (spectrum.x, spectrum.y)
     if d and enabled:

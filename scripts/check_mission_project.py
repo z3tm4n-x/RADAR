@@ -6,7 +6,7 @@ import argparse
 from dataclasses import replace
 from hashlib import sha256
 import json
-from math import fsum, isclose, isfinite
+from math import fsum, isfinite
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from radar.project_io import read_project_file
 from radar.report_io import write_new_json_report
 from radar.shielding.mission_grids import proton_windows
 from radar.shielding.resources import load_normative_shielding_tables
+from radar.spectral_balance import Curve as Curve, Grid as Grid, check_sum, compare, number
 from radar.spectral_coverage import COVERAGE_TABLE_ID, spectral_coverage_table
 from radar.validation import proton_grid_sources as saved
 from radar.validation.source_grid_matrix import _pins
@@ -31,8 +32,6 @@ from scripts.check_mission_gl4 import ARCHIVE_MATRIX
 
 CHECKS = "767b0a8890fc2e879bf46de41c9c1b2254ac1251d51c83177e6c9685a3ad8669"
 GL4 = "77e6843eadbb4c5914f1402519e17a77f10f9d98e0cdd033245fb7d970753e56"
-Grid = tuple[float, ...]
-Curve = tuple[Grid, Grid]
 Row = dict[str, Any]
 References = tuple[
     dict[tuple[str, str, str, float], Row],
@@ -40,65 +39,6 @@ References = tuple[
     dict[tuple[str, str, str, float], float],
     dict[control.Key, Spectrum1D],
 ]
-
-
-def number(value: object) -> float:
-    if not isinstance(value, (float, int)) or isinstance(value, bool) or not isfinite(value):
-        raise ValueError(f"Non-numeric spectral value: {value!r}")
-    return float(value)
-
-
-def compare(actual: float, expected: float, label: str) -> float:
-    if (
-        min(actual, expected) < 0
-        or not isfinite(actual)
-        or not isfinite(expected)
-        or not isclose(actual, expected, rel_tol=2e-11)
-    ):
-        raise ValueError(f"{label}: {actual} vs {expected}")
-    return abs(actual - expected) / expected if expected else 0.0
-
-
-def check_sum(
-    total: Curve, inputs: list[Curve], *, require_union: bool = False,
-) -> dict[str, int | float | None]:
-    """Compare counts by interval overlap. Two zero counts have no relative error."""
-    edges, y = total
-    if require_union:
-        # Item 9 convergence is evaluated on these exact intervals. An equal
-        # number of bins and an equal integral do not identify their edges.
-        knots = {x for axis, _ in inputs for x in axis}
-        if edges != tuple(sorted(knots)):
-            raise ValueError("Wrong proton sum edges on the union of source windows.")
-        if any(not any(e[0] <= a and b <= e[-1] for e, _ in inputs)
-               for a, b in zip(edges, edges[1:])):
-            raise ValueError("Gap in proton support.")
-        compare(
-            fsum(v * (b - a) for a, b, v in zip(edges[:-1], edges[1:], y, strict=True)),
-            fsum(v * (b - a) for e, values in inputs
-                 for a, b, v in zip(e[:-1], e[1:], values, strict=True)),
-            "proton integral",
-        )
-    elif edges[0] != max(e[0] for e, _ in inputs) or edges[-1] != min(e[-1] for e, _ in inputs):
-        raise ValueError("Wrong common support.")
-    both_zero = 0
-    errors = []
-    for a, b, v in zip(edges[:-1], edges[1:], y, strict=True):
-        expected = fsum(
-            z * max(0.0, min(b, right) - max(a, left))
-            for e, values in inputs
-            for left, right, z in zip(e[:-1], e[1:], values, strict=True)
-        )
-        actual = v * (b - a)
-        if actual == expected == 0:
-            both_zero += 1
-        else:
-            errors.append(compare(actual, expected, "sum"))
-    return dict(
-        sum_positive_bins=len(errors),
-        sum_both_zero_bins=both_zero,
-        sum_max_relative=max(errors, default=None),
-    )
 
 
 def references(
@@ -152,7 +92,9 @@ def references(
 
 def audit(path: Path, refs: References, tables: Any, *, gl4: str = GL4) -> Row:
     project = read_project_file(path)
-    config, result = project.calculation_config, project.calculation_result
+    # Historical measurements are admissible here only for independent replay.
+    config = project.calculation_config
+    result = project.archived_result if project.has_legacy_result else project.calculation_result
     if not result or result.is_release_ready() or result.has_errors():
         raise ValueError("Missing result or unexpected normative permission.")
     profile = config.methodology.profile

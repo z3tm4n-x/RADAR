@@ -6,7 +6,8 @@ receive ``external_data``. Missing artifacts skip with their paths; present
 artifacts still run the original hash/content checks and can fail. Synthetic
 tests in the same modules remain enabled. Nothing is downloaded or regenerated.
 Use ``pytest -m 'not external_data'`` for the explicitly portable subset, or
-restore the pinned local evidence and run the full suite, reporting skips.
+restore the pinned local evidence and use ``pytest --require-external-data``
+to fail on missing inputs to any selected external-data test.
 """
 from __future__ import annotations
 
@@ -63,7 +64,16 @@ ARCHIVE = STAR + "STAR.tar.gz"
 HEADER = CATIMA + "runtime/include/catima/data_ionisation_potential.h"
 MANIFEST = "outputs/stopping_mass_manifest_20261031.json"
 SRIM_REVISION = "d1580944d85b9aa08ce8b34bb4f80969470bd74f"
-RADEF = "research/iaea_stopping_20261031/javanainen_esa_2009.pdf"
+IAEA = "research/iaea_stopping_20261031/"
+IAEA_ARCHIVES = (IAEA + "data.zip", IAEA + "references.zip")
+RADEF = IAEA + "javanainen_esa_2009.pdf"
+NYMMIK = "research/heasoft_nymmik_20261031/"
+NYMMIK_LIBRARY = NYMMIK + "archive_selected/heasoft-6.37.1/attitude/lib/atFunctions/src/"
+NYMMIK_SOURCES = (
+    NYMMIK + "cornymmik", NYMMIK + "cornymmik.html",
+    NYMMIK + "prefilter_derive.c", NYMMIK + "prefilter_prefilter.html",
+    NYMMIK_LIBRARY + "atInvVect.c", NYMMIK_LIBRARY + "atVectToPol.c",
+)
 ASTAR_EVIDENCE = tuple(STAR + name for name in (
     "download.html", "programs.html", "readme.html", "composition_al.html",
     "composition_si.html", "live_astar_013.html", "live_astar_014.html",
@@ -76,6 +86,8 @@ CATIMA_RUNTIME = tuple(CATIMA + name for name in (
 ))
 
 FIXTURE_ARTIFACTS: dict[str, dict[str, tuple[str, ...]]] = {
+    "test_iaea_stopping_reference.py": {"actual_report": IAEA_ARCHIVES},
+    "test_nymmik_source_validation.py": {"source_text": NYMMIK_SOURCES, "report": NYMMIK_SOURCES},
     "test_nist_astar.py": {"members": (ARCHIVE,)},
     "test_nist_astar_live.py": {"aluminum_html": (STAR + "live_astar_013.html",)},
     "test_astar_helium_controls.py": {"control_context": (ARCHIVE, HEADER)},
@@ -95,6 +107,15 @@ FIXTURE_ARTIFACTS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 TEST_ARTIFACTS: dict[str, dict[str, tuple[str, ...]]] = {
+    "test_iaea_stopping_comparison.py": {
+        "test_retained_landing_page_matches_pinned_identity": (IAEA + "index.html",),
+        "test_retained_catima_header_is_in_comparison_sources": (HEADER,),
+    },
+    "test_nymmik_source_validation.py": {
+        "test_reader_rejects_mutated_pinned_source_without_execution": (NYMMIK + "cornymmik",),
+        "test_implementation_change_during_run_invalidates_report": NYMMIK_SOURCES,
+        "test_source_change_after_validation_invalidates_report": NYMMIK_SOURCES,
+    },
     "test_nist_astar.py": {name: (ARCHIVE,) for name in (
         "test_pinned_archive_complete_native_grid_and_nonrelease_flags",
         "test_invalid_lookup", "test_artifact_is_immutable",
@@ -117,9 +138,7 @@ TEST_ARTIFACTS: dict[str, dict[str, tuple[str, ...]]] = {
         "test_changed_pins_or_reference_inventory_rejected": (HEADER,),
         "test_radef_document_identity_is_verified": (RADEF,),
         "test_bad_archives_fail_before_native_loading": (HEADER, RADEF),
-        "test_real_pinned_inventory_request_mapping": (
-            "research/iaea_stopping_20261031/data.zip",
-            "research/iaea_stopping_20261031/references.zip", RADEF),
+        "test_real_pinned_inventory_request_mapping": (*IAEA_ARCHIVES, RADEF),
     },
 }
 
@@ -191,6 +210,13 @@ def missing_artifacts(paths: tuple[str, ...], root: Path = ROOT) -> tuple[str, .
     return tuple(path for path in paths if not (root / path).exists())
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--require-external-data", action="store_true",
+        help="Treat missing retained scientific evidence for selected tests as an error.",
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "external_data: requires retained local scientific evidence")
 
@@ -204,4 +230,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 def pytest_runtest_setup(item: pytest.Item) -> None:
     missing = missing_artifacts(_item_artifacts(item))
     if missing:
-        pytest.skip("External scientific evidence not included in checkout: " + ", ".join(missing))
+        reason = "External scientific evidence not included in checkout: " + ", ".join(missing)
+        if item.config.getoption("--require-external-data"):
+            pytest.fail(reason, pytrace=False)
+        pytest.skip(reason)

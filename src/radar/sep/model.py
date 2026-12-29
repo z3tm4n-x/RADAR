@@ -51,7 +51,7 @@ from radar.solar_activity.gost import (
     GOST_WOLF_UNVERIFIED,
     GostWolfSeries,
 )
-from radar.sep.event_count import SepEventCountPolicy, calculate_sep_expected_events
+from radar.sep.event_count import SepEventCountPolicy, SepEventCountResult, calculate_sep_expected_events
 from radar.sep.hze_spectrum import (
     OST_SEP_HZE_B9_RESOURCE,
     OST_SEP_HZE_GAMMA2_CORRECTED_MULTIPLIER,
@@ -1246,8 +1246,10 @@ class OstSepModel:
 
         return tuple(products)
 
-    def calculate(self, model_input: SepModelInput) -> SepModelResult:
-        """Calculate OST SEP proton source spectra before geomagnetic penetration."""
+    def proton_inputs(self, model_input: SepModelInput) -> tuple[
+        SepEventCountResult, SepProtonSpectrumCoefficients, SepProtonSpectrumCoefficients,
+    ]:
+        """Resolve both tables for the actual mission, before orbit or transport work."""
 
         if not self.energy_grid_mev or not self.monthly_smoothed_wolf_numbers:
             msg = (
@@ -1266,22 +1268,25 @@ class OstSepModel:
             policy=self.event_count_policy,
         )
         records = self._coefficient_records()
-        proton_provenance = self._proton_input_provenance()
 
-        fluence_coefficients = lookup_sep_proton_coefficients_interpolated(
-            records,
-            model=self.coefficient_model,
-            product=SepProtonSpectrumProduct.FLUENCE,
-            event_count=event_count.expected_events,
-            probability=model_input.exceedance_probability,
-        )
-        peak_flux_coefficients = lookup_sep_proton_coefficients_interpolated(
-            records,
-            model=self.coefficient_model,
-            product=SepProtonSpectrumProduct.PEAK_FLUX,
-            event_count=event_count.expected_events,
-            probability=model_input.exceedance_probability,
-        )
+        def lookup(product: SepProtonSpectrumProduct) -> SepProtonSpectrumCoefficients:
+            return lookup_sep_proton_coefficients_interpolated(
+                records, model=self.coefficient_model, product=product,
+                event_count=event_count.expected_events, probability=model_input.exceedance_probability,
+            )
+
+        try:
+            return event_count, lookup(SepProtonSpectrumProduct.FLUENCE), lookup(SepProtonSpectrumProduct.PEAK_FLUX)
+        except ValueError as exc:
+            raise ValueError(
+                f"СКЛ: n={event_count.expected_events:.8g}, q={model_input.exceedance_probability:g}. "
+                f"Нет опор для расчёта без экстраполяции: {exc}"
+            ) from exc
+
+    def calculate(self, model_input: SepModelInput) -> SepModelResult:
+        """Calculate OST SEP proton source spectra before geomagnetic penetration."""
+        event_count, fluence_coefficients, peak_flux_coefficients = self.proton_inputs(model_input)
+        proton_provenance = self._proton_input_provenance()
 
         mission_fluence_values = evaluate_sep_proton_spectrum(
             energy_grid_mev=self.energy_grid_mev,

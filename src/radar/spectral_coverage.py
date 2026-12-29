@@ -81,7 +81,8 @@ def _belongs(req: _Requirement, meta: dict[str, str]) -> bool:
     return particle == "proton" and meta.get("let_role") == "proton_diagnostic"
 
 
-def _shield(meta: dict[str, str]) -> float | None:
+def spectrum_shield_depth(meta: dict[str, str]) -> float | None:
+    """Return Al depth only if all recorded material and depth tags agree."""
     values = [
         meta[key] for key in ("shielding_areal_density_g_cm2", "thickness_g_cm2") if key in meta
     ]
@@ -215,7 +216,7 @@ def spectral_coverage_table(result: CalculationResult) -> OutputTable:
         meta = dict(table.metadata)
         if meta.get("assessment_mode") != mode.value:
             continue
-        shield = _shield(meta)
+        shield = spectrum_shield_depth(meta)
         if shield is None:
             continue
         if (backend := meta.get("hze_backend")) and meta.get("location") == "behind_shield":
@@ -298,7 +299,7 @@ def spectral_coverage_table(result: CalculationResult) -> OutputTable:
         metadata={
             "contract": "RADAR_requirements_section_6_items_6_to_16",
             "assessment_mode": mode.value,
-            "requested_shields_g_cm2": json.dumps(result.config.shielding.thicknesses_g_cm2),
+            "requested_shields_g_cm2": json.dumps(list(map(float, result.config.shielding.thicknesses_g_cm2))),
             "scope": "spectral_outputs_not_release_qualification",
         },
     )

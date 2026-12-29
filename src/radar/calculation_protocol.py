@@ -163,6 +163,7 @@ def calculation_protocol_entries(
     config: CalculationConfig,
     *,
     schema_version: str = PROJECT_SCHEMA_VERSION,
+    program_version: str = __version__,
 ) -> tuple[CalculationProtocolEntry, ...]:
     """Return calculation input protocol entries."""
 
@@ -172,7 +173,7 @@ def calculation_protocol_entries(
 
     return (
         _entry("Программа", "Название программы", PROJECT_PROGRAM_NAME),
-        _entry("Программа", "Версия программы", __version__),
+        _entry("Программа", "Версия программы", program_version),
         _entry("Программа", "Версия схемы файла проекта", schema_version),
         _entry(
             "Методика расчёта",
@@ -291,6 +292,7 @@ def calculation_protocol_entries(
 
 def calculation_protocol_snapshot(
     config: CalculationConfig, *, schema_version: str = PROJECT_SCHEMA_VERSION,
+    program_version: str = __version__,
 ) -> tuple[dict[str, str], ...]:
     """Return JSON-compatible calculation protocol representation."""
 
@@ -300,7 +302,9 @@ def calculation_protocol_snapshot(
             "parameter": entry.parameter,
             "value": entry.value,
         }
-        for entry in calculation_protocol_entries(config, schema_version=schema_version)
+        for entry in calculation_protocol_entries(
+            config, schema_version=schema_version, program_version=program_version,
+        )
     )
 
 

@@ -54,16 +54,10 @@ from radar.output_tables import (
     OutputTableKind,
     output_table_from_rows,
 )
-from radar.single_event_effects import (
-    SingleEventEffectContribution,
-    SingleEventEffectMechanism,
-    SingleEventEffectPoint,
-)
 from radar.standard_output_tables import (
     DoseByThicknessPoint,
     SourceContribution,
     dose_by_thickness_output_table,
-    single_event_effects_output_table,
     source_contribution_output_table,
 )
 
@@ -364,48 +358,6 @@ def _set_solar_activity_state(
     )
 
 
-def _placeholder_dose_table(config: CalculationConfig) -> OutputTable:
-    """Return zero dose-by-thickness table for placeholder execution."""
-
-    return dose_by_thickness_output_table(
-        table_id="dose_by_thickness",
-        title="Доза по толщине защиты",
-        points=tuple(
-            DoseByThicknessPoint(
-                thickness_g_cm2=thickness,
-                value=0.0,
-            )
-            for thickness in config.shielding.thicknesses_g_cm2
-        ),
-        dose_quantity=config.dose_quantity,
-        value_unit=config.dose_unit,
-        metadata={
-            "status": "placeholder",
-            "shield_geometry": config.shielding.geometry.value,
-        },
-    )
-
-
-def _placeholder_source_contribution_table(config: CalculationConfig) -> OutputTable:
-    """Return zero source-contribution table for placeholder execution."""
-
-    return source_contribution_output_table(
-        table_id="source_contributions",
-        title="Вклады источников излучения",
-        contributions=(
-            SourceContribution(source=RadiationSource.SEP, value=0.0),
-            SourceContribution(source=RadiationSource.GCR, value=0.0),
-            SourceContribution(source=RadiationSource.ERB, value=0.0),
-        ),
-        value_title="Значение",
-        value_unit=config.dose_unit,
-        metadata={
-            "status": "placeholder",
-            "dose_quantity": config.dose_quantity.value,
-        },
-    )
-
-
 def _dose_by_thickness_table(
     *,
     config: CalculationConfig,
@@ -674,34 +626,6 @@ def _set_dose_pipeline_state(
     )
 
 
-def _placeholder_single_event_effects_table(config: CalculationConfig) -> OutputTable:
-    """Return zero single event effect table for placeholder execution."""
-
-    mechanisms = tuple(SingleEventEffectMechanism)
-
-    return single_event_effects_output_table(
-        table_id="single_event_effects",
-        title="Одиночные эффекты по толщине защиты",
-        points=tuple(
-            SingleEventEffectPoint(
-                thickness_g_cm2=thickness,
-                contributions=tuple(
-                    SingleEventEffectContribution(
-                        mechanism=mechanism,
-                        event_rate_per_day=0.0,
-                        expected_events=0.0,
-                    )
-                    for mechanism in mechanisms
-                ),
-            )
-            for thickness in config.shielding.thicknesses_g_cm2
-        ),
-        metadata={
-            "status": "placeholder",
-        },
-    )
-
-
 def _set_normative_release_state(
     *,
     result: CalculationResult,
@@ -795,7 +719,7 @@ def _set_normative_release_state(
         result.component_status(SINGLE_EVENT_EFFECTS_COMPONENT)
         is not ComponentStatus.COMPLETED
     ):
-        reasons.append("single-event-effect calculation is a placeholder")
+        reasons.append("single-event effects have not been calculated")
 
     if reasons:
         result = result.set_component_status(
@@ -915,7 +839,6 @@ def execute_calculation(
         gcr_pipeline_result=gcr_pipeline_result,
         erb_pipeline_result=erb_pipeline_result,
     )
-    result = result.set_output_table(_placeholder_single_event_effects_table(config))
     result = result.set_component_status(
         SINGLE_EVENT_EFFECTS_COMPONENT,
         ComponentStatus.INCOMPLETE,
@@ -924,11 +847,11 @@ def execute_calculation(
     result = result.add_log_entry(
         LogLevel.WARNING,
         "\u0432\u044b\u0445\u043e\u0434\u043d\u044b\u0435 \u0442\u0430\u0431\u043b\u0438\u0446\u044b",
-        "Available output tables and the temporary single-event-effects table were produced.",
+        "Available tables produced. Single-event effects not calculated; no numerical output.",
         {
             "tables": str(len(result.output_tables)),
             "dose_pipeline_status": dose_pipeline_status.value,
-            "single_event_effects_status": "placeholder",
+            "single_event_effects_status": "not_calculated",
         },
     )
     # Any later edit would invalidate the live release decision.

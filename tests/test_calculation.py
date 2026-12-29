@@ -230,7 +230,7 @@ def test_execute_calculation_omits_partial_dose_but_keeps_spectral_output_tables
     calculation_result: CalculationResult,
 ) -> None:
     output_table_ids = {table.table_id for table in calculation_result.output_tables}
-    assert "single_event_effects" in output_table_ids
+    assert "single_event_effects" not in output_table_ids
     support = next(t for t in calculation_result.output_tables if t.table_id == "proton_si_dose_support")
     assert support.kind.value == "summary" and ("included_in_total", "false") in support.metadata
     assert len(support.rows) == 3 * len(calculation_result.config.shielding.thicknesses_g_cm2)
@@ -269,22 +269,10 @@ def test_execute_calculation_omits_partial_dose_but_keeps_spectral_output_tables
     assert "source=gcr" in reasons
     assert "proton Si electronic LET dose domain is incomplete" not in reasons
 
-    see_table = next(
-        table
-        for table in calculation_result.output_tables
-        if table.table_id == "single_event_effects"
-    )
-    see_column_keys = tuple(column.key for column in see_table.columns)
-    assert [row.cells[0] for row in see_table.rows] == [1.0]
-    assert see_table.kind.value == "single_event"
-    assert ("status", "placeholder") in see_table.metadata
-    assert all(
-        row.cells[see_column_keys.index("total_event_rate_per_day")] == 0.0
-        for row in see_table.rows
-    )
-    assert all(
-        row.cells[see_column_keys.index("total_expected_events")] == 0.0 for row in see_table.rows
-    )
+    assert calculation_result.component_status("single_event_effects") is ComponentStatus.INCOMPLETE
+    assert any(dict(e.details).get("single_event_effects_status") == "not_calculated"
+               for e in calculation_result.log.entries)
+    assert all("?" not in t.title for t in calculation_result.output_tables if t.table_id.startswith("sep_"))
 
 
 def test_peak_calculation_outputs_only_peak_spectra_and_never_relabels_dose(

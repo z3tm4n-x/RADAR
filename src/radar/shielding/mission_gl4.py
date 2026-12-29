@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import gzip
 from hashlib import sha256
 from io import BytesIO
@@ -29,6 +29,7 @@ from radar.core.units import Unit
 from radar.data.integrity import validate_normative_resource_integrity
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.resources import (
+    load_normative_proton_al_range_table,
     PROTON_AL_RANGE_RESOURCE,
     P_AL27_MF3_XS_RESOURCE,
     P_AL27_MF6_PROTON_PDF_RESOURCE,
@@ -89,7 +90,8 @@ class MissionGL4:
 
     @classmethod
     def load(cls, path: Path, expected_sha256: str) -> MissionGL4:
-        from radar.shielding.mission_grids import proton_windows
+        from radar.erb.irene import AP9_MEV
+        from radar.shielding.mission_grids import depth_windows, proton_windows
 
         with path.open("rb") as stream:
             raw = stream.read(16 * 1024**2 + 1)
@@ -136,6 +138,21 @@ class MissionGL4:
                     kernels[key, j["depth"]] = _Response.parse(
                         j["response"][key], size - int(key == "ap8"), cols
                     )
+            if inputs["ap9"] == AP9_MEV:
+                # The pinned v1 archive has one extended final interval. It
+                # can only be split without recomputing the operator if every
+                # incident basis coefficient in that interval is exactly zero.
+                original = outputs["ap9"]
+                outputs["ap9"] = (*original[:-1], AP9_MEV[-1])
+                stop = load_normative_proton_al_range_table()
+                for d in _DEPTHS:
+                    edges = depth_windows(outputs, stop, d)["ap9"]
+                    response = kernels["ap9", d]
+                    if edges[:-2] != original[:-1] or response.counts[:, -1].any():
+                        raise ValueError("Archived AP9 response cannot be split without recalculation.")
+                    counts = np.pad(response.counts, ((0, 0), (0, 1)))
+                    counts.setflags(write=False)
+                    kernels["ap9", d] = replace(response, counts=counts)
             return cls(expected_sha256, inputs, outputs, kernels)
         except (KeyError, AttributeError, TypeError, OverflowError) as exc:
             raise ValueError("Malformed GL4 response.") from exc
@@ -197,6 +214,10 @@ class MissionGL4:
         else:
             raise ValueError("Unsupported GL4 source.")
         edges = self.outputs[key[:3]]
+        if key == "ap9":
+            from radar.shielding.mission_grids import depth_windows
+
+            edges = depth_windows(self.outputs, load_normative_proton_al_range_table(), d)[key]
         if (
             (spectrum.bin_edges if binned else spectrum.x) != self.inputs.get(key)
             or edges != primary.bin_edges

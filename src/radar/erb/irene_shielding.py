@@ -33,6 +33,7 @@ from radar.erb.shielding import (
 from radar.shielding import proton_al_secondary as secondary
 from radar.shielding.proton_al_survival import apply_proton_nonelastic_survival_to_primary_spectrum
 from radar.shielding.proton_incident_panels import _outside_reaction_support_at_every_depth
+from radar.shielding.proton_windows import ap9_exit_window
 from radar.shielding.resources import ShieldingNormativeTables, load_normative_shielding_tables
 
 Array = NDArray[np.float64]
@@ -77,6 +78,7 @@ class _IncidentResponse:
         self.depth = thickness
         self.edges = edges
         self.stop = tables.proton_al_range
+        self.centers = ap9_exit_window(AP9_MEV, self.stop, thickness).centers
         self.kernel = tables.secondary_proton_kernel
         if not self.kernel.products:
             raise ValueError("Missing secondary proton products.")
@@ -102,7 +104,7 @@ class _IncidentResponse:
     def __call__(self, energy: float) -> Array:
         r = secondary._single_incident_secondary_response(
             entrance_energy_mev=energy,
-            output_centers_mev=AP9_MEV,
+            output_centers_mev=self.centers,
             output_edges_mev=tuple(self.edges.tolist()),
             thickness_g_cm2=self.depth,
             depth_steps=24,
@@ -185,11 +187,14 @@ class _SecondaryMatrix:
 
 def _primary(tables: ShieldingNormativeTables, depth: float, source: Spectrum1D) -> Spectrum1D:
     if source.particle is Particle.PROTON:
+        window = ap9_exit_window(source.x, tables.proton_al_range, depth)
         return apply_proton_nonelastic_survival_to_primary_spectrum(
             spectrum=source,
             stopping_table=tables.proton_al_range,
             cross_section_table=tables.al27_nonelastic_xs,
             thickness_g_cm2=depth,
+            output_energy_centers_mev=window.centers,
+            output_bin_edges_mev=window.edges,
         )
     return calculate_erb_electron_shielding_spectrum(
         spectrum=source, tables=tables, thickness_g_cm2=depth

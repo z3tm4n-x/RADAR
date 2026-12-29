@@ -24,7 +24,7 @@ from radar.erb.mcilwain import _PROTON_EDGES
 from radar.gcr.event_grid import build_ost_event_grid_plan
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.mission_gl4 import MissionGL4, RESOURCES, _Response
-from radar.shielding.mission_grids import Grid, mission_grids, proton_windows
+from radar.shielding.mission_grids import Grid, depth_windows, mission_grids, proton_windows
 from radar.shielding.mission_native import LIB, Responses
 from radar.shielding.mission_prepared import PreparedRows, prepared_directory
 from radar.shielding.proton_incident_panels import _outside_reaction_support_at_every_depth
@@ -70,6 +70,7 @@ def _build_depth(
     prepared: PreparedRows | None = None,
 ) -> dict[tuple[str, float], _Response]:
     stop = load_normative_proton_al_range_table()
+    windows = depth_windows(windows, stop, d)
     kernel = load_normative_secondary_proton_kernel()
     support = kernel.incident_energy_support
     if support is None:
@@ -172,6 +173,7 @@ def _encode_depth(kernels: dict[tuple[str, float], _Response], d: float) -> byte
 
 def _decode_depth(data: bytes, axes: dict[str, Grid], windows: dict[str, Grid],
                   d: float) -> dict[tuple[str, float], _Response]:
+    windows = depth_windows(windows, load_normative_proton_al_range_table(), d)
     rows = json.loads(data)
     if not isinstance(rows, dict) or set(rows) != set(_KEYS):
         raise ValueError("Incomplete cached GL4 response.")

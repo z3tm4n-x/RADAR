@@ -81,6 +81,35 @@ def response(tmp_path: Path, payload: dict[str, Any]) -> gl4.MissionGL4:
     return _read(tmp_path, gzip.compress(json.dumps(payload).encode()))
 
 
+def test_archived_ap9_last_cell_must_be_empty_to_split(
+    tmp_path: Path, payload: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from radar.erb import irene
+    from radar.shielding.proton_al import log_bin_edges_from_centers
+
+    nodes = (1., 3., 4.)
+    native = log_bin_edges_from_centers(nodes)
+    monkeypatch.setattr(mission_grids, "proton_windows", lambda: {"ap8": EDGES, "ap9": native})
+    payload["outputs"]["ap9"] = native
+    monkeypatch.setattr(irene, "AP9_MEV", nodes)
+    monkeypatch.setattr(mission_grids, "AP9_MEV", nodes)
+    monkeypatch.setattr(gl4, "load_normative_proton_al_range_table", lambda: SimpleNamespace(
+        range_at_energy=lambda e: 100. * e, energy_at_range=lambda r: r / 100.,
+        range_g_cm2=(0., 500.),
+    ))
+    payload["inputs"]["ap9"] = nodes
+    for job in payload["jobs"]:
+        job["response"]["ap9"]["counts"] = [[1, 4, 1], [3, 2, 0], [5, 1, 0]]
+    with pytest.raises(ValueError, match="cannot be split"):
+        _read(tmp_path, gzip.compress(json.dumps(payload).encode()))
+    for job in payload["jobs"]:
+        for row in job["response"]["ap9"]["counts"]:
+            row[-1] = 0
+    updated = _read(tmp_path, gzip.compress(json.dumps(payload).encode()))
+    assert updated.outputs["ap9"][-1] == 4.
+    assert updated._response("ap9", 1.).counts.tolist() == [[1, 4, 0, 0], [3, 2, 0, 0], [5, 1, 0, 0]]
+
+
 def _pair(*, cumulative: bool = False) -> tuple[Spectrum1D, Spectrum1D]:
     source = Spectrum1D(
         x=NODES,

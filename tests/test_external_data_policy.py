@@ -20,6 +20,8 @@ import conftest as policy
     ("test_astar_helium_comparison.py", "test_reference_total_and_csda_not_projected", {"runner"}),
     ("test_catima_candidate_generator.py", "test_changed_source_is_rejected", {"generator"}),
     ("test_iaea_stopping_controls.py", "test_missing_selected_record_inventory_rejected", {"generator"}),
+    ("test_iaea_stopping_comparison.py", "test_run_report_keeps_sources_separate_and_all_gates_closed", {"case"}),
+    ("test_nymmik_source_validation.py", "test_source_reference_does_not_silently_apply_radar_floor", {"runner"}),
     ("test_srim_source_catalog.py", "test_noncontrol_values_rejected_before_formatting", set()),
     ("test_srim_source_extension.py", "test_noncontrol_cannot_format_native_input", set()),
     ("test_gsi_atima_anchors.py", "test_collect", {"native_report"}),
@@ -30,6 +32,9 @@ def test_synthetic_items_stay_enabled(module: str, function: str, fixtures: set[
 
 @pytest.mark.parametrize("module,fixture,expected", [
     ("test_nist_astar.py", "members", policy.ARCHIVE),
+    ("test_nymmik_source_validation.py", "source_text", policy.NYMMIK + "cornymmik"),
+    ("test_nymmik_source_validation.py", "report", policy.NYMMIK_LIBRARY + "atInvVect.c"),
+    ("test_iaea_stopping_reference.py", "actual_report", policy.IAEA + "data.zip"),
     ("test_nist_astar_live.py", "aluminum_html", policy.STAR + "live_astar_013.html"),
     ("test_astar_helium_controls.py", "control_context", policy.HEADER),
     ("test_astar_helium_comparison.py", "comparison_context", policy.STAR + "download.html"),
@@ -97,10 +102,12 @@ def test_srim_snapshot_is_offline_and_requires_both_revisions(
     assert path.read_bytes() == b"reviewed"
 
 
-def _item(module: str, function: str, fixtures: tuple[str, ...] = ()) -> tuple[pytest.Item, list[Any]]:
+def _item(module: str, function: str, fixtures: tuple[str, ...] = (), *,
+          require: bool = False) -> tuple[pytest.Item, list[Any]]:
     marks: list[Any] = []
     value = SimpleNamespace(path=Path(module), originalname=function,
                             name=function + "[parameter]", fixturenames=fixtures,
+                            config=SimpleNamespace(getoption=lambda option: require),
                             add_marker=marks.append)
     return cast(pytest.Item, value), marks
 
@@ -124,6 +131,14 @@ def test_present_artifact_setup_does_not_skip(monkeypatch: pytest.MonkeyPatch) -
     item, _ = _item("test_nist_astar.py", "test_invalid_lookup")
     monkeypatch.setattr(policy, "missing_artifacts", lambda paths: ())
     policy.pytest_runtest_setup(item)
+
+
+def test_strict_external_mode_fails_instead_of_skipping(monkeypatch: pytest.MonkeyPatch) -> None:
+    item, _ = _item("test_iaea_stopping_reference.py", "test_actual_selection_coverage",
+                    ("actual_report",), require=True)
+    monkeypatch.setattr(policy, "missing_artifacts", lambda paths: paths)
+    with pytest.raises(pytest.fail.Exception, match="references.zip"):
+        policy.pytest_runtest_setup(item)
 
 
 def test_fixture_requirements_are_deduplicated() -> None:

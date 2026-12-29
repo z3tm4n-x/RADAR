@@ -178,7 +178,8 @@ def check_coverage(case, rows):
 def audit(case, path, inputs, tracks):
     cfg = case.expected()
     project = read_project_file(path)
-    result = project.calculation_result
+    # The frozen 4.10 series predates the versioned result envelope.
+    result = project.archived_result if project.has_legacy_result else project.calculation_result
     require(
         project.calculation_config == cfg
         and result is not None

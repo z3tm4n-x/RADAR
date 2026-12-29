@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from radar.__main__ import main
-from radar.calculation import _placeholder_single_event_effects_table, _set_normative_release_state
+from radar.calculation import _set_normative_release_state
 from radar.calculation_result_snapshot import (
     calculation_result_from_snapshot,
     calculation_result_snapshot,
@@ -24,12 +24,20 @@ def _config() -> CalculationConfig:
     return CalculationConfig(MissionConfig(2026, 5), OrbitConfig.circular(400.0, 51.6))
 
 
+def _legacy_placeholder():
+    return output_table_from_rows(
+        table_id="single_event_effects", title="Legacy", kind=OutputTableKind.SUMMARY,
+        columns=(OutputTableColumn("value", "value"),), rows=({"value": 0.0},),
+        metadata={"status": "placeholder"},
+    )
+
+
 def test_forged_release_with_missing_spectra_and_see_is_diagnostic(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     result = CalculationResult(_config())
     result = result.set_output_table(spectral_coverage_table(result))
-    result = result.set_output_table(_placeholder_single_event_effects_table(result.config))
+    result = result.set_output_table(_legacy_placeholder())
     result = result.set_component_status(COVERAGE_TABLE_ID, ComponentStatus.INCOMPLETE)
     result = result.set_component_status("single_event_effects", ComponentStatus.SKIPPED)
     result = result.set_component_status(NORMATIVE_RELEASE_COMPONENT, ComponentStatus.COMPLETED)
@@ -70,12 +78,12 @@ def _complete_fixture() -> CalculationResult:
         COVERAGE_TABLE_ID, "single_event_effects",
     ):
         result = result.set_component_status(component, ComponentStatus.COMPLETED)
-    for table_id in (COVERAGE_TABLE_ID, "dose_by_thickness", "single_event_effects"):
+    for table_id in ("dose_by_thickness", "single_event_effects"):
         result = result.set_output_table(output_table_from_rows(
             table_id=table_id, title=table_id, kind=OutputTableKind.SUMMARY,
             columns=(OutputTableColumn("value", "value"),), rows=({"value": 1.0},),
         ))
-    return result
+    return result.set_output_table(spectral_coverage_table(result))
 
 
 def _validate(result: CalculationResult, monkeypatch: pytest.MonkeyPatch) -> CalculationResult:
@@ -127,7 +135,7 @@ def test_live_release_gate_rejects_status_and_table_contradictions(
         result.set_component_status("dose_pipeline", ComponentStatus.SKIPPED),
         result.set_component_status("single_event_effects", ComponentStatus.NOT_STARTED),
         result.set_component_status(COVERAGE_TABLE_ID, ComponentStatus.INCOMPLETE),
-        result.set_output_table(_placeholder_single_event_effects_table(result.config)),
+        result.set_output_table(_legacy_placeholder()),
         replace(result, output_tables=()),
     ):
         checked = _validate(invalid, monkeypatch)

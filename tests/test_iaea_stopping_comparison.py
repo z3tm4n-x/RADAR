@@ -70,9 +70,29 @@ def _native_row(key: tuple[int, int, int, float], *, prediction: float = 110.) -
     }
 
 
+def test_retained_landing_page_matches_pinned_identity(runner: ModuleType) -> None:
+    assert runner.native.sha256(runner.ROOT / runner.INDEX) == runner.INDEX_SHA256
+
+
+def test_retained_catima_header_is_in_comparison_sources(runner: ModuleType) -> None:
+    assert any(path.endswith("data_ionisation_potential.h") for path in runner._implementation_hashes())
+
+
 @pytest.fixture
 def case(runner: ModuleType, monkeypatch: pytest.MonkeyPatch,
          tmp_path: Path) -> dict[str, Any]:
+    # Pin a synthetic page just as we pin the synthetic controls. Do not
+    # bypass either hash check in the reader, or need a private download.
+    page = tmp_path / "synthetic-index.html"
+    page.write_bytes(b"synthetic catalog only")
+    monkeypatch.setattr(runner, "INDEX", str(page.resolve()))
+    monkeypatch.setattr(runner, "INDEX_SHA256", hashlib.sha256(page.read_bytes()).hexdigest())
+    header = tmp_path / "synthetic-catima.h"
+    header.write_bytes(b"synthetic material data")
+    monkeypatch.setattr(runner, "IMPLEMENTATION", tuple(
+        str(header.resolve()) if path.endswith("data_ionisation_potential.h") else path
+        for path in runner.IMPLEMENTATION
+    ))
     data = tmp_path / "synthetic-data.zip"
     refs = tmp_path / "synthetic-refs.zip"
     data.write_bytes(b"synthetic source; archive parser tested separately")
@@ -141,7 +161,8 @@ def case(runner: ModuleType, monkeypatch: pytest.MonkeyPatch,
     path.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
     monkeypatch.setattr(runner, "load_archives", lambda *_: deepcopy(inventory))
     monkeypatch.setattr(runner, "build_inventory", lambda archive: archive)
-    return {"data": data, "refs": refs, "native": path, "inventory": inventory, "payload": payload,
+    return {"data": data, "refs": refs, "native": path, "page": page, "header": header,
+            "inventory": inventory, "payload": payload,
             "production": production, "source_pins": source_pins, "implementation": implementation}
 
 
@@ -393,7 +414,9 @@ def test_json_duplicates_and_nonfinite_rejected(runner: ModuleType, case: dict[s
         _run(runner, case)
 
 
-@pytest.mark.parametrize("which", ["data", "refs", "native", "production", "source_pins", "implementation", "inventory"])
+@pytest.mark.parametrize("which", [
+    "data", "refs", "native", "page", "header", "production", "source_pins", "implementation", "inventory",
+])
 def test_mutation_during_comparison_fails_closed(
     runner: ModuleType, case: dict[str, Any], monkeypatch: pytest.MonkeyPatch, which: str,
 ) -> None:
@@ -405,7 +428,7 @@ def test_mutation_during_comparison_fails_closed(
         result: dict[str, Any] = original(record, native_row)
         if not called:
             called = True
-            if which in ("data", "refs", "native"):
+            if which in ("data", "refs", "native", "page", "header"):
                 case[which].write_bytes(case[which].read_bytes() + b" ")
             elif which == "inventory":
                 case["inventory"]["selected_records"][0]["raw_fields"]["comments"] += " tampered"

@@ -11,13 +11,17 @@ from radar.core.profiles import MethodologyProfile
 from radar.core.types import AssessmentMode
 from radar.shielding import sphere_secondary as ss
 from radar.shielding import proton_al_secondary as inner
+from radar.shielding.resources import (
+    load_normative_proton_al_range_table,
+    load_normative_secondary_proton_kernel,
+)
 from radar.validation.stage4_spectra import (
     STAGE4_REFERENCE_SCENARIOS,
     build_stage4_reference_config,
 )
 
 
-def test_sphere_intersections_and_orientation():
+def test_sphere_intersections_and_orientation() -> None:
     for d in (0.01, 1.0, 10.0):
         for r in (0.0, 0.2 * d, 0.9 * d, d):
             assert ss.incoming_path(d, r, 1.0) == pytest.approx(d - r)
@@ -33,9 +37,10 @@ def test_sphere_intersections_and_orientation():
             ss.incoming_path(*args)
 
 
-def test_optical_agrees_with_scalar_on_each_segment():
-    stop = ss.load_normative_proton_al_range_table()
-    kernel = ss.load_normative_secondary_proton_kernel()
+def test_optical_agrees_with_scalar_on_each_segment() -> None:
+    stop = load_normative_proton_al_range_table()
+    kernel = load_normative_secondary_proton_kernel()
+    assert kernel.nonelastic_cross_section is not None
     tab = inner._build_nonelastic_optical_depth_table(
         stopping_table=stop, cross_section_table=kernel.nonelastic_cross_section
     )
@@ -47,9 +52,10 @@ def test_optical_agrees_with_scalar_on_each_segment():
     )
 
 
-def test_ray_transport_matches_independent_scalar_path(monkeypatch):
-    stop = ss.load_normative_proton_al_range_table()
-    kernel = ss.load_normative_secondary_proton_kernel()
+def test_ray_transport_matches_independent_scalar_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    stop = load_normative_proton_al_range_table()
+    kernel = load_normative_secondary_proton_kernel()
+    assert kernel.nonelastic_cross_section is not None
     optics = inner._build_nonelastic_optical_depth_table(
         stopping_table=stop, cross_section_table=kernel.nonelastic_cross_section
     )
@@ -65,9 +71,9 @@ def test_ray_transport_matches_independent_scalar_path(monkeypatch):
     expected = []
     grid = np.array(stop.energy_mev)
 
-    def derivative(e):
+    def derivative(e: float) -> float:
         j = grid.searchsorted(e)
-        return (stop.range_g_cm2[j] - stop.range_g_cm2[j - 1]) / (grid[j] - grid[j - 1])
+        return float((stop.range_g_cm2[j] - stop.range_g_cm2[j - 1]) / (grid[j] - grid[j - 1]))
 
     for e, b, mu, mass in samples:
         h = min(d, stop.range_at_energy(b) - stop.range_g_cm2[0])
@@ -82,9 +88,9 @@ def test_ray_transport_matches_independent_scalar_path(monkeypatch):
     np.testing.assert_allclose(np.column_stack(batch), expected, rtol=1.0e-12)
 
 
-def test_projection_matches_direct_fold_for_all_four_grids():
-    stop = ss.load_normative_proton_al_range_table()
-    kernel = ss.load_normative_secondary_proton_kernel()
+def test_projection_matches_direct_fold_for_all_four_grids() -> None:
+    stop = load_normative_proton_al_range_table()
+    kernel = load_normative_secondary_proton_kernel()
     cfg = replace(
         build_stage4_reference_config(
             STAGE4_REFERENCE_SCENARIOS[0],
@@ -100,11 +106,16 @@ def test_projection_matches_direct_fold_for_all_four_grids():
     # Integrate the same geometry without a matrix. Nonconstant input exposes
     # swapped basis columns and treating AP8 as point samples.
     y = {k: np.linspace(1.0, 5.0, len(job.inputs[k]) - int(k == "ap8")) for k in ss.KEYS}
-    direct = {k: np.zeros(len(job.outputs[k[:3]]) + 1) for k in ss.KEYS}
+    windows = job.outputs.copy()
+    cutoff = np.interp(np.interp(2000., stop.energy_mev, stop.range_g_cm2) - d,
+                       stop.range_g_cm2, stop.energy_mev)
+    assert windows["ap9"][-1] == 2000.
+    windows["ap9"] = (*windows["ap9"][:-1], float(cutoff), 2000.)
+    direct = {k: np.zeros(len(windows[k[:3]]) + 1) for k in ss.KEYS}
     for entry, residual, weights in ss._rays(d, orders, stop, kernel):
         out = np.interp(residual, stop.range_g_cm2, stop.energy_mev)
         for k in ss.KEYS:
-            edges = job.outputs[k[:3]]
+            edges = windows[k[:3]]
             if k == "ap8":
                 pos = np.searchsorted(job.inputs[k], entry, side="right") - 1
                 source = np.where(
@@ -126,7 +137,7 @@ def test_projection_matches_direct_fold_for_all_four_grids():
 
 
 @pytest.mark.parametrize("opts", [[], ["--mission-gl4", "any", "--mission-gl4-sha256", "a" * 64]])
-def test_cli_requires_new_output_and_disallows_collinear_archive(tmp_path: Path, opts):
+def test_cli_requires_new_output_and_disallows_collinear_archive(tmp_path: Path, opts: list[str]) -> None:
     original = tmp_path / "old.json"
     original.write_text("unchanged", encoding="utf-8")
     assert main(["run", str(original), "--sphere-secondaries", *opts]) == 1

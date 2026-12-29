@@ -103,6 +103,8 @@ class CalculationResult:
     model_info: tuple[ModelInfo, ...] = ()
     input_data_info: tuple[InputDataInfo, ...] = ()
     output_tables: tuple[OutputTable, ...] = ()
+    # Unversioned historical outputs are inspectable, never reusable as fresh results.
+    archived: bool = field(default=False, kw_only=True, repr=False)
     # A decision applies only to the exact result the live validator examined.
     # Neither a snapshot nor dataclasses.replace carries init=False fields over.
     _release_validated: bool = field(default=False, init=False, compare=False, repr=False)
@@ -210,7 +212,8 @@ class CalculationResult:
         """Saved component statuses are historical facts, not permission to issue."""
 
         return (
-            self._release_validated
+            not self.archived
+            and self._release_validated
             and not self.has_errors()
             and self.component_status(NORMATIVE_RELEASE_COMPONENT)
             is ComponentStatus.COMPLETED

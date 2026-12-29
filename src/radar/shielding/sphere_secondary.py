@@ -24,7 +24,7 @@ from radar.nuclear.kalbach import KalbachMann, PROTON_AL27_DRIFT
 from radar.nuclear.tendl import parse_mf6_secondary_proton_points
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.mission_gl4 import MissionGL4, RESOURCES, _Response
-from radar.shielding.mission_grids import Grid, proton_windows
+from radar.shielding.mission_grids import Grid, depth_windows, proton_windows
 from radar.shielding.mission_local import _axes
 from radar.shielding.proton_al import ProtonAlRangeEnergyTable
 from radar.shielding.proton_al_survival import (
@@ -333,6 +333,7 @@ def build_sphere_depth(
     if not isfinite(d) or d <= 0:
         raise ValueError("A positive aluminium thickness is required.")
     stop = load_normative_proton_al_range_table()
+    windows = depth_windows(windows, stop, d)
     kernel = load_normative_secondary_proton_kernel()
     source, edges, data = _matrix(axes, windows, d, orders, stop, kernel)
     return {

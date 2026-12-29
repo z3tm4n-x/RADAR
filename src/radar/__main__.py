@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from concurrent.futures import BrokenExecutor
 from io import TextIOWrapper
@@ -25,7 +26,7 @@ from radar.core.project import (
 )
 from radar.erb.irbem import IrbemError
 from radar.erb.irene_cli import IreneError
-from radar.core.result import InputDataInfo
+from radar.core.result import ComponentStatus, InputDataInfo
 from radar.core.types import AssessmentMode, DoseQuantity, OrbitType, SolarActivityLevel
 from radar.core.units import Unit
 from radar.output_tables import TableCell
@@ -116,10 +117,14 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    verify = subparsers.add_parser("verify", help="проверить целостность расчёта без пересчёта")
+    verify.add_argument("input", type=Path)
+
     init_parser = subparsers.add_parser(
         "init",
         help="создать входной файл проекта RADAR",
     )
+    init_parser.add_argument("--overwrite", action="store_true", help="разрешить замену файла проекта")
     init_parser.add_argument(
         "output",
         type=Path,
@@ -268,8 +273,9 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "-o",
         type=Path,
         default=None,
-        help="выходной файл проекта RADAR; по умолчанию перезаписывается входной файл",
+        help="новый результат; по умолчанию <имя>.result.json рядом с исходным проектом",
     )
+    run_parser.add_argument("--overwrite", action="store_true", help="явно разрешить замену результата")
     run_parser.add_argument(
         "--catima-hze-bundle", type=Path, default=None,
         help="явный комплект вместо штатной CATIMA для переноса ТЗЧ; нужен SHA256",
@@ -332,6 +338,11 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="файл проекта RADAR",
     )
     show_detail = show_parser.add_mutually_exclusive_group()
+    show_detail.add_argument("--list-tables", action="store_true", help="все идентификаторы таблиц")
+    show_detail.add_argument(
+        "--spectral-forms", type=Path,
+        help="инженерные формы пяти спектров выбранного режима, новый файл JSON или JSON.gz",
+    )
     show_detail.add_argument(
         "--proton-table", choices=("sep", "gcr", "erb"),
         help="таблица для ТЗ: дифференциальные спектры протонов СКЛ, ГКЛ или ЕРПЗ",
@@ -442,7 +453,15 @@ def _run_init_command(args: argparse.Namespace) -> int:
     """Run init command."""
 
     config = _calculation_config_from_init_args(args)
-    project_file = save_project_file(args.output, config)
+    from radar.model_registry import source_model_instances_for_pipeline_config
+    from radar.sep.model import SepModelInput
+
+    sep, _, _ = source_model_instances_for_pipeline_config(config)
+    count, _, _ = sep.proton_inputs(SepModelInput(config.mission))
+    q = config.mission.sep_exceedance_probability
+    domain = "основной диапазон" if 0.01 <= q <= 0.5 else "расширение по таблицам, вне 0,01–0,5"
+    print(f"СКЛ: n={count.expected_events:.8g}, q={q:g} ({domain}). Опоры флюенса и пика проверены.")
+    project_file = save_project_file(args.output, config, replace_existing=args.overwrite)
 
     print(f"Файл проекта RADAR создан: {args.output}")
     _print_spectral_settings(config)
@@ -479,11 +498,17 @@ def _run_project(args: argparse.Namespace) -> int:
             raise ValueError("--sphere-secondaries требует новый отдельный файл --output.")
     if args.irene_blocks is not None and args.mission_gl4 is None and not args.sphere_secondaries:
         raise ValueError("--irene-blocks требует --mission-gl4 или --sphere-secondaries.")
+    if args.irene_fast is not None and args.output is None:
+        raise ValueError("При смене точности IRENE нужен новый отдельный файл --output.")
+    if args.output is None:
+        args.output = args.input.with_name(args.input.stem + ".result.json")
+    if args.output.exists() and not args.overwrite:
+        raise ValueError("Файл результата уже существует. Укажите новый --output или --overwrite.")
     if args.irene_fast is not None:
         if args.mission_gl4 is not None or args.sphere_secondaries or args.catima_hze_bundle is not None:
             raise ValueError("Смену точности IRENE нельзя совмещать с заменой расчётных таблиц.")
         project_file = calculate_project_file(
-            args.input, output_path=args.output, irene_fast=args.irene_fast,
+            args.input, output_path=args.output, irene_fast=args.irene_fast, replace_existing=args.overwrite,
         )
     elif args.mission_gl4 is not None or args.sphere_secondaries:
         replay = None
@@ -503,6 +528,7 @@ def _run_project(args: argparse.Namespace) -> int:
         )
         project_file = calculate_project_file(
             args.input, output_path=args.output, hze_transport=catima, mission=mission,
+            replace_existing=args.overwrite,
         )
     elif args.catima_hze_bundle is not None:
         catima_hze = CatimaHzeTransportOptions.from_bundle(
@@ -510,9 +536,12 @@ def _run_project(args: argparse.Namespace) -> int:
         )
         project_file = calculate_project_file(
             args.input, output_path=args.output, hze_transport=catima_hze,
+            replace_existing=args.overwrite,
         )
     else:
-        project_file = calculate_project_file(args.input, output_path=args.output)
+        project_file = calculate_project_file(
+            args.input, output_path=args.output, replace_existing=args.overwrite,
+        )
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
@@ -593,6 +622,7 @@ def _print_project_summary(project_file: ProjectFile) -> None:
 
     print(f"Программа: {project_file.program_name}")
     if result is not None:
+        print(f"Алгоритм: {project_file.algorithm_id}. SHA256: {project_file.result_sha256}")
         pins = {k: v for entry in result.log.entries for k, v in entry.details}
         if "radbelt_spacepy_version" in pins:
             digest = pins.get("radbelt_irbem_sha256", "не записана")
@@ -650,6 +680,9 @@ def _print_project_summary(project_file: ProjectFile) -> None:
     print(f"Дозовая величина: {config.dose_quantity.value}")
     print(f"Единица дозы: {config.dose_unit.value}")
 
+    if project_file.has_legacy_result:
+        print("Архивный расчёт без отпечатка. Для выдачи нужен новый расчёт в отдельном файле.")
+        return
     if result is None:
         print("Результат расчёта: отсутствует")
         print("Выходные таблицы: отсутствуют")
@@ -665,8 +698,19 @@ def _print_project_summary(project_file: ProjectFile) -> None:
         print("Исходные данные расчёта: отсутствуют")
 
     if result.output_tables:
-        table_ids = ", ".join(table.table_id for table in result.output_tables)
-        print(f"Выходные таблицы: {table_ids}")
+        print(f"Выходные таблицы: {len(result.output_tables)}. Список: show <проект> --list-tables.")
+        if len(result.output_tables) <= 10:
+            print(", ".join(t.table_id for t in result.output_tables))
+        coverage = next((t for t in result.output_tables if t.table_id == COVERAGE_TABLE_ID), None)
+        if coverage is not None:
+            i = next(i for i, col in enumerate(coverage.columns) if col.key == "status")
+            counts = Counter(row.cells[i] for row in coverage.rows)
+            print(f"Спектры: доступны {counts['available']}, неполные {counts['incomplete']}, "
+                  f"отсутствуют {counts['missing'] + counts['unavailable']}, "
+                  f"неоднозначны {counts['ambiguous']}, не запрошены {counts['not_requested']}.")
+            print("Причины по каждой защите: show <проект> --spectral-coverage.")
+        if result.component_status("single_event_effects") is not ComponentStatus.COMPLETED:
+            print("ОРЭ не рассчитаны. Числовых значений нет.")
     else:
         print("Выходные таблицы: отсутствуют")
 
@@ -736,11 +780,26 @@ def _run_show_command(args: argparse.Namespace) -> int:
     if args.tsv is not None and not args.proton_table:
         raise ValueError("--tsv требует --proton-table.")
     project_file = read_project_file(args.input)
+    if args.list_tables:
+        if project_file.calculation_result is None:
+            raise ValueError("Нет актуальных таблиц. Нужен расчёт в новый файл.")
+        for output in project_file.calculation_result.output_tables:
+            print(f"{output.table_id}\t{output.title}")
+        return 0
+    if args.spectral_forms is not None:
+        from radar.report_io import write_new_json_report
+        from radar.spectral_forms import spectral_forms
+
+        write_new_json_report(args.spectral_forms, spectral_forms(project_file))
+        print(f"Инженерные формы: {args.spectral_forms}. См. статус каждого столбца. Не нормативный выпуск.")
+        return 0
     if args.proton_table:
         from radar.compact_spectra import compact_proton_tsv
 
         result = project_file.calculation_result
         if result is None:
+            if project_file.has_legacy_result:
+                raise ValueError("Архивный расчёт: перед выдачей TSV выполните run с новым --output.")
             raise ValueError("В проекте ещё нет расчёта спектров.")
         config = project_file.calculation_config
         orbit = config.orbit
@@ -752,11 +811,24 @@ def _run_show_command(args: argparse.Namespace) -> int:
         )
         if args.proton_table == "erb":
             settings += f"; {erb_model_title(config.source_model_selection.erb_model_family)}"
+            if config.methodology.profile is DEFAULT_ENGINEERING_PROFILE:
+                if config.irene_fast:
+                    settings += "; IRENE Mean: быстрая выборка витков за САС, допуск 10% не гарантирован"
+                elif config.irene_full_mission:
+                    settings += "; IRENE Mean: все витки за САС"
+                else:
+                    settings += "; IRENE Mean: обзор первых 10 витков"
+            elif config.methodology.profile is MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN:
+                settings += "; AP8MIN" if config.assessment_mode is AssessmentMode.PEAK else "; AP8MIN/MAX"
         else:
             settings += f"; Kp = {config.kp}"
             if args.proton_table == "sep":
                 settings += f"; P превышения = {mission.sep_exceedance_probability:g}"
-        table = settings.replace(".", ",") + "\n" + compact_proton_tsv(
+        if config.assessment_mode is AssessmentMode.PEAK:
+            settings += "; поканальная огибающая, не одновременный спектр"
+        origin = (f"RADAR {project_file.program_version}; {project_file.algorithm_id}; "
+                  f"SHA256: {project_file.result_sha256}; инженерная оценка")
+        table = origin + "\n" + settings.replace(".", ",") + "\n" + compact_proton_tsv(
             result.output_tables, source=args.proton_table,
             mode=config.assessment_mode.value,
         )
@@ -831,6 +903,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "init":
             return _run_init_command(args)
+
+        if args.command == "verify":
+            saved = read_project_file(args.input)
+            if saved.calculation_result is None:
+                reason = "Архивный результат без проверки" if saved.has_legacy_result else "Нет расчёта"
+                raise ValueError(f"{reason}. Выполните run с новым --output.")
+            print(f"Целостность проверена. {saved.algorithm_id}, SHA256: {saved.result_sha256}")
+            print("Это проверка файла, не подтверждение методики или права выпуска.")
+            return 0
 
         if args.command == "prepare-gl4":
             from radar.shielding.mission_local import LocalMissionGL4

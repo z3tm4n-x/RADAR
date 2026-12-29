@@ -26,6 +26,7 @@ from radar.shielding.proton_al_survival import (
     apply_proton_nonelastic_survival_to_primary_spectrum,
 )
 from radar.shielding.resources import ShieldingNormativeTables
+from radar.shielding.proton_windows import ap9_exit_window
 
 ERB_PROTON_AL_SHIELDING_MODEL = "erb_proton_al_shielding_primary_survival_secondary"
 ERB_ELECTRON_AL_SHIELDING_MODEL = "erb_electron_al_shielding_primary_csda"
@@ -231,10 +232,26 @@ def calculate_erb_proton_shielding_spectrum(
 
     _validate_erb_proton_spectrum(spectrum)
 
+    split_source = (
+        thickness_g_cm2 > 0.0
+        and spectrum.ordinate_basis is SpectrumOrdinateBasis.POINT_SAMPLE
+        and bool(spectrum.transformation_chain)
+        and any(
+            (key, "linear_adaptive_midpoints") in spectrum.transformation_chain[-1].parameters
+            for key in ("irene_secondary_source", "irene_secondary_fallback")
+        )
+    )
+    window = (
+        ap9_exit_window(spectrum.x, tables.proton_al_range, thickness_g_cm2)
+        if split_source else None
+    )
+
     primary = shield_proton_spectrum_primary_through_al(
         spectrum=spectrum,
         table=tables.proton_al_range,
         thickness_g_cm2=thickness_g_cm2,
+        output_energy_centers_mev=window.centers if window else None,
+        output_bin_edges_mev=window.edges if window else None,
         reconstruct_bins=spectrum.bin_edges is not None,
     )
 
@@ -245,6 +262,8 @@ def calculate_erb_proton_shielding_spectrum(
             cross_section_table=tables.al27_nonelastic_xs,
             thickness_g_cm2=thickness_g_cm2,
             integration_steps=survival_integration_steps,
+            output_energy_centers_mev=window.centers if window else None,
+            output_bin_edges_mev=window.edges if window else None,
             reconstruct_bins=spectrum.bin_edges is not None,
         )
     else:
@@ -253,18 +272,10 @@ def calculate_erb_proton_shielding_spectrum(
     if include_secondary_protons and thickness_g_cm2 > 0.0 and tables.mission_gl4 is not None:
         secondary = tables.mission_gl4.secondary(spectrum, primary_survived, thickness_g_cm2)
     elif include_secondary_protons:
-        split_source = (
-            thickness_g_cm2 > 0.0
-            and spectrum.ordinate_basis is SpectrumOrdinateBasis.POINT_SAMPLE
-            and bool(spectrum.transformation_chain)
-            and any(
-                (key, "linear_adaptive_midpoints") in spectrum.transformation_chain[-1].parameters
-                for key in ("irene_secondary_source", "irene_secondary_fallback")
-            )
-        )
         secondary = calculate_secondary_proton_spectrum_through_al(
             incident_spectrum=_linear_incident_bins(spectrum) if split_source else spectrum,
-            output_energy_centers_mev=spectrum.x if split_source else None,
+            output_energy_centers_mev=window.centers if window else None,
+            output_bin_edges_mev=window.edges if window else None,
             stopping_table=tables.proton_al_range,
             kernel=tables.secondary_proton_kernel,
             thickness_g_cm2=thickness_g_cm2,

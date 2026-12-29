@@ -383,6 +383,14 @@ def shield_proton_spectrum_primary_through_al(
     output_centers = spectrum.x if output_energy_centers_mev is None else output_energy_centers_mev
     edges = requested_edges or spectrum.bin_edges or log_bin_edges_from_centers(output_centers)
     source_domain = spectrum.bin_edges or spectrum.x
+    # At an explicit CSDA endpoint, inverse interpolation can round the
+    # entrance down by an ulp, leaking a positive count into the next bin.
+    # Match the exact forward boundary rather than clipping small fluxes.
+    upper_exit = None
+    if requested_edges and table.energy_mev[0] <= source_domain[-1] <= table.energy_mev[-1]:
+        residual = table.range_at_energy(source_domain[-1]) - thickness_g_cm2
+        if residual > table.range_g_cm2[0]:
+            upper_exit = table.energy_at_range(residual)
     shielded_values: list[float] = []
     table_energy_domain_bins = 0
     table_range_domain_bins = 0
@@ -418,6 +426,10 @@ def shield_proton_spectrum_primary_through_al(
 
         mapped_source_lo = table.energy_at_range(supported_range_lo)
         mapped_source_hi = table.energy_at_range(supported_range_hi)
+        if supported_output_lo == upper_exit:
+            mapped_source_lo = source_domain[-1]
+        if supported_output_hi == upper_exit:
+            mapped_source_hi = source_domain[-1]
         supported_source_lo = max(mapped_source_lo, source_domain[0])
         supported_source_hi = min(mapped_source_hi, source_domain[-1])
 

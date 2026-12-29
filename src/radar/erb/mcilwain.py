@@ -397,6 +397,7 @@ class McIlwainAe8Ap8ErbModel:
         maps = load_ae8_ap8_radbelt_maps()
         ring = (self.adaptive_sampling and orbit.inclination_deg in (0., 180.)
                 and orbit.perigee_altitude_km == orbit.apogee_altitude_km)
+        weights: NDArray[np.float64] | None
         if ring:
             if min(self.anomaly_samples, self.node_samples) < 1:
                 raise ValueError("Expected positive phase and node counts.")

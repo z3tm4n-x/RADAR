@@ -17,6 +17,7 @@ from radar.core.products import SpectrumProduct
 from radar.core.types import RadiationProductKind
 from radar.geomagnetic.local_time import LocalTimeHistory
 from radar.geomagnetic.ost_orbit import OST_EARTH_ROTATION_RATE_RAD_S, sample_ost_orbit
+from rigidity_checks import assert_diagnostic_rigidities
 
 
 @pytest.fixture(scope="module")
@@ -292,7 +293,7 @@ def test_changed_implementation_invalidates_report(
 
 
 def test_report_does_not_promote_candidate_to_normative_or_mission_history(
-    runner: ModuleType, monkeypatch: pytest.MonkeyPatch,
+    runner: ModuleType, sources: tuple[SpectrumProduct, ...], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Real source models and operators, but a deliberately tiny orbit trace.
     spec = _tiny_spec(runner)
@@ -306,7 +307,7 @@ def test_report_does_not_promote_candidate_to_normative_or_mission_history(
     assert report["candidate_selection_performed"] is False
     assert report["source_roster_complete"] is False
     assert len(report["source_products"]) == 12
-    assert len(report["rigidity_gv"]) == 1047 + 81  # Separate He+ access at every energy.
+    assert_diagnostic_rigidities(report["rigidity_gv"], sources)
     assert len(progress) == 1
     assert report["model_sha256_before"] == report["model_sha256_after"]
     assert report["input_sha256_before"] == report["input_sha256_after"]

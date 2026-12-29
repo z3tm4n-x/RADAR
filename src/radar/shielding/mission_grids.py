@@ -26,8 +26,8 @@ from radar.erb.model import ErbModelProtocol
 from radar.gcr.model import OstGcrModel
 from radar.model_registry import source_model_instances_for_pipeline_config
 from radar.sep.model import OstSepModel
-from radar.shielding.proton_al import log_bin_edges_from_centers
-from radar.shielding.proton_windows import GCR_EXIT, SEP_EXIT
+from radar.shielding.proton_al import ProtonAlRangeEnergyTable, log_bin_edges_from_centers
+from radar.shielding.proton_windows import GCR_EXIT, SEP_EXIT, ap9_exit_window
 
 if TYPE_CHECKING:
     from radar.erb.irene_replay import IreneBlockReplay
@@ -73,13 +73,23 @@ def mission_grids(level: int = 2, *, full_protons: bool = False) -> MissionGrids
 
 
 def proton_windows(*, full_protons: bool = False) -> dict[str, Grid]:
-    """Exit edges in MeV. Archived GL4 v1 uses the legacy windows."""
+    """Base edges before depth-specific splitting; keep the v1 archive contract."""
+    ap9 = log_bin_edges_from_centers(AP9_MEV)
     return {
         "gcr": GCR_EXIT.edges if full_protons else log_bin_edges_from_centers(GCR),
         "sep": SEP_EXIT.edges if full_protons else log_bin_edges_from_centers(LEGACY_SEP_PROTON_GRID_MEV),
         "ap8": _PROTON_EDGES,
-        "ap9": log_bin_edges_from_centers(AP9_MEV),
+        "ap9": (*ap9[:-1], AP9_MEV[-1]) if full_protons else ap9,
     }
+
+
+def depth_windows(
+    windows: dict[str, Grid], table: ProtonAlRangeEnergyTable, depth: float,
+) -> dict[str, Grid]:
+    """GL4 must integrate secondary counts on the same cells as primary CSDA."""
+    if "ap9" not in windows or windows["ap9"][-1] != AP9_MEV[-1]:
+        return windows
+    return {**windows, "ap9": ap9_exit_window(AP9_MEV, table, depth).edges}
 
 
 def mission_source_models(

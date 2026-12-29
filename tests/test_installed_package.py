@@ -1,8 +1,10 @@
 """Check package selection in pytest, then verify the installed wheel under python -I."""
 
+from contextlib import chdir
 import ctypes
 import importlib
 from importlib.metadata import distribution
+from math import isclose
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,6 +38,32 @@ def test_explicit_wheel_modules_cover_all_runtime_transport() -> None:
         if path.startswith(("validation/", "shielding/")) and not path.endswith("/__init__.py")
     }
     assert {m.removeprefix("radar.").replace(".", "/") + ".py" for m in modules} == expected
+
+
+def test_offline_proton_calculation() -> None:
+    """Same bounded source + primary CSDA replay in pytest and the installed wheel."""
+    from radar.core.constants import DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
+    from radar.core.project import MissionConfig
+    from radar.sep.model import OstSepModel, SepModelInput
+    from radar.shielding.proton_al import shield_proton_spectrum_primary_through_al
+    from radar.shielding.proton_windows import SEP_EXIT
+    from radar.shielding.resources import load_normative_proton_al_range_table
+
+    model = OstSepModel(
+        energy_grid_mev=DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV,
+        monthly_smoothed_wolf_numbers=(50.,) * 60,
+    )
+    source = model.calculate(SepModelInput(MissionConfig(2026, 5))).spectrum
+    behind = shield_proton_spectrum_primary_through_al(
+        spectrum=source, table=load_normative_proton_al_range_table(), thickness_g_cm2=1.,
+        output_energy_centers_mev=SEP_EXIT.centers, output_bin_edges_mev=SEP_EXIT.edges,
+    )
+    # Source checkout c775eef, q=0.1, no orbital filtering or secondary production.
+    # A packaging regression check, not a physical reference or a full mission.
+    assert source.x[-1] == behind.bin_edges[-1] == 100_000.
+    assert isclose(source.integral_conserved(), 2.5315216659346408e11, rel_tol=1e-10)
+    assert isclose(behind.integral_conserved(), 1.0498411884855934e10, rel_tol=1e-10)
+    assert isclose(behind.y[-1], 8.47675371582887e-6, rel_tol=1e-9)
 
 
 def _verify_installed_wheel() -> None:
@@ -76,7 +104,8 @@ def _verify_installed_wheel() -> None:
     assert len(load_ae8_ap8_radbelt_maps()) == 4
     load_normative_shielding_tables(include_hze=False)
     load_elbrbas2_database(installed / "data/shieldose2/elbrbas2.dat")
-    with TemporaryDirectory() as work:
+    with TemporaryDirectory() as work, chdir(work):
+        test_offline_proton_calculation()
         for choice in ("AE9/AP9", "AE8/AP8"):
             path = str(Path(work) / (choice.replace("/", "-") + ".json"))
             assert main(["init", path, "--erb-model", choice, "--perigee-km", "400",
@@ -84,7 +113,7 @@ def _verify_installed_wheel() -> None:
                          "--launch-year", "2026", "--lifetime-years", "5",
                          "--assessment-mode", "cumulative"]) == 0
             assert main(["show", path]) == 0
-    print(f"Installed RADAR: {len(expected)} matching files, both ERB project types readable.")
+    print(f"Installed RADAR: {len(expected)} matching files, proton replay and both ERB projects OK.")
 
 
 if __name__ == "__main__":

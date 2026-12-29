@@ -26,7 +26,7 @@ from radar.shielding.hze_policy import (
 ProjectPath = str | PathLike[str]
 
 
-def _write_project(path: Path, contents: str) -> None:
+def _write_project(path: Path, contents: str, *, replace_existing: bool) -> None:
     """Keep the original file intact even if serialization or replacement fails."""
     stream = NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=".radar-", delete=False,
@@ -37,7 +37,14 @@ def _write_project(path: Path, contents: str) -> None:
             stream.write(contents)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if replace_existing:
+            os.replace(temporary, path)
+        elif os.name == "nt":
+            # Windows rename is exclusive, including on volumes without hard links.
+            os.rename(temporary, path)
+        else:
+            # Atomic publication without a race between exists() and rename().
+            os.link(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -49,6 +56,7 @@ def save_project_file(
     calculation_result: CalculationResult | None = None,
     created_at: datetime | None = None,
     hze_transport: HzeTransportOptions | None = None,
+    replace_existing: bool = True,
 ) -> ProjectFile:
     """Save a project. Pass the original options with an externally computed HZE result."""
 
@@ -59,7 +67,7 @@ def save_project_file(
         created_at=created_at,
         hze_transport=None if selected is None else ProjectHzeSelection.from_options(selected),
     )
-    _write_project(Path(path), project_file.to_json() + "\n")
+    _write_project(Path(path), project_file.to_json() + "\n", replace_existing=replace_existing)
     return project_file
 
 
@@ -70,10 +78,13 @@ def calculate_and_save_project_file(
     created_at: datetime | None = None,
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionRun | None = None,
+    replace_existing: bool = True,
 ) -> ProjectFile:
     """Execute calculation and save a RADAR project file with the result."""
 
     selected = resolve_hze_transport(hze_transport=hze_transport)
+    if not replace_existing and Path(path).exists():
+        raise FileExistsError(f"Файл уже существует: {path}. Укажите новый файл.")
 
     if mission is not None:
         calculation_result = execute_calculation(
@@ -90,6 +101,7 @@ def calculate_and_save_project_file(
         calculation_result=calculation_result,
         created_at=created_at,
         hze_transport=selected,
+        replace_existing=replace_existing,
     )
 
 
@@ -101,6 +113,7 @@ def calculate_project_file(
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionRun | None = None,
     irene_fast: bool | None = None,
+    replace_existing: bool = True,
 ) -> ProjectFile:
     """Read a RADAR project file, execute calculation and save the result."""
 
@@ -136,6 +149,10 @@ def calculate_project_file(
             "укажите отдельный файл --output."
         )
     result = source_project_file.calculation_result
+    if source_project_file.has_legacy_result:
+        if overwrite or (output_path is not None and Path(output_path).exists()):
+            raise ValueError("Для архивного результата требуется новый отдельный файл --output.")
+        replace_existing = False
     if overwrite and result is not None:
         family = source_project_file.calculation_config.source_model_selection.erb_model_family
         if family is SourceModelFamily.AE8_AP8_MCILWAIN:
@@ -180,6 +197,7 @@ def calculate_project_file(
         created_at=timestamp,
         hze_transport=hze_transport,
         mission=mission,
+        replace_existing=replace_existing,
     )
 
 

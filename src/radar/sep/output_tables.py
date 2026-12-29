@@ -11,7 +11,7 @@ from math import isfinite
 
 from radar.core.products import SpectrumProduct
 from radar.core.spectra import Spectrum1D
-from radar.core.types import Particle
+from radar.core.types import Particle, RadiationProductKind
 from radar.output_tables import OutputTable, spectrum_output_table
 from radar.sep.pipeline_shielding import (
     SepHzeShieldingResult,
@@ -130,13 +130,18 @@ def sep_on_orbit_product_output_tables(
                 z, symbol = _sep_hze_z_symbol(spectrum)
                 extra.update({"z": str(z), "symbol": symbol})
 
+        particle = "Протоны"
+        if spectrum.particle is Particle.HZE:
+            particle = f"ТЗЧ {extra['symbol']} (Z={extra['z']})" if "z" in extra else "ТЗЧ"
+        quantity = {
+            RadiationProductKind.MISSION_FLUENCE: "Флюенс за САС",
+            RadiationProductKind.PEAK_FLUX: "Пиковый поток",
+            RadiationProductKind.MEAN_FLUX: "Средний поток",
+        }.get(product.kind, product.kind.value)
         tables.append(
             spectrum_output_table(
                 table_id=f"sep_{particle_token}_{product_token}_on_orbit",
-                title=(
-                    f"???. {particle_token}. {product.kind.value}. "
-                    "?????? ?? ??????"
-                ),
+                title=f"СКЛ. {particle}. {quantity} на орбите",
                 spectrum=spectrum,
                 metadata=_metadata_with(base, extra),
             )
@@ -182,7 +187,7 @@ def sep_proton_shielding_output_tables(
     tables = [
         spectrum_output_table(
             table_id="sep_proton_total_energy_behind_al",
-            title="???. ??????? ?? Al-???????. ?????? ?????????????? ??????",
+            title="СКЛ. Протоны за защитой Al. Суммарный энергетический спектр",
             spectrum=result.total,
             metadata=_metadata_with(
                 base,
@@ -202,16 +207,13 @@ def sep_proton_shielding_output_tables(
             (
                 spectrum_output_table(
                     table_id="sep_proton_primary_energy_behind_al",
-                    title="???. ??????? ?? Al-???????. ????????? CSDA-??????",
+                    title="СКЛ. Протоны за защитой Al. Первичный спектр CSDA",
                     spectrum=result.primary,
                     metadata=_metadata_with(base, {"component": "primary_csda"}),
                 ),
                 spectrum_output_table(
                     table_id="sep_proton_primary_survived_energy_behind_al",
-                    title=(
-                        "???. ??????? ?? Al-???????. "
-                        "????????? ?????? ? survival"
-                    ),
+                    title="СКЛ. Протоны за защитой Al. Первичный спектр с учётом выживания",
                     spectrum=result.primary_survived,
                     metadata=_metadata_with(
                         base,
@@ -225,7 +227,7 @@ def sep_proton_shielding_output_tables(
                 ),
                 spectrum_output_table(
                     table_id="sep_proton_secondary_energy_behind_al",
-                    title="???. ??????? ?? Al-???????. ????????? ????????? ??????",
+                    title="СКЛ. Протоны за защитой Al. Спектр вторичных протонов",
                     spectrum=result.secondary,
                     metadata=_metadata_with(
                         base,
@@ -258,8 +260,8 @@ def sep_hze_shielding_output_tables(
             spectrum_output_table(
                 table_id=f"sep_hze_z{z}_energy_behind_al",
                 title=(
-                    f"???. ??? Z={result.z} {result.symbol} ?? Al-???????. "
-                    "?????????????? ??????"
+                    f"СКЛ. Ион {result.symbol} (Z={result.z}) за защитой Al. "
+                    "Энергетический спектр"
                 ),
                 spectrum=result.spectrum,
                 metadata=_metadata_with(

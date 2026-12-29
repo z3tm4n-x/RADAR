@@ -70,6 +70,14 @@ def _fmt(value: float) -> str:
     return format(value, ".7g").replace(".", ",")
 
 
+def limited_support(m: dict[str, str]) -> bool:
+    """A missing map contribution cannot establish a physical zero."""
+    return (m.get("radbelt_map_support") in {"limited", "unavailable"}
+            or m.get("radbelt_trace_support") in {"partial_contribution", "unavailable"}
+            or "radbelt_unavailable_bins_zero_based" in m
+            or m.get("appendix_e_support") in {"unavailable", "partial_contribution"})
+
+
 def compact_proton_tsv(tables: Sequence[OutputTable], *, source: str, mode: str) -> str:
     """Group one project's differential proton tables by Al depth for copying to a document."""
     src = RadiationSource(source)
@@ -86,7 +94,8 @@ def compact_proton_tsv(tables: Sequence[OutputTable], *, source: str, mode: str)
 
     spectra: dict[float, Spectrum1D] = {}
     endpoints: set[float] = set()
-    incomplete = limited = upper_bound = False
+    incomplete = upper_bound = False
+    limited: set[float] = set()
     for table in tables:
         m = dict(table.metadata)
         if not (table.kind == OutputTableKind.SPECTRUM and m.get("source") == source
@@ -103,10 +112,8 @@ def compact_proton_tsv(tables: Sequence[OutputTable], *, source: str, mode: str)
         endpoints.update((axis[0], axis[-1]))
         incomplete |= m.get("completeness") != "complete"
         upper_bound |= "Primary MT3:" in m.get("incomplete_reasons", "")
-        limited |= (m.get("radbelt_map_support") in {"limited", "unavailable"}
-                    or m.get("radbelt_trace_support") in {"partial_contribution", "unavailable"}
-                    or "radbelt_unavailable_bins_zero_based" in m
-                    or m.get("appendix_e_support") in {"unavailable", "partial_contribution"})
+        if limited_support(m):
+            limited.add(d)
     if not spectra:
         raise ValueError("Нет дифференциальных спектров протонов для выбранного режима и источника.")
 
@@ -132,11 +139,11 @@ def compact_proton_tsv(tables: Sequence[OutputTable], *, source: str, mode: str)
                 continue
             area = source_count(s, lo, hi)
             areas.append(area)
-            row.append("—" if limited and area == 0 else _fmt(area / (hi - lo)))
+            row.append("—" if depth in limited and area == 0 else _fmt(area / (hi - lo)))
         count = s.integral_conserved()
         if not isclose(fsum(areas), count, rel_tol=1e-10):
             raise ValueError("При объединении интервалов изменился интеграл спектра.")
-        total.append("—" if limited and count == 0 else _fmt(count))
+        total.append("—" if depth in limited and count == 0 else _fmt(count))
 
     status = "INCOMPLETE" if incomplete or limited else "COMPLETE"
     lines = [f"Протоны {_NAMES[source]}. {title}, среднее по интервалу, {suffix}·МэВ⁻¹. {status}"]

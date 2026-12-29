@@ -16,6 +16,7 @@ from radar.calculation_protocol import calculation_protocol_snapshot
 from radar.core.log import LogLevel
 from radar.core.result import CalculationResult, ModelInfo
 from radar.project_file import ProjectFile, project_file_from_dict, project_file_from_json
+from radar.project_metadata import PROJECT_SCHEMA_VERSION
 from radar.shielding.hze_policy import HzeTransportOptions
 from radar.version import __version__
 from test_catima_runtime_entry import _options as catima
@@ -124,17 +125,17 @@ def test_srim_history_is_read_only_even_with_explicit_catima(
         config, calculation_result=_result(catima()),
         hze_transport=project_io.ProjectHzeSelection.from_options(catima()),
     ).to_dict()
-    if schema == "1.0":
-        old = ProjectFile(
-            schema, "RADAR", __version__, "2026-01-01T00:00:00+00:00", config,
-            calculation_protocol_snapshot(config, schema_version=schema),
-        ).to_dict()
-        old["calculation_result"] = template["calculation_result"]
-        template = old
+    old = ProjectFile(
+        schema, "RADAR", "0.1.0", "2026-01-01T00:00:00+00:00", config,
+        calculation_protocol_snapshot(config, schema_version=schema, program_version="0.1.0"),
+    ).to_dict()
+    old["calculation_result"] = template["calculation_result"]
+    if schema == "1.1":
+        old["hze_transport"] = template["hze_transport"]
     path = tmp_path / "archived.json"
     target = tmp_path / "keep.json"
     target.write_bytes(b"keep")
-    path.write_text(json.dumps(template).replace("catima_bounded", "srim_observed_bounded"),
+    path.write_text(json.dumps(old).replace("catima_bounded", "srim_observed_bounded"),
                     encoding="utf-8")
     before = path.read_bytes()
     assert project_io.read_project_file(path).to_dict() == json.loads(before)
@@ -173,13 +174,13 @@ def test_legacy_native_result_can_only_be_recomputed_separately(
     monkeypatch.setattr(project_io, "execute_calculation", execute)
     with pytest.raises(ValueError, match="CATIMA"):
         project_io.calculate_project_file(path, output_path=out)
-    for target in (None, path):
+    for target in (None, path, out):
         with pytest.raises(ValueError, match="--output"):
             project_io.calculate_project_file(path, output_path=target, hze_transport=options)
     execute.assert_not_called()
-    new = project_io.calculate_project_file(path, output_path=out, hze_transport=options)
+    new = project_io.calculate_project_file(path, output_path=tmp_path / "fresh.json", hze_transport=options)
     assert path.read_bytes() == before
-    assert new.schema_version == "1.1" and new.hze_transport.let_edges == options.let_edges
+    assert new.schema_version == PROJECT_SCHEMA_VERSION and new.hze_transport.let_edges == options.let_edges
 
 
 def test_reject_incomplete_or_contradictory_settings(tmp_path: Path) -> None:

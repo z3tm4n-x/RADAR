@@ -18,6 +18,7 @@ from radar.core.types import RadiationProductKind
 from radar.geomagnetic.ost_orbit import sample_ost_orbit
 from radar.geomagnetic.ost_penetration import build_ost_penetration_function_from_samples
 from radar.geomagnetic.rigidity import RigidityGrid
+from rigidity_checks import assert_diagnostic_rigidities
 
 
 @pytest.fixture(scope="module")
@@ -304,12 +305,12 @@ def test_report_discards_a_run_if_implementation_changes(
 
 
 def test_real_smoke_report_preserves_incomplete_status_and_partial_final_cell(
-    runner: ModuleType,
+    runner: ModuleType, sources: tuple[SpectrumProduct, ...],
 ) -> None:
     progress: list[dict[str, Any]] = []
     report = runner.build_report("smoke", progress=progress.append)
     assert len(report["source_products"]) == 12
-    assert len(report["rigidity_gv"]) == 1047 + 81  # Separate He+ access at every energy.
+    assert_diagnostic_rigidities(report["rigidity_gv"], sources)
     assert report["model_sha256_before"] == report["model_sha256_after"]
     assert report["input_sha256_before"] == report["input_sha256_after"]
     assert report["normative_release_eligible"] is False

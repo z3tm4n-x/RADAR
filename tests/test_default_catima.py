@@ -53,7 +53,7 @@ def test_failed_default_never_falls_back_or_writes(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("RADAR_CATIMA_BUNDLE", "bad.json" if kind == "relative" else str(path))
     fail = Mock(side_effect=AssertionError("Must not start calculations"))
     monkeypatch.setattr("radar.calculation._set_solar_activity_state", fail)
-    assert main(["run", str(src), "--output", str(dst)]) == 1
+    assert main(["run", str(src), "--output", str(dst), "--overwrite"]) == 1
     assert "RADAR_CATIMA_BUNDLE" in capsys.readouterr().err
     fail.assert_not_called()
     assert src.read_bytes() == before and dst.read_bytes() == b"keep"

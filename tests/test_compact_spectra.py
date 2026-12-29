@@ -88,6 +88,16 @@ def test_unavailable_belt_data_is_not_a_measured_zero() -> None:
     assert "Неполное покрытие ЕРПЗ" in text
 
 
+def test_missing_map_is_scoped_to_its_column() -> None:
+    limited = replace(AL, source=RadiationSource.ERB, y=(0., 0.))
+    confirmed = replace(ORBIT, source=RadiationSource.ERB, y=(0., 0., 0.))
+    text = compact_proton_tsv(
+        [_table(confirmed), _table(limited, radbelt_trace_support="unavailable")],
+        source="erb", mode="cumulative",
+    )
+    assert "Интеграл\tсм⁻²\t0\t—" in text
+
+
 def test_zero_bands_do_not_cross_unknown_range() -> None:
     s = replace(ORBIT, x=(1., 1000., 10000., 100000.), y=(0., 0., 0., 1.))
     text = compact_proton_tsv([_table(s)], source="sep", mode="cumulative")
@@ -101,6 +111,7 @@ def test_cli_table_no_recalculation_or_overwrite(
     from radar import __main__ as cli
 
     project = SimpleNamespace(
+        algorithm_id="audit", result_sha256="b" * 64, program_version="0.2.0",
         calculation_result=SimpleNamespace(output_tables=(_table(ORBIT), _table(AL))),
         calculation_config=CalculationConfig(
             mission=MissionConfig(2026, 5), orbit=OrbitConfig.circular(400., 51.6),
@@ -112,6 +123,7 @@ def test_cli_table_no_recalculation_or_overwrite(
     assert cli.main(args) == 0
     expected = capsys.readouterr().out
     assert "Протоны СКЛ" in expected
+    assert "b" * 64 in expected and "audit" in expected
     assert "51,6°" in expected and "P превышения = 0,1" in expected
     path = tmp_path / "table.tsv"
     args.extend(["--tsv", str(path)])
