@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RADAR · Сопоставление спектров</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:24px;max-width:1180px;background:#f4f6f7;color:#182d3e;font:15px/1.45 system-ui,sans-serif}
+header,section{margin-bottom:20px}h1{font-size:clamp(23px,3vw,34px);font-weight:620;letter-spacing:-.03em;margin:4px 0}
+h2{font-size:18px;margin:6px 0}p{margin:6px 0}.dim,label{color:#42596a}header small{letter-spacing:.13em;font-weight:650}
+.panel{padding:18px;background:white;border:1px solid #d6dfe4;border-radius:10px}
+#filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr));gap:12px}
+select{width:100%;margin-top:4px;padding:8px;font:inherit;color:#162e3e;border:1px solid #aebbc4;border-radius:5px;background:white}
+canvas{display:block;width:100%;height:370px}.legend{display:flex;gap:14px;flex-wrap:wrap;font-weight:600;margin:8px 0}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:7px;border-bottom:1px solid #d6dfe4;white-space:nowrap}th:first-child,td:first-child{text-align:left}
+.note{border-left:4px solid #be722f;padding-left:12px}.scroll{overflow:auto}#details{color:#46586a}
+@media(max-width:600px){body{padding:10px}.panel{padding:10px}canvas{height:310px}}
+</style>
+<header><small>RADAR &nbsp; / &nbsp; 0.2.1 &nbsp; / &nbsp; 4.10</small><h1>Сравнение дифференциальных спектров</h1>
+<p class="dim" id="count"></p></header>
+<section class="panel" id="filters"></section>
+<section class="panel"><h2 id="title"></h2><p id="subtitle"></p>
+<p class="note" id="warning"></p>
+<div class="legend"><span style="color:#006e84">━ RADAR</span><span id="label" style="color:#ad471c"></span></div>
+<p id="unit" class="dim"></p><canvas id="chart" role="img" aria-label="График спектров, обе оси логарифмические"></canvas>
+<p id="details"></p></section>
+<section class="panel"><h2>Интегралы по общей области</h2><p id="area"></p>
+<div class="scroll"><table><thead><tr><th>От порога</th><th>До</th><th>RADAR</th><th>Сравнение</th><th>Отношение</th><th>При лин. интерп.</th></tr></thead><tbody id="cuts"></tbody></table></div>
+<p class="dim">Отношение = RADAR / сравнение. Прочерк — нет знаменателя или есть пропуск; при пропусках показаны только известные части. Первая строка — вся общая область, затем пороги внутри неё.</p></section>
+<section><h2>Условия сравнения</h2>
+<p>Сферическая защита Al. Модели СКЛ и ГКЛ по ОСТ, пояса — AE8/AP8 Мак-Илвейна, Kp = 3. Сравнение диагностическое, не подтверждение нормативного соответствия. Класс орбит не задаёт точную траекторию. ОСТ и COSRAD связаны (§ 6.5).</p>
+<p>Узлы — степенная интерполяция положительных значений, линейная при нуле. Гистограммы — средние по каналам. Затенённые участки вне общей области исключены из интегралов. Нули на логарифмической оси не рисуются. Исходные числа и точные границы — в CSV.</p>
+<p>Для К: столбцы считаются с нуля после энергии, для COSRAD — номер колонки файла. Флюенс не участвует в расчёте пика. Условная сумма протонов и ТЗЧ нужна только для проверки состава таблицы ЛПЭ, не для расчёта одиночных эффектов.</p></section>
+<script id="data" type="application/json">@@JSON@@</script>
+<script>
+const $=id=>document.getElementById(id), {rows,curves}=JSON.parse($('data').textContent);
+const names={sep:'СКЛ',gcr:'ГКЛ',erb:'ЕРПЗ',ion:'Ионы',proton:'Протоны',electron:'Электроны',hze_let:'ЛПЭ · ТЗЧ',proton_let:'ЛПЭ · протоны',mixed_let:'ЛПЭ · ТЗЧ + p (гипотеза)'};
+const modes={orbital_vs_peak:'Пик и сутки COSRAD¹',orbital_vs_mean:'Среднее и сутки COSRAD¹',class_mean:'Средний за сутки',class_peak:'Максимум за секунду',typical_orbit:'Флюенс за 10 лет'};
+const fmt=v=>v==null?'—':Number(v.toPrecision(5)).toLocaleString('ru-RU',{maximumSignificantDigits:5,notation:v!==0&&(v<.001||v>=1e5)?'scientific':'standard'});
+$('count').textContent=rows.length.toLocaleString('ru-RU')+' сопоставлений, включая альтернативные гипотезы · не число независимых опытов';
+const fields=[['Источник сравнения',r=>r.origin==='cosrad'?'COSRAD':r.ref[0]==='К'?'ОСТ · К':'ОСТ · Л'],['Излучение',r=>names[r.source]],['Спектр',r=>names[r.kind]+(r.z?' · Z='+r.z:'')],['Орбита и запуск',r=>r.orbit],['Режим',r=>modes[r.test]||(r.native==='peak'?'Пик за секунду':'Флюенс')],['Al, г/см²',r=>r.depth===null?'На орбите':fmt(r.depth)]];
+let active=rows.find(r=>r.run==='K46_01_GEO_P010'&&r.source==='sep'&&r.kind==='mixed_let'&&r.depth===.01&&r.test==='orbital_vs_peak')||rows[0];
+const controls=fields.map(([name],i)=>{const label=document.createElement('label'),s=document.createElement('select');label.textContent=name;label.append(s);$('filters').append(label);s.onchange=()=>refresh(i);return s});
+function refresh(changed=-1){
+ let list=rows;
+ fields.forEach(([,fn],i)=>{const s=controls[i],options=[...new Set(list.map(fn))];let value=i<=changed?s.value:fn(active);
+ if(!options.includes(value))value=options[0];
+ if(i>changed)s.replaceChildren(...options.map(v=>new Option(v,v,false,v===value)));
+ list=list.filter(r=>fn(r)===value)});
+ active=list[0];render()
+}
+function render(){
+ const r=active,letAxis=r.kind.endsWith('_let'),axis=letAxis?'ЛПЭ, МэВ·см²/мг':r.kind==='ion'?'Энергия, МэВ/нуклон':'Энергия, МэВ';
+ $('title').textContent=names[r.source]+' · '+names[r.kind]+(r.z?' · Z='+r.z:'')+' · '+(r.depth==null?'на орбите':'Al '+fmt(r.depth)+' г/см²');
+ $('subtitle').textContent=r.orbit+' · '+r.ref+' · столбец '+r.column+' · № '+r.pair;
+ $('label').textContent='● '+(r.origin==='cosrad'?'COSRAD':'ОСТ '+r.ref);
+ const warning=[];
+ if(r.limits)warning.push('В диагностическом запуске подняты два лимита поиска границ ГКЛ.');
+ if(r.test.startsWith('orbital'))warning.push('¹ Максимальный орбитальный поток COSRAD за сутки и '+(r.model_mode==='peak'?'пик':'среднее за САС')+' RADAR — разные статистики.');
+ if(r.test.startsWith('class'))warning.push('Представитель класса, не точное воспроизведение условий Л.');
+ if(r.kind.endsWith('_let')&&r.kind!=='proton_let')warning.push('Состав частиц в таблице сравнения требует проверки.');
+ if(r.flags.includes('conflicting'))warning.push('Две конфликтующие строки при 50 100 МэВ исключены.');
+ if(r.flags.includes('identical'))warning.push('Совпадающий повтор при 0,501 учтён один раз.');
+ if(r.flags.includes('height_unit'))warning.push('Единица высоты не напечатана. Таблица до 126 МэВ.');
+ if(r.map_support==='limited')warning.push('Ограниченное покрытие карт ЕРПЗ.');
+ if(r.gaps||r.input_gaps)warning.push('Есть пропуски во входных каналах.');
+ $('warning').textContent=warning.join(' ');
+ $('warning').hidden=!warning.length;
+ const unit=r.model_mode==='peak'?'·с⁻¹':r.native==='daily'?'·сут⁻¹':'';
+ $('unit').textContent='Плотность · см⁻²'+unit+' на единицу оси: '+axis;
+ $('area').textContent='см⁻²'+unit+' · Порог: '+axis;
+ $('details').textContent='Положительны оба: '+r.positive+' из '+r.n+' · Оба нулевые: '+r.both_zero+' · Ноль только у RADAR: '+r.radar_zero+' · Только у сравнения: '+r.ref_zero+(r.median_abs_rel===null?'':' · Медиана |отношение − 1| по положительным: '+fmt(r.median_abs_rel*100)+'%');
+ $('cuts').replaceChildren(...r.bands.map(b=>{const tr=document.createElement('tr');for(const v of b){const el=document.createElement('td');el.textContent=fmt(v);tr.append(el)}return tr}));
+ draw();
+}
+function draw(){
+ const c=$('chart'),ctx=c.getContext('2d'),w=c.clientWidth,h=c.clientHeight,d=window.devicePixelRatio||1,r=active;
+ c.width=w*d;c.height=h*d;ctx.scale(d,d);ctx.font='12px system-ui';
+ const series=[curves[r.model],curves[r.other]],positive=v=>v>0;
+ const domain=vs=>{const a=vs.filter(positive);if(!a.length)return [0,1];const l=Math.floor(Math.log10(Math.min(...a))),m=Math.ceil(Math.log10(Math.max(...a)));return [l,Math.max(l+1,m)]};
+ const [x0,x1]=domain(series.flatMap(v=>v[0])),[y0,y1]=domain(series.flatMap(v=>v[1]));
+ const L=57,R=w-25,T=15,B=h-30;
+ const x=v=>v>0?L+(Math.log10(v)-x0)/(x1-x0)*(R-L):L;
+ const y=v=>B-(Math.log10(v)-y0)/(y1-y0)*(B-T);
+ ctx.fillStyle='#eff2f4';ctx.fillRect(L,T,x(r.lo)-L,B-T);ctx.fillRect(x(r.hi),T,R-x(r.hi),B-T);
+ ctx.strokeStyle='#d5dfe6';ctx.fillStyle='#405365';ctx.textAlign='center';
+ for(let i=x0;i<=x1;i+=Math.max(1,Math.ceil((x1-x0)*46/(R-L)))){
+  const a=x(10**i);ctx.beginPath();ctx.moveTo(a,T);ctx.lineTo(a,B);ctx.stroke();ctx.fillText('1e'+i,a,B+18)
+ }
+ ctx.textAlign='right';
+ for(let i=y0;i<=y1;i+=Math.max(1,Math.ceil((y1-y0)/10))){
+  const a=y(10**i);ctx.beginPath();ctx.moveTo(L,a);ctx.lineTo(R,a);ctx.stroke();ctx.fillText('1e'+i,L-7,a+4)
+ }
+ series.forEach(([axis,density,bin],j)=>{
+  ctx.strokeStyle=ctx.fillStyle=j?'#ad471c':'#006e84';ctx.lineWidth=j?1.25:1.9;ctx.beginPath();let drawing=false;
+  density.forEach((v,i)=>{if(!(v>0)){drawing=false;return}
+   const a=x(axis[i]),b=y(v);if(drawing)ctx.lineTo(a,b);else ctx.moveTo(a,b);
+   if(bin)ctx.lineTo(x(axis[i+1]),b);drawing=true});
+  ctx.stroke();if(j||density.length<100)density.forEach((v,i)=>{if(v>0){ctx.beginPath();ctx.arc(x(bin?Math.sqrt(axis[i]*axis[i+1]):axis[i]),y(v),j?2.45:1.5,0,Math.PI*2);ctx.fill()}})
+ });
+ if(series.every(v=>!v[1].some(positive))){ctx.textAlign='center';ctx.fillText('Нет положительных значений',(L+R)/2,B/2)}
+}
+window.addEventListener('resize',draw);refresh();
+</script></html>
