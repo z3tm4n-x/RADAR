@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from radar.core.result import CalculationResult
 from radar.core.project_snapshot import load_project_json
 from radar.shielding.hze_policy import (
-    DEFAULT_CATIMA_SHA256, DEFAULT_HZE_LET_EDGES, HzeTransportOptions, validate_hze_grids,
+    DEFAULT_CATIMA_SHA256, DEFAULT_HZE_LET_EDGES, HzeTransportOptions, load_default_catima,
+    validate_hze_grids,
 )
 
 _PROVIDERS = {"catima_bounded": "CATIMA", "srim_observed_bounded": "SRIM"}
@@ -39,6 +40,11 @@ class ProjectHzeSelection:
 
     @classmethod
     def default_catima(cls) -> ProjectHzeSelection:
+        return cls.from_options(load_default_catima())
+
+    @classmethod
+    def legacy_catima_grid(cls) -> ProjectHzeSelection:
+        """Auto-selection used up to 0.2.2, before the Si turning points."""
         return cls("catima_bounded", DEFAULT_CATIMA_SHA256, DEFAULT_HZE_LET_EDGES)
 
     @classmethod

@@ -67,7 +67,9 @@ def preimages(rows, guard, depths, edges, *, min_exit=None):
     """Split the energy axis at every LET crossing, then map it back through Al."""
     si = [r for r in rows if r.material_z == 14]
     energy = np.array([r.energy_mev_per_nucleon for r in si])
-    let = np.array([r.stopping_electronic_mev_cm2_g for r in si]) * 1e-3
+    # Divide by the exact integer: multiplication by rounded 0.001 can
+    # put a maximum one ULP beyond the edge carrying that exact extremum.
+    let = np.array([r.stopping_electronic_mev_cm2_g for r in si]) / 1000.
     require(edges[0] <= let.min() and let.max() < edges[-1], "LET domain")
     cuts = [energy[0], energy[-1]]
     for threshold in edges[1:-1]:

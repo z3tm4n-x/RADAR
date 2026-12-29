@@ -277,6 +277,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--overwrite", action="store_true", help="явно разрешить замену результата")
     run_parser.add_argument(
+        "--let-threshold", action="append", type=float, metavar="L",
+        help="добавить точный порог ЛПЭ ТЗЧ в Si (МэВ·см²/мг) до пересчёта; можно повторять",
+    )
+    run_parser.add_argument(
         "--catima-hze-bundle", type=Path, default=None,
         help="явный комплект вместо штатной CATIMA для переноса ТЗЧ; нужен SHA256",
     )
@@ -340,6 +344,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     show_detail = show_parser.add_mutually_exclusive_group()
     show_detail.add_argument("--list-tables", action="store_true", help="все идентификаторы таблиц")
     show_detail.add_argument(
+        "--let-threshold", action="append", type=float, metavar="L",
+        help="ТЗЧ СКЛ, ГКЛ и сумма при ЛПЭ ≥ L по всем защитам; можно повторять",
+    )
+    show_detail.add_argument(
         "--spectral-forms", type=Path,
         help="инженерные формы пяти спектров выбранного режима, новый файл JSON или JSON.gz",
     )
@@ -353,7 +361,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     show_parser.add_argument("--al", type=float, help="толщина Al в г/см² для --sep-ion-table energy или let")
     show_parser.add_argument(
-        "--tsv", type=Path, help="новый файл с таблицей --proton-table или --sep-ion-table",
+        "--tsv", type=Path, help="новый файл с таблицей --proton-table, --sep-ion-table или --let-threshold",
     )
     show_detail.add_argument(
         "--spectral-coverage", action="store_true",
@@ -488,6 +496,7 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
 
 def _run_project(args: argparse.Namespace) -> int:
 
+    cuts = {"let_thresholds": tuple(args.let_threshold)} if args.let_threshold else {}
     if (args.catima_hze_bundle is None) != (args.catima_hze_sha256 is None):
         raise ValueError(
             "Укажите одновременно --catima-hze-bundle и --catima-hze-sha256."
@@ -514,6 +523,7 @@ def _run_project(args: argparse.Namespace) -> int:
             raise ValueError("Смену точности IRENE нельзя совмещать с заменой расчётных таблиц.")
         project_file = calculate_project_file(
             args.input, output_path=args.output, irene_fast=args.irene_fast, replace_existing=args.overwrite,
+            **cuts,
         )
     elif args.mission_gl4 is not None or args.sphere_secondaries:
         replay = None
@@ -533,7 +543,7 @@ def _run_project(args: argparse.Namespace) -> int:
         )
         project_file = calculate_project_file(
             args.input, output_path=args.output, hze_transport=catima, mission=mission,
-            replace_existing=args.overwrite,
+            replace_existing=args.overwrite, **cuts,
         )
     elif args.catima_hze_bundle is not None:
         catima_hze = CatimaHzeTransportOptions.from_bundle(
@@ -541,11 +551,11 @@ def _run_project(args: argparse.Namespace) -> int:
         )
         project_file = calculate_project_file(
             args.input, output_path=args.output, hze_transport=catima_hze,
-            replace_existing=args.overwrite,
+            replace_existing=args.overwrite, **cuts,
         )
     else:
         project_file = calculate_project_file(
-            args.input, output_path=args.output, replace_existing=args.overwrite,
+            args.input, output_path=args.output, replace_existing=args.overwrite, **cuts,
         )
     output_path = args.output or args.input
 
@@ -782,8 +792,8 @@ def _print_proton_dose_support(project_file: ProjectFile) -> None:
 def _run_show_command(args: argparse.Namespace) -> int:
     """Run show command."""
 
-    if args.tsv is not None and not (args.proton_table or args.sep_ion_table):
-        raise ValueError("--tsv требует --proton-table или --sep-ion-table.")
+    if args.tsv is not None and not (args.proton_table or args.sep_ion_table or args.let_threshold):
+        raise ValueError("--tsv требует --proton-table, --sep-ion-table или --let-threshold.")
     if args.al is not None and args.sep_ion_table not in ("energy", "let"):
         raise ValueError("--al применим только к --sep-ion-table energy или let.")
     project_file = read_project_file(args.input)
@@ -800,8 +810,8 @@ def _run_show_command(args: argparse.Namespace) -> int:
         write_new_json_report(args.spectral_forms, spectral_forms(project_file))
         print(f"Инженерные формы: {args.spectral_forms}. См. статус каждого столбца. Не нормативный выпуск.")
         return 0
-    if args.proton_table or args.sep_ion_table:
-        from radar.compact_spectra import compact_proton_tsv
+    if args.proton_table or args.sep_ion_table or args.let_threshold:
+        from radar.compact_spectra import compact_proton_tsv, let_threshold_tsv
         from radar.sep.ion_columns import sep_ion_tsv
 
         result = project_file.calculation_result
@@ -830,25 +840,29 @@ def _run_show_command(args: argparse.Namespace) -> int:
                 settings += "; AP8MIN" if config.assessment_mode is AssessmentMode.PEAK else "; AP8MIN/MAX"
         else:
             settings += f"; Kp = {config.kp}"
-            if args.proton_table == "sep" or args.sep_ion_table:
+            if args.proton_table == "sep" or args.sep_ion_table or args.let_threshold:
                 settings += f"; P превышения = {mission.sep_exceedance_probability:g}"
         if config.assessment_mode is AssessmentMode.PEAK:
             settings += "; поканальная огибающая, не одновременный спектр"
         origin = (f"RADAR {project_file.program_version}; {project_file.algorithm_id}; "
                   f"SHA256: {project_file.result_sha256}; инженерная оценка")
-        if args.sep_ion_table:
+        if args.let_threshold:
+            body = let_threshold_tsv(project_file, tuple(args.let_threshold))
+            label = "порогов ЛПЭ ТЗЧ"
+        elif args.sep_ion_table:
             body = sep_ion_tsv(result.output_tables, mode=config.assessment_mode,
                                view=args.sep_ion_table, depth=args.al)
+            label = "ТЗЧ СКЛ"
         else:
             body = compact_proton_tsv(result.output_tables, source=args.proton_table,
                                       mode=config.assessment_mode.value)
+            label = "протонов"
         table = origin + "\n" + settings.replace(".", ",") + "\n" + body
         if args.tsv is None:
             print(table, end="")
         else:
             with args.tsv.open("x", encoding="utf-8-sig") as stream:
                 stream.write(table)
-            label = "ТЗЧ СКЛ" if args.sep_ion_table else "протонов"
             print(f"Таблица {label} сохранена: {args.tsv}")
         return 0
     if args.proton_dose_support:

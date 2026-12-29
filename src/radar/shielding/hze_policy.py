@@ -22,10 +22,24 @@ from radar.pipelines.catima_hze import CatimaHzePipelineResult, calculate_catima
 from radar.shielding.catima_dataset import CatimaHzeDataset, load_catima_hze_dataset
 from radar.shielding.catima_hze import CatimaIonStoppingTable
 
-# A display grid, not a physical support limit. Contributions beyond it remain
-# in the LET ledger.
+# Base partition retained for old projects. The offline provider inserts Si
+# turning points from its authenticated dataset and the assessment cuts.
 DEFAULT_HZE_LET_EDGES = (0., *(10 ** (-4 + 7 * i / 140) for i in range(141)))
+LET_CONTROL_THRESHOLDS = (1., 5., 10., 20., 40., 60., 100.)
 DEFAULT_CATIMA_SHA256 = "a4878a0e9f34b289c0673e75dd0b6e1e09e344393f0ffb7a91b039f1e361f283"
+
+
+def catima_let_edges(dataset: CatimaHzeDataset) -> tuple[float, ...]:
+    """One Si grid for all ions and both sources, independent of orbit or shielding."""
+    edges = set(DEFAULT_HZE_LET_EDGES)
+    edges.update(LET_CONTROL_THRESHOLDS)
+    for table in dataset.tables_by_z.values():
+        values = table.si_electronic_let
+        edges.update((min(values), max(values)))
+        # A local turn can concentrate flux even inside the overall LET range.
+        edges.update(b for a, b, c in zip(values, values[1:], values[2:])
+                     if a < b > c or a > b < c)
+    return tuple(sorted(edges))
 
 
 def validate_hze_grids(let_edges: tuple[float, ...], energy_edges: tuple[float, ...] | None) -> None:
@@ -39,6 +53,8 @@ def validate_hze_grids(let_edges: tuple[float, ...], energy_edges: tuple[float, 
             raise ValueError("Output grid edges must be finite and in their physical domain.")
         if any(a >= b for a, b in zip(grid, grid[1:])):
             raise ValueError("Output grid edges must increase strictly.")
+    if any(not a < a + (b - a) / 2 < b for a, b in zip(let_edges, let_edges[1:])):
+        raise ValueError("Границы ЛПЭ слишком близки для представления центра канала.")
 
 
 @dataclass(frozen=True)
@@ -80,7 +96,16 @@ class CatimaHzeTransportOptions:
 
     @classmethod
     def from_bundle(cls, path: Path, *, expected_sha256: str) -> CatimaHzeTransportOptions:
-        return cls(load_catima_hze_dataset(path, expected_sha256=expected_sha256))
+        dataset = load_catima_hze_dataset(path, expected_sha256=expected_sha256)
+        return cls(dataset, let_edges=catima_let_edges(dataset))
+
+    def with_let_thresholds(self, thresholds: tuple[float, ...]) -> CatimaHzeTransportOptions:
+        """Insert exact cuts before the energy-to-LET calculation, never into its result."""
+        if any(isinstance(t, bool) or not isinstance(t, (int, float)) or not isfinite(t)
+               or not self.let_edges[0] <= t < self.let_edges[-1] for t in thresholds):
+            raise ValueError("Порог ЛПЭ должен быть внутри сетки, не включая правую границу.")
+        edges = tuple(sorted(set(self.let_edges).union(map(float, thresholds))))
+        return self if edges == self.let_edges else replace(self, let_edges=edges)
 
     def calculate(
         self, *, products: tuple[SpectrumProduct, ...], thicknesses_g_cm2: tuple[float, ...],

@@ -87,6 +87,8 @@ def sep_ion_tsv(
     zeros = ", ".join(r.symbol for r in ions if r.relative_abundance == 0)
     missing = [symbol for z, symbol in required.items() if z not in columns]
     lines = [f"ТЗЧ СКЛ, {location}. {statistic}, {y_unit.value}. {zeros}: K = 0 по Б.9."]
+    if x_unit == Unit.LET:
+        lines[0] += " Плотность средняя по интервалу; ЛПЭ — метка канала."
     if incomplete or missing:
         lines.append("INCOMPLETE" + (": нет данных для " + ", ".join(missing) + " (—)" if missing else ""))
     header = ["От", "До", axis_title] if edges else [axis_title]

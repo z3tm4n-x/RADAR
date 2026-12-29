@@ -30,7 +30,9 @@ def test_pinned_offline_selection_and_audit_share_one_bundle(monkeypatch, tmp_pa
     monkeypatch.setattr(policy, "load_catima_hze_dataset", load)
     selected = policy.resolve_hze_transport(profile=profile)
     assert isinstance(selected, policy.CatimaHzeTransportOptions)
-    assert ProjectHzeSelection.from_options(selected) == ProjectHzeSelection.default_catima()
+    assert ProjectHzeSelection.from_options(selected) == ProjectHzeSelection(
+        "catima_bounded", policy.DEFAULT_CATIMA_SHA256, policy.catima_let_edges(data)
+    )
     report = audit_normative_resources(
         strict=True, scope=DataAuditScope.for_profile(profile), hze_transport=selected,
     )
@@ -92,7 +94,7 @@ def test_srim_cannot_be_selected_for_a_new_project(tmp_path):
 @pytest.mark.parametrize("old_pin", [None, "catima:unmatched"])
 def test_legacy_proton_result_is_readable_but_not_overwritten(tmp_path, monkeypatch, old_pin):
     cfg = _config()
-    details = {"hze_selection": json.dumps(ProjectHzeSelection.default_catima().snapshot())}
+    details = {"hze_selection": json.dumps(ProjectHzeSelection.legacy_catima_grid().snapshot())}
     if old_pin:
         details["proton_stopping"] = old_pin
     result = CalculationResult(cfg).add_log_entry(LogLevel.INFO, "start", "settings", details)
@@ -108,7 +110,7 @@ def test_legacy_proton_result_is_readable_but_not_overwritten(tmp_path, monkeypa
 
 def test_auto_replay_rejects_changed_grids_and_agrees_with_log(tmp_path, monkeypatch):
     cfg = _config()
-    selection = ProjectHzeSelection.default_catima()
+    selection = ProjectHzeSelection.legacy_catima_grid()
     result = CalculationResult(cfg).add_log_entry(
         LogLevel.INFO, "start", "settings", {"hze_selection": json.dumps(selection.snapshot())},
     )
@@ -132,6 +134,23 @@ def test_auto_replay_rejects_changed_grids_and_agrees_with_log(tmp_path, monkeyp
     with pytest.raises(ValueError, match="CATIMA"):
         project_io.calculate_project_file(src, output_path=dst)
     execute.assert_not_called()
+
+
+def test_auto_replay_preserves_and_extends_saved_let_thresholds(tmp_path, monkeypatch):
+    data = CatimaHzeDataset(policy.DEFAULT_CATIMA_SHA256, {}, {})
+    base = policy.CatimaHzeTransportOptions(data, let_edges=policy.catima_let_edges(data))
+    monkeypatch.setattr(project_io, "load_default_catima", lambda: base)
+    src, dst = tmp_path / "input.json", tmp_path / "extended.json"
+    saved = base.with_let_thresholds((1.53,))
+    project_io.save_project_file(src, _config(), hze_transport=saved)
+    before = src.read_bytes()
+    run = Mock()
+    monkeypatch.setattr(project_io, "calculate_and_save_project_file", run)
+    project_io.calculate_project_file(src, output_path=dst)
+    assert run.call_args.kwargs["hze_transport"] == saved
+    project_io.calculate_project_file(src, output_path=dst, let_thresholds=(2.71828, 1.53))
+    assert run.call_args.kwargs["hze_transport"] == saved.with_let_thresholds((2.71828,))
+    assert src.read_bytes() == before
 
 
 def test_loader_does_not_read_legacy_hze_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:

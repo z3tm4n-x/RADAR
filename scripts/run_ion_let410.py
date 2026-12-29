@@ -1,7 +1,6 @@
 """4.10.3: retain the actual CATIMA products for independent LET checks."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -12,7 +11,7 @@ from radar.core.types import AssessmentMode, LetSpectrumRole, Particle
 from radar.core.units import Unit
 from radar.gcr.pipeline_shielding import calculate_gcr_shielding_let_products_for_thickness as gcr
 from radar.sep.pipeline_shielding import calculate_sep_shielding_let_products_for_thickness as sep
-from radar.shielding.hze_policy import DEFAULT_HZE_LET_EDGES, load_default_catima
+from radar.shielding.hze_policy import load_default_catima
 from radar.shielding.resources import load_normative_shielding_tables
 from radar.version import __version__
 from scripts.check_ion_balances import require
@@ -24,16 +23,15 @@ OPERATORS = {"sep": sep, "gcr": gcr}
 STANDARD = (1., 5., 10., 20., 40., 60., 100.)
 # Interior cuts near turning points of He, O and Fe, not device sensitivities.
 PROBES = (0.0067, 1.53, 1.55, 7.4, 30.)
-EDGES = np.asarray(DEFAULT_HZE_LET_EDGES)
-MID = EDGES[:-1] + np.diff(EDGES) / 2
-FINE = np.unique(np.concatenate((EDGES, MID, STANDARD, PROBES)))
 
 
 @lru_cache(maxsize=2)
 def resources(refine=False):
     hze = load_default_catima()
     if refine:
-        hze = replace(hze, let_edges=tuple(map(float, FINE)))
+        edges = np.asarray(hze.let_edges)
+        mids = edges[:-1] + np.diff(edges) / 2
+        hze = hze.with_let_thresholds((*map(float, mids), *STANDARD, *PROBES))
     return hze, load_normative_shielding_tables(include_hze=False)
 
 

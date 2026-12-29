@@ -21,6 +21,28 @@ from radar.core.types import (
 from radar.core.units import Unit
 
 
+def let_integral_above(
+    edges: tuple[float, ...], densities: tuple[float, ...], threshold: float,
+) -> float:
+    """Integrate L >= threshold on the recorded window, using only complete bins.
+
+    The last edge is inclusive. A mass at that endpoint cannot be isolated
+    from the last bin, so the endpoint itself is not a valid lower cut.
+    """
+    if (not densities or len(edges) != len(densities) + 1
+            or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                   or not isfinite(v) or v < 0 for v in (threshold, *edges, *densities))
+            or any(a >= b for a, b in zip(edges, edges[1:]))):
+        raise ValueError("Некорректный порог или интервалы ЛПЭ.")
+    if threshold not in edges[:-1]:
+        raise ValueError(
+            f"Порог ЛПЭ {threshold} не совпадает с левой границей канала. "
+            f"Повторите run с --let-threshold {threshold} в новый --output."
+        )
+    start = edges.index(threshold)
+    return fsum(densities[i] * (edges[i + 1] - edges[i]) for i in range(start, len(densities)))
+
+
 @dataclass(frozen=True)
 class ParticleSpecies:
     """Machine-readable particle or nuclide identity.
@@ -554,10 +576,12 @@ class Spectrum1D:
         return total
 
     def integral_over_bins(self, lo: float, hi: float) -> float:
-        """Integrate a piecewise constant reconstruction within the declared support."""
+        """Integrate bins; LET cannot be reconstructed inside a channel."""
         edges = self.bin_edges
         if edges is None or not edges[0] <= lo <= hi <= edges[-1]:
             raise ValueError("Expected an in-domain interval and explicit bin-average input.")
+        if self.x_unit is Unit.LET and (lo not in edges or hi not in edges):
+            raise ValueError("Для интеграла ЛПЭ пересчитайте спектр с границами в заданных порогах.")
         return fsum(
             value * (min(right, hi) - max(left, lo))
             for value, left, right in zip(self.y, edges, edges[1:])

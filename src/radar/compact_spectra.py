@@ -1,4 +1,4 @@
-"""Copy-ready interval averages of saved proton spectra; never solver inputs."""
+"""Copy-ready views of saved spectra; never solver inputs."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 from math import fsum, isclose, isfinite
 
 from radar.core.constants import PROTON_BAND_EDGES_MEV
-from radar.core.spectra import Spectrum1D
+from radar.core.spectra import Spectrum1D, let_integral_above
 from radar.core.types import (
     AssessmentMode,
     Particle,
@@ -17,7 +17,10 @@ from radar.core.types import (
 )
 from radar.core.units import Unit
 from radar.output_tables import OutputTable, OutputTableKind, TableCell
+from radar.project_file import ProjectFile
 from radar.shielding.primary_balance import source_count
+from radar.spectral_balance import _curve
+from radar.spectral_coverage import _inputs, spectral_coverage_table
 
 _NAMES = {"sep": "СКЛ", "gcr": "ГКЛ", "erb": "ЕРПЗ"}
 _BREAKS = (0.03, 0.1, 0.3, *PROTON_BAND_EDGES_MEV)
@@ -76,6 +79,97 @@ def limited_support(m: dict[str, str]) -> bool:
             or m.get("radbelt_trace_support") in {"partial_contribution", "unavailable"}
             or "radbelt_unavailable_bins_zero_based" in m
             or m.get("appendix_e_support") in {"unavailable", "partial_contribution"})
+
+
+def _check_let_support(ledger: OutputTable | None) -> None:
+    """Do not present a missing ion or truncated transport window as a measured zero."""
+    if not ledger or not ledger.rows:
+        raise ValueError("Нет баланса ТЗЧ CATIMA для проверки полноты спектра.")
+    keys = [c.key for c in ledger.columns]
+    tails = ("outside_al_domain_integral", "below_output_window_integral",
+             "above_output_window_integral", "outside_si_domain_integral",
+             "below_let_window_integral", "above_let_window_integral")
+    for row in ledger.rows:
+        fields = dict(zip(keys, row.cells, strict=True))
+        if fields.get("input_case") == "model_zero":
+            continue
+        if fields.get("input_case") != "transported" or any(fields.get(k) != 0 for k in tails):
+            raise ValueError(f"{ledger.table_id}: пропущен ион или обрезан диапазон переноса ТЗЧ.")
+
+
+def _let_column(
+    table: OutputTable, edges: tuple[float, ...], peak: bool, cuts: tuple[float, ...],
+) -> list[float]:
+    meta = dict(table.metadata)
+    if meta["source"] == "sep+gcr":
+        sources = [p.get("source") for p in _inputs(meta)]
+        valid = (sources in (["sep", "gcr"], ["gcr", "sep"]) and meta.get("let_target") == "Si"
+                 and meta.get("temporal_semantics") ==
+                 ("sum_of_source_peak_envelopes" if peak else "mission_fluence_sum"))
+    else:
+        basis = "sep_peak" if meta["source"] == "sep" else "source_maximum"
+        valid = (meta.get("hze_backend") == "catima_bounded"
+                 and meta.get("axis_kind") == "linear_energy_transfer"
+                 and meta.get("temporal_basis") == (basis if peak else "mission_total")
+                 and meta.get("quantity") == ("let_differential_flux" if peak else "let_differential_fluence"))
+    unit = Unit.DIFFERENTIAL_LET_FLUX if peak else Unit.DIFFERENTIAL_LET_FLUENCE
+    axis, values = _curve(table)
+    if axis != edges:
+        raise ValueError("Сетки ЛПЭ не совпадают. Повторите run с --let-threshold в новый --output.")
+    if (not valid or [c.unit for c in table.columns] != [Unit.LET, unit]
+            or meta.get("let_target", "Si") != "Si"
+            or meta.get("angular_basis") != "omnidirectional_4pi"
+            or meta.get("ordinate_basis") != "bin_average"
+            or meta.get("shield_geometry", "centered_spherical_shell") != "centered_spherical_shell"):
+        raise ValueError(f"{table.table_id}: несовместимые параметры спектра ЛПЭ ТЗЧ.")
+    return [let_integral_above(axis, values, cut) for cut in cuts]
+
+
+def let_threshold_tsv(project: ProjectFile, thresholds: tuple[float, ...]) -> str:
+    """Integrate only complete HZE Si bins from the selected mode and Al depth."""
+    result, transport = project.calculation_result, project.hze_transport
+    if not thresholds or result is None or result.has_errors():
+        raise ValueError("Для порогов ЛПЭ укажите пороги и проект с успешным расчётом.")
+    if transport is None or transport.backend_id != "catima_bounded":
+        raise ValueError("Для порогов ЛПЭ нужен расчёт ТЗЧ CATIMA.")
+    edges = transport.let_edges
+    if not edges or edges[0] != 0. or edges[-1] != 1000.:
+        raise ValueError("Нужна полная сетка ЛПЭ 0–1000. Повторите run с --let-threshold в новый --output.")
+    peak = result.config.assessment_mode is AssessmentMode.PEAK
+    statistic = ("Максимальная плотность потока, см⁻²·с⁻¹. Сумма максимумов источников, "
+                 "которые могут не совпадать по времени."
+                 if peak else "Флюенс за САС, см⁻².")
+    lines = [f"ТЗЧ в Si, ЛПЭ ≥ порога. {statistic}",
+             "Al, г/см²\tПорог, МэВ·см²/мг\tСКЛ\tГКЛ\tСумма ТЗЧ\tСтатус"]
+
+    tables = {t.table_id: t for t in result.output_tables}
+    coverage = spectral_coverage_table(result)
+    keys = [c.key for c in coverage.columns]
+    columns = {}
+    incomplete = set()
+    for row in coverage.rows:
+        entry = dict(zip(keys, row.cells, strict=True))
+        item = entry["item"]
+        if item not in (11, 12, 16):
+            continue
+        depth = entry["thickness_g_cm2"]
+        if entry["status"] not in ("available", "incomplete"):
+            raise ValueError(f"Нет однозначного спектра ЛПЭ №{item} за Al {depth} г/см².")
+        if entry["status"] == "incomplete":
+            incomplete.add(depth)
+        table = tables[str(entry["table_id"])]
+        if item in (11, 12):
+            prefix = table.table_id.rsplit("_let_", 1)[0]
+            _check_let_support(tables.get(prefix + "_support_ledger"))
+        columns[depth, item] = _let_column(table, edges, peak, thresholds)
+    for depth in result.config.shielding.thicknesses_g_cm2:
+        status = "INCOMPLETE" if depth in incomplete else "COMPLETE"
+        for cut, sep, gcr, total in zip(thresholds, *(columns[depth, i] for i in (11, 12, 16)), strict=True):
+            if not isclose(sep + gcr, total, rel_tol=2e-11):
+                raise ValueError(f"Нарушен баланс ЛПЭ ТЗЧ за Al {depth} г/см².")
+            label = str(cut).removesuffix(".0").replace(".", ",")
+            lines.append("\t".join((_fmt(depth), label, _fmt(sep), _fmt(gcr), _fmt(total), status)))
+    return "\n".join(lines) + "\n"
 
 
 def compact_proton_tsv(tables: Sequence[OutputTable], *, source: str, mode: str) -> str:

@@ -1,5 +1,4 @@
 """Plot the GEO control and re-evaluate the sharp He and Fe features in Si."""
-from dataclasses import replace
 from pathlib import Path
 import argparse
 
@@ -10,7 +9,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from radar.core.types import AssessmentMode, Particle
-from scripts.check_ion_let410 import EDGES, FINE
 from scripts.check_ions_al410 import orbital_ions
 from scripts.run_ion_let410 import resources, sep
 
@@ -18,8 +16,9 @@ from scripts.run_ion_let410 import resources, sep
 def zoom():
     # Keep every original edge. Additional cuts resolve both sides of each turn.
     hze, tables = resources()
-    edges = np.unique(np.r_[FINE, np.linspace(1.2, 1.8, 151), np.linspace(24, 34, 251)])
-    hze = replace(hze, let_edges=tuple(map(float, edges)))
+    cuts = np.r_[1.53, 30., np.linspace(1.2, 1.8, 151), np.linspace(24, 34, 251)]
+    hze = hze.with_let_thresholds(tuple(map(float, cuts)))
+    edges = np.asarray(hze.let_edges)
     products = tuple(
         p for p in orbital_ions("GEO")["sep"]
         if p.spectrum.assessment_mode is AssessmentMode.PEAK
@@ -36,9 +35,10 @@ def draw(folder, target):
     fine, y, parts = zoom()
     with np.load(folder / "GEO.npz") as data:
         sep_y, gcr_y = data["peak_sep"], data["peak_gcr"]
+        native = data["edges"]
     old = sep_y[1]
-    rebinned = np.add.reduceat(y * np.diff(fine), np.searchsorted(fine, EDGES[:-1]))
-    np.testing.assert_allclose(rebinned, old * np.diff(EDGES), rtol=1e-10, atol=0)
+    rebinned = np.add.reduceat(y * np.diff(fine), np.searchsorted(fine, native[:-1]))
+    np.testing.assert_allclose(rebinned, old * np.diff(native), rtol=1e-10, atol=0)
     ink, sea, orange, grey = "#142f48", "#007b74", "#c55220", "#536574"
     fig, grid = plt.subplots(2, 2, figsize=(13.6, 9.6), dpi=140)
     fig.subplots_adjust(left=.077, right=.97, top=.81, bottom=.125, hspace=.51, wspace=.18)
@@ -57,7 +57,7 @@ def draw(folder, target):
         ax.set_xscale("log")
         for idx, label, c in ((1, "0,01", sea), (5, "1", ink), (9, "10", orange)):
             active = data[idx] > 0
-            ax.stairs(np.where(active, data[idx], np.nan), EDGES, color=c, lw=1.5,
+            ax.stairs(np.where(active, data[idx], np.nan), native, color=c, lw=1.5,
                       baseline=None, label=label + " г/см²")
         ax.set_xlim(.005, 160)
         ax.set_ylim((1e-7, 1e7) if src == "СКЛ" else (1e-15, 1e4))
@@ -68,11 +68,10 @@ def draw(folder, target):
     ):
         mask = (fine[:-1] >= low) & (fine[1:] <= high)
         exact = np.diff(fine) @ np.where(fine[:-1] >= cut, y, 0.)
-        approx = np.maximum(EDGES[1:] - np.maximum(EDGES[:-1], cut), 0.) @ old
-        print(title, cut, exact, approx, approx / exact)
+        print(title, cut, exact)
         ax.set_xlim(low, high)
         ax.set_ylim(y[mask & (y > 0)].min() * .65, y[mask].max() * 6)
-        ax.stairs(np.where(old > 0, old, np.nan), EDGES, color=ink, lw=2.1, baseline=None,
+        ax.stairs(np.where(old > 0, old, np.nan), native, color=ink, lw=2.1, baseline=None,
                   label="Штатные каналы")
         ax.stairs(np.where(y > 0, y, np.nan), fine, color=sea, lw=1.8, baseline=None,
                   label="Уточнение")

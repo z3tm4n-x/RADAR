@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from math import nextafter
 from types import MappingProxyType
 from typing import Any
 
 import pytest
 
+from radar.core.spectra import let_integral_above
 from radar.core.types import AssessmentMode, RadiationSource, SpectrumCompleteness
 from radar.pipelines.catima_hze import calculate_catima_hze_products
 from radar.pipelines.hze_output import hze_shielding_output_tables
@@ -16,6 +18,30 @@ from test_catima_hze_transport import table
 from hze_fixtures import _product
 
 EDGES = (0., 1., 3., 10.)
+
+
+@pytest.mark.parametrize("cut", [True, float("nan"), float("inf"), -0.5, 10., nextafter(1., 2.)])
+def test_invalid_or_unrepresentable_let_cut_is_rejected(cut):
+    with pytest.raises(ValueError):
+        options().with_let_thresholds((cut,))
+
+
+def test_exact_threshold_at_plateau_and_no_partial_bin_tail():
+    # This synthetic ion has L(E) = 2 over its entire energy range.
+    initial = options()
+    refined = initial.with_let_thresholds((2.5, 2., 2., 1.))
+    assert initial.let_edges == EDGES
+    assert refined.let_edges == (0., 1., 2., 2.5, 3., 10.)
+    result = refined.calculate(products=(_product(),), thicknesses_g_cm2=(0.,),
+                               assessment_mode=AssessmentMode.CUMULATIVE)
+    s = result.cases[0].let_product.spectrum
+    assert let_integral_above(s.bin_edges, s.y, 2.) == pytest.approx(140.)
+    assert let_integral_above(s.bin_edges, s.y, 2.5) == 0.
+    with pytest.raises(ValueError, match="--let-threshold"):
+        let_integral_above(s.bin_edges, s.y, 2.25)
+    with pytest.raises(ValueError, match="ЛПЭ"):
+        s.integral_over_bins(2.25, 10.)
+    assert s.integral_over_bins(2., 10.) == pytest.approx(140.)
 
 
 def options(*, missing: bool = False, **kwargs: Any) -> CatimaHzeTransportOptions:

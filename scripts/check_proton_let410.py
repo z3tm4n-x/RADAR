@@ -116,10 +116,9 @@ def check(s, model, mode, depth, table):
     totals = counts(s, [table.energy_mev[0], table.energy_mev[-1]])[0]
     balance = difference(curve.area, totals, "proton LET number")
     metrics = shape(actual, ref)
-    # Averaging an edge bin is not proof of particles beyond the Si extrema.
-    # Quantify only what a re-integration of this constant histogram would imply.
+    # Even an empty endpoint bin must not extend past either Si extremum.
     low, high = min(stop), max(stop)
-    require(edges[0] <= low < edges[1] and edges[-2] < high <= edges[-1], "Si extrema")
+    require(edges[0] == low and edges[-1] == high, "Si extrema")
     row = dict(
         channels=len(y), integral=curve.area, balance=balance, **metrics,
         peak_let=x[y.argmax()] if curve.area else None,

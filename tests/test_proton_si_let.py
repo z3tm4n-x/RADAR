@@ -1,7 +1,7 @@
 ﻿from pathlib import Path
 
 from dataclasses import replace
-from math import exp, log
+from math import exp, log, nextafter
 
 import pytest
 
@@ -91,12 +91,43 @@ def test_ionization_histogram_uses_electronic_not_total_stopping() -> None:
     table = _table()
     assert table.electronic_let_at_energy(55.0) == 2.75
     result = proton_energy_spectrum_to_let_spectrum(spectrum=_spectrum(), table=table)
-    assert result.x[0] == pytest.approx(0.7)
-    assert result.x[-1] == max(table.let_electronic_mev_cm2_mg)
     assert result.bin_edges is not None
+    assert result.bin_edges[0] == min(table.let_electronic_mev_cm2_mg)
+    assert result.bin_edges[-1] == max(table.let_electronic_mev_cm2_mg)
     assert result.integral_conserved() == pytest.approx(_spectrum().integral_conserved())
     assert all(y == 0. for lo, y in zip(result.bin_edges, result.y) if lo >= 4.)
     assert ("stopping", "electronic_only") in result.transformation_chain[-1].parameters
+
+
+def test_default_proton_let_bins_stop_at_electronic_extrema_and_preserve_counts():
+    # Linear L(E)=E, j=2 throughout [1,10]. The first and last displayed
+    # densities must also equal 2 despite their shorter widths.
+    table = ProtonSiLetTable((1., 10.), (1., 10.), (1., 10.), (0., 0.))
+    source = replace(_spectrum(), x=(1., 10.), y=(2., 2.))
+    result, ledger = map_proton_spectrum_to_let(spectrum=source, table=table)
+    edges = result.bin_edges
+    assert edges is not None
+    assert (edges[0], edges[-1]) == (1., 10.)
+    assert edges[1:-1] == pytest.approx(tuple(10 ** ((i + 0.5) / 20) for i in range(20)))
+    assert all(a < c < b for a, c, b in zip(edges, result.x, edges[1:]))
+    assert result.y == pytest.approx((2.,) * 21)
+    assert ledger.below_let_integral == ledger.above_let_integral == 0.
+    assert result.integral_conserved() == pytest.approx(18.)
+
+
+@pytest.mark.parametrize("steps", [0, 1, 2, 3, 4])
+def test_narrow_synthetic_proton_let_support_preserves_measure(steps):
+    high = 1.
+    for _ in range(steps):
+        high = nextafter(high, 2.)
+    table = ProtonSiLetTable((1., 10.), (1., high), (1., high), (0., 0.))
+    source = replace(_spectrum(), x=(1., 10.), y=(2., 2.))
+    result, ledger = map_proton_spectrum_to_let(spectrum=source, table=table)
+    assert result.bin_edges is not None
+    if steps >= 2:
+        assert (result.bin_edges[0], result.bin_edges[-1]) == (1., high)
+    assert result.integral_conserved() == pytest.approx(18.)
+    assert ledger.below_let_integral == ledger.above_let_integral == 0.
 
 
 def test_explicit_let_window_separates_energy_and_let_losses() -> None:

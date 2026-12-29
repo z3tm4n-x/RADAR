@@ -175,19 +175,30 @@ def _log_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
     return tuple(edges)
 
 
-def _default_let_centers(let_values: tuple[float, ...]) -> tuple[float, ...]:
-    """One Si-table grid for every energy window, source, mode and Al depth."""
+def _default_let_grid(
+    let_values: tuple[float, ...],
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Keep the original interior boundaries; clip the two outer cells to Si."""
     low, high = min(let_values), max(let_values)
     # Match the nominal resolution of the HZE display grid (20 steps/decade).
-    # A plateau may have too little span for an interior floating-point edge.
     steps = max(1, ceil(20 * (log10(high) - log10(low))))
     log_low = log(low)
     log_high = log(high)
-    if not low < exp(0.5 * (log_low + log_high)) < high:
-        return (low / 2.0, low, high * 2.0)
+    midpoint = low + (high - low) / 2
+    if not low < midpoint < high:
+        # A constant or one-ULP synthetic curve has no representable bin
+        # centre inside its image. Retain the legacy display for this atom.
+        centers = (low / 2.0, low, high * 2.0)
+        return centers, _log_edges_from_centers(centers)
     step = (log_high - log_low) / steps
-    interior = (exp(log_low + i * step) for i in range(1, steps))
-    return (low, *interior, high)
+    interior = tuple(exp(log_low + i * step) for i in range(1, steps))
+    edges = (low, *_log_edges_from_centers((low, *interior, high))[1:-1], high)
+    first = low + (edges[1] - low) / 2
+    last = high - (high - edges[-2]) / 2
+    if not (low < first < edges[1] and edges[-2] < last < high):
+        # Very narrow support can admit one finite bin but not two.
+        return (midpoint,), (low, high)
+    return (first, *interior, last), edges
 
 
 def _output_quantity_and_unit(quantity: SpectrumQuantity) -> tuple[SpectrumQuantity, Unit]:
@@ -243,8 +254,10 @@ def map_proton_spectrum_to_let(
     stopping = table.let_electronic_mev_cm2_mg
     if any(v <= 0 for v in stopping):
         raise ValueError("Proton ionization LET requires positive electronic stopping.")
-    output_centers = _default_let_centers(stopping) if let_centers is None else let_centers
-    output_edges = _log_edges_from_centers(output_centers)
+    if let_centers is None:
+        output_centers, output_edges = _default_let_grid(stopping)
+    else:
+        output_centers, output_edges = let_centers, _log_edges_from_centers(let_centers)
     if spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE:
         assert spectrum.bin_edges is not None
         domain = spectrum.bin_edges
@@ -279,7 +292,7 @@ def map_proton_spectrum_to_let(
         bin_edges=output_edges,
         transformation=TransformationStep(
             name=PROTON_SI_LET_MODEL,
-            version="3",
+            version="4",
             parameters=(
                 ("target", "silicon"),
                 ("stopping", "electronic_only"),

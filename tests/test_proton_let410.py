@@ -39,7 +39,7 @@ def test_saved_total_goes_through_diagnostic_table(model, mode):
     assert len(centers) == len(y) == len(edges) - 1
     assert stats["integral"] == pytest.approx(3.98)
     assert stats["l1"] < 1e-12
-    assert 0 <= stats["above_max_share"] < 1
+    assert stats["below_min_share"] == stats["above_max_share"] == 0.
 
 
 def test_zero_shield_sep_preserves_point_support_and_ap8_requires_bins():

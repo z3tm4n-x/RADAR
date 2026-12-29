@@ -21,7 +21,7 @@ from radar.erb.irbem import irbem_binary_sha256
 from radar.geomagnetic.ost_mission import MONTHLY_ACCESS_POLICY
 from radar.shielding.resources import proton_table_identity
 from radar.shielding.hze_policy import (
-    HzeTransportOptions, resolve_hze_transport,
+    DEFAULT_CATIMA_SHA256, HzeTransportOptions, load_default_catima, resolve_hze_transport,
 )
 
 ProjectPath = str | PathLike[str]
@@ -114,6 +114,7 @@ def calculate_project_file(
     hze_transport: HzeTransportOptions | None = None,
     mission: MissionRun | None = None,
     irene_fast: bool | None = None,
+    let_thresholds: tuple[float, ...] = (),
     replace_existing: bool = True,
 ) -> ProjectFile:
     """Read a RADAR project file, execute calculation and save the result."""
@@ -138,7 +139,16 @@ def calculate_project_file(
                 irene_fast_group=fast_irene_group(config.orbit) if irene_fast else 1,
             )
     if saved is not None:
-        if not (uses_catima and selected is None and saved == ProjectHzeSelection.default_catima()):
+        # Always replay additional cuts with the same authenticated Si dataset.
+        # Explicit nonstandard energy grids still require the original options.
+        auto = uses_catima and selected is None and saved.backend_id == "catima_bounded"
+        if (auto and saved.dataset_sha256 == DEFAULT_CATIMA_SHA256
+                and saved.output_energy_edges is None and saved.let_edges is not None
+                and saved != ProjectHzeSelection.legacy_catima_grid()):
+            default = load_default_catima()
+            if set(default.let_edges).issubset(saved.let_edges):
+                selected = replace(default, let_edges=saved.let_edges)
+        if not (auto and saved == ProjectHzeSelection.legacy_catima_grid()):
             saved.check_replay(selected)
         if saved.let_edges is None and overwrite:
             raise ValueError(
@@ -189,6 +199,15 @@ def calculate_project_file(
                 "Сохранённый расчёт не подтверждает текущие таблицы протонов CATIMA. "
                 "Для пересчёта укажите отдельный файл --output."
             )
+    if let_thresholds:
+        if selected is None and not uses_catima:
+            raise ValueError("Для порогов ЛПЭ ТЗЧ требуется расчёт CATIMA.")
+        initial = selected or load_default_catima()
+        selected = initial.with_let_thresholds(let_thresholds)
+        if result is not None and selected != initial and (
+            overwrite or (output_path is not None and Path(output_path).exists())
+        ):
+            raise ValueError("Для добавления порогов ЛПЭ нужен новый отдельный файл --output.")
     timestamp = created_at
 
     if timestamp is None:
@@ -198,7 +217,7 @@ def calculate_project_file(
         path=output_path or input_path,
         calculation_config=config,
         created_at=timestamp,
-        hze_transport=hze_transport,
+        hze_transport=selected,
         mission=mission,
         replace_existing=replace_existing,
     )
