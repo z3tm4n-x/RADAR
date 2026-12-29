@@ -15,6 +15,7 @@ from radar.core.profiles import DEFAULT_CATIMA_PROFILES, SourceModelFamily
 from radar.core.project import CalculationConfig, fast_irene_group
 from radar.core.result import CalculationResult
 from radar.project_file import ProjectFile, project_file_from_json
+from radar.project_metadata import CALCULATION_ALGORITHM_ID
 from radar.project_transport import ProjectHzeSelection
 from radar.erb.irbem import irbem_binary_sha256
 from radar.geomagnetic.ost_mission import MONTHLY_ACCESS_POLICY
@@ -149,7 +150,9 @@ def calculate_project_file(
             "укажите отдельный файл --output."
         )
     result = source_project_file.calculation_result
-    if source_project_file.has_legacy_result:
+    if source_project_file.has_legacy_result or source_project_file.algorithm_id not in (
+        None, CALCULATION_ALGORITHM_ID,
+    ):
         if overwrite or (output_path is not None and Path(output_path).exists()):
             raise ValueError("Для архивного результата требуется новый отдельный файл --output.")
         replace_existing = False

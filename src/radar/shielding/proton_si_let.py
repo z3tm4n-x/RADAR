@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 from bisect import bisect_left
 from dataclasses import dataclass
-from math import exp, isfinite, log
+from math import ceil, exp, isfinite, log, log10
 from pathlib import Path
 from typing import Mapping
 
@@ -20,6 +20,11 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.shielding.point_let import (
+    PointLetMapping,
+    map_binned_source_to_let,
+    map_point_source_to_let,
+)
 
 PROTON_SI_LET_MODEL = "proton_si_let_histogram"
 
@@ -171,38 +176,18 @@ def _log_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
 
 
 def _default_let_centers(let_values: tuple[float, ...]) -> tuple[float, ...]:
-    min_let = min(let_values)
-    max_let = max(let_values)
-
-    if min_let <= 0.0:
-        msg = "LET values must be positive."
-        raise ValueError(msg)
-
-    if min_let == max_let:
-        return (min_let / 2.0, min_let, min_let * 2.0)
-
-    if len(let_values) == 1:
-        return (min_let, max_let)
-
-    log_min = log(min_let)
-    log_max = log(max_let)
-    n = len(let_values)
-
-    return tuple(exp(log_min + (log_max - log_min) * index / (n - 1)) for index in range(n))
-
-
-def _locate_bin(value: float, edges: tuple[float, ...]) -> int | None:
-    if value < edges[0] or value > edges[-1]:
-        return None
-
-    if value == edges[-1]:
-        return len(edges) - 2
-
-    for index in range(len(edges) - 1):
-        if edges[index] <= value < edges[index + 1]:
-            return index
-
-    return None
+    """One Si-table grid for every energy window, source, mode and Al depth."""
+    low, high = min(let_values), max(let_values)
+    # Match the nominal resolution of the HZE display grid (20 steps/decade).
+    # A plateau may have too little span for an interior floating-point edge.
+    steps = max(1, ceil(20 * (log10(high) - log10(low))))
+    log_low = log(low)
+    log_high = log(high)
+    if not low < exp(0.5 * (log_low + log_high)) < high:
+        return (low / 2.0, low, high * 2.0)
+    step = (log_high - log_low) / steps
+    interior = (exp(log_low + i * step) for i in range(1, steps))
+    return (low, *interior, high)
 
 
 def _output_quantity_and_unit(quantity: SpectrumQuantity) -> tuple[SpectrumQuantity, Unit]:
@@ -224,6 +209,24 @@ def proton_energy_spectrum_to_let_spectrum(
     model: str | None = None,
 ) -> Spectrum1D:
     """Convert shielded proton energy spectrum to a LET spectrum in silicon."""
+    output, _ = map_proton_spectrum_to_let(
+        spectrum=spectrum, table=table, let_centers=let_centers, model=model,
+    )
+    return output
+
+
+def map_proton_spectrum_to_let(
+    *,
+    spectrum: Spectrum1D,
+    table: ProtonSiLetTable,
+    let_centers: tuple[float, ...] | None = None,
+    model: str | None = None,
+) -> tuple[Spectrum1D, PointLetMapping]:
+    """Push the represented proton spectrum through all electronic Si branches.
+
+    The ledger separates particles outside the table from those outside a
+    caller-selected LET window. No observation time or angular factor is applied.
+    """
 
     if spectrum.source not in (RadiationSource.SEP, RadiationSource.GCR, RadiationSource.ERB):
         msg = "Proton LET conversion requires a SEP, GCR or ERB proton spectrum."
@@ -237,35 +240,27 @@ def proton_energy_spectrum_to_let_spectrum(
         msg = "Proton LET conversion requires an energy grid in MeV."
         raise ValueError(msg)
 
-    energy_edges = (
-        spectrum.bin_edges
-        if spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE
-        else _log_edges_from_centers(spectrum.x)
-    )
-    assert energy_edges is not None
-    let_values = tuple(table.electronic_let_at_energy(energy) for energy in spectrum.x)
-    if any(v <= 0 for v in let_values):
+    stopping = table.let_electronic_mev_cm2_mg
+    if any(v <= 0 for v in stopping):
         raise ValueError("Proton ionization LET requires positive electronic stopping.")
-
-    output_centers = let_centers
-    if output_centers is None:
-        output_centers = _default_let_centers(let_values)
-
+    output_centers = _default_let_centers(stopping) if let_centers is None else let_centers
     output_edges = _log_edges_from_centers(output_centers)
-    output_counts = [0.0 for _ in output_centers]
-
-    for index, let_value in enumerate(let_values):
-        output_index = _locate_bin(let_value, output_edges)
-
-        if output_index is None:
-            continue
-
-        energy_width = energy_edges[index + 1] - energy_edges[index]
-        output_counts[output_index] += spectrum.y[index] * energy_width
-
+    if spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE:
+        assert spectrum.bin_edges is not None
+        domain = spectrum.bin_edges
+        ledger = map_binned_source_to_let(
+            energy_edges=domain, ordinates=spectrum.y, table_energy=table.energy_mev,
+            table_let=stopping, let_edges=output_edges,
+        )
+    else:
+        domain = spectrum.x
+        ledger = map_point_source_to_let(
+            energy=domain, ordinates=spectrum.y, table_energy=table.energy_mev,
+            table_let=stopping, let_edges=output_edges,
+        )
     output_values = tuple(
-        count / (output_edges[index + 1] - output_edges[index])
-        for index, count in enumerate(output_counts)
+        count / (right - left)
+        for count, left, right in zip(ledger.counts, output_edges[:-1], output_edges[1:], strict=True)
     )
     output_quantity, output_unit = _output_quantity_and_unit(spectrum.quantity)
 
@@ -284,17 +279,31 @@ def proton_energy_spectrum_to_let_spectrum(
         bin_edges=output_edges,
         transformation=TransformationStep(
             name=PROTON_SI_LET_MODEL,
-            version="2",
-            parameters=(("target", "silicon"), ("stopping", "electronic_only")),
+            version="3",
+            parameters=(
+                ("target", "silicon"),
+                ("stopping", "electronic_only"),
+                ("si_interpolation", "linear_linear_piecewise"),
+                ("source_basis", spectrum.ordinate_basis.value),
+                ("measure", "all_let_preimages"),
+                ("covered_energy_integral", format(ledger.supported_integral, ".17g")),
+                ("omitted_energy_integral", format(ledger.outside_table_integral, ".17g")),
+                ("below_let_integral", format(ledger.below_let_integral, ".17g")),
+                ("above_let_integral", format(ledger.above_let_integral, ".17g")),
+            ),
         ),
         additional_dataset_refs=("stopping/proton_si_let.csv",),
     )
-    if output.axis_kind is not None:
-        output = mark_spectrum_incomplete(
-            output,
-            "proton Si electronic LET histogram is diagnostic, not a direct-ionization SEE input",
+    reasons = ["proton Si electronic LET is diagnostic, not a direct-ionization SEE input"]
+    low, high = table.energy_mev[0], table.energy_mev[-1]
+    if domain[0] < low or domain[-1] > high:
+        reasons.append(
+            f"{spectrum.source.value.upper()} proton LET covers only the overlap "
+            f"with Si table {low:g}..{high:g} MeV"
         )
-    return output
+    if ledger.below_let_integral or ledger.above_let_integral:
+        reasons.append("Proton LET window excludes part of the Si-supported spectrum")
+    return mark_spectrum_incomplete(output, *reasons), ledger
 
 
 def _required_text(row: Mapping[str, str | None], column: str, line_number: int) -> str:

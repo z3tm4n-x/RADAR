@@ -100,6 +100,28 @@ def test_legacy_replay_is_a_new_result_not_a_relabelled_copy(tmp_path, monkeypat
     assert project_io.read_project_file(target) == fresh
 
 
+def test_known_020_results_keep_their_operator_and_require_a_new_file(tmp_path):
+    current = _saved()
+    previous = replace(
+        current,
+        program_version="0.2.0",
+        calculation_protocol=calculation_protocol_snapshot(
+            current.calculation_config, program_version="0.2.0",
+        ),
+    )
+    saved = previous.to_dict()
+    assert saved["algorithm_id"] == "radar.spectra.100gev.union.ap9-boundary.v1"
+    assert current.algorithm_id != previous.algorithm_id
+    assert project_file_from_dict(saved).to_dict() == saved
+    path = tmp_path / "previous.json"
+    path.write_text(previous.to_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="--output"):
+        project_io.calculate_project_file(path, output_path=path, replace_existing=True)
+    saved["algorithm_id"] = current.algorithm_id
+    with pytest.raises(ValueError, match="алгоритма"):
+        project_file_from_dict(saved)
+
+
 def test_exclusive_save_does_not_replace_an_existing_file(tmp_path):
     target = tmp_path / "existing.json"
     target.write_bytes(b"keep")

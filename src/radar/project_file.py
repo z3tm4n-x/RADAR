@@ -22,7 +22,7 @@ from radar.core.project_snapshot import (
 )
 from radar.core.result import CalculationResult, ComponentStatus
 from radar.output_tables import OutputTableKind
-from radar.project_metadata import CALCULATION_ALGORITHM_ID, PROJECT_PROGRAM_NAME, PROJECT_SCHEMA_VERSION
+from radar.project_metadata import PROJECT_PROGRAM_NAME, PROJECT_SCHEMA_VERSION, algorithm_for_version
 from radar.spectral_balance import verify_sums
 from radar.project_transport import ProjectHzeSelection, recorded_hze
 from radar.spectral_coverage import COVERAGE_TABLE_ID, spectral_coverage_table, spectrum_shield_depth
@@ -34,7 +34,7 @@ _ARCHIVE_SCHEMAS = ("1.0", "1.1")
 def _result_digest(snapshot: Mapping[str, object], program_version: str, transport: object) -> str:
     """Detect accidental changes to a result, not establish its authorship."""
     data = {
-        "algorithm_id": CALCULATION_ALGORITHM_ID,
+        "algorithm_id": algorithm_for_version(program_version),
         "program_version": program_version,
         "calculation_result": snapshot,
         "hze_transport": transport,
@@ -85,7 +85,7 @@ class ProjectFile:
 
     @property
     def algorithm_id(self) -> str | None:
-        return CALCULATION_ALGORITHM_ID if self.calculation_result is not None else None
+        return algorithm_for_version(self.program_version) if self.calculation_result is not None else None
 
     @property
     def result_sha256(self) -> str | None:
@@ -346,7 +346,7 @@ def project_file_from_dict(data: Mapping[str, object]) -> ProjectFile:
         if "algorithm_id" in data or "result_sha256" in data:
             raise ValueError("Отпечаток несовместим с архивом или отсутствующим результатом.")
     else:
-        if _required_str(data, "algorithm_id") != CALCULATION_ALGORITHM_ID:
+        if _required_str(data, "algorithm_id") != project.algorithm_id:
             raise ValueError("Неизвестная версия алгоритма расчёта.")
         digest = _result_digest(result_data, program_version, data["hze_transport"])
         if digest != _required_str(data, "result_sha256"):

@@ -1,9 +1,8 @@
-"""Conservative pushforward of a tabulated point density through L(E).
+"""Conservative pushforward of a represented energy density through L(E).
 
-Both interpolants are linear in their own tabulated energy intervals. No
-histogram is reconstructed around the source samples and no table or source
-is continued past its endpoints. This is a numerical measure operator: it
-chooses neither a stopping convention nor a physical energy cutoff.
+Point samples are piecewise linear; explicit bin averages are piecewise
+constant on explicit edges. Neither interpolation extends the source or
+stopping table. No stopping convention or physical cutoff is imposed here.
 """
 
 from __future__ import annotations
@@ -95,14 +94,14 @@ def _area(width: float, ya: float, yb: float, span: float = 1., whole: float = 1
     try:
         return ldexp(w * mean_scaled * (n / d), we + he + ne - de)
     except OverflowError as exc:
-        raise ValueError("Point-source integral exceeds finite representation.") from exc
+        raise ValueError("Source integral exceeds finite representation.") from exc
 
 
 def _sum(terms: list[float] | tuple[float, ...]) -> float:
     try:
         return fsum(terms)
     except OverflowError as exc:
-        raise ValueError("Point-source integral exceeds finite representation.") from exc
+        raise ValueError("Source integral exceeds finite representation.") from exc
 
 
 @dataclass(frozen=True)
@@ -147,7 +146,7 @@ def _deposit_clipped_crossings(
         try:
             buckets[dest].append(float(count))
         except OverflowError as exc:
-            raise ValueError("Point-source integral exceeds finite representation.") from exc
+            raise ValueError("Source integral exceeds finite representation.") from exc
         previous, jl = right, jr
 
 
@@ -164,11 +163,34 @@ def map_point_source_to_let(
     source outside the Si table and outside the LET window are counted in
     separate ledgers, directly (not by subtracting nearly equal totals).
     """
-    _validate_axes(energy, table_energy, table_let)
     _validate(ordinates, "Point-source ordinates")
-    _validate(let_edges, "LET bin edges", ordered=True)
     if len(energy) != len(ordinates):
         raise ValueError("Source energy and ordinate lengths must match.")
+    return _map_segments_to_let(
+        energy, ordinates[:-1], ordinates[1:], table_energy, table_let, let_edges,
+    )
+
+
+def map_binned_source_to_let(
+    *, energy_edges: tuple[float, ...], ordinates: tuple[float, ...],
+    table_energy: tuple[float, ...], table_let: tuple[float, ...], let_edges: tuple[float, ...],
+) -> PointLetMapping:
+    """Integrate bin-average densities, preserving jumps at source edges."""
+    _validate(ordinates, "Bin-average ordinates")
+    if len(energy_edges) != len(ordinates) + 1:
+        raise ValueError("Bin-average input requires one more energy edge than ordinates.")
+    return _map_segments_to_let(
+        energy_edges, ordinates, ordinates, table_energy, table_let, let_edges,
+    )
+
+
+def _map_segments_to_let(
+    energy: tuple[float, ...], left_y: tuple[float, ...], right_y: tuple[float, ...],
+    table_energy: tuple[float, ...], table_let: tuple[float, ...], let_edges: tuple[float, ...],
+) -> PointLetMapping:
+    """Integrate each linear source interval against all overlapping Si branches."""
+    _validate_axes(energy, table_energy, table_let)
+    _validate(let_edges, "LET bin edges", ordered=True)
 
     n = len(let_edges) - 1
     # Number each destination from 0 to n+1: below, ordinary bins, above.
@@ -176,13 +198,17 @@ def map_point_source_to_let(
     outside: list[float] = []
     supported: list[float] = []
     source = _sum([_area(b-a, ya, yb) for a, b, ya, yb
-                   in zip(energy, energy[1:], ordinates, ordinates[1:])])
+                   in zip(energy[:-1], energy[1:], left_y, right_y, strict=True)])
     inner_si = table_energy[bisect_right(table_energy, energy[0]):bisect_left(table_energy, energy[-1])]
     knots = sorted(set(energy).union(inner_si))
     for a, b in zip(knots, knots[1:]):
         # All original source knots and table bounds/turning points are
         # included. On every resulting interval both functions are linear.
-        ja, jb = _at(energy, ordinates, a), _at(energy, ordinates, b)
+        # Both endpoints belong to this same source interval, including
+        # when b coincides with a jump to a different bin-average density.
+        i = bisect_right(energy, a) - 1
+        ja = _lerp(energy[i], energy[i + 1], left_y[i], right_y[i], a)
+        jb = _lerp(energy[i], energy[i + 1], left_y[i], right_y[i], b)
         amount = _area(b - a, ja, jb)
         if a < table_energy[0] or b > table_energy[-1]:
             outside.append(amount)
@@ -227,5 +253,5 @@ def map_point_source_to_let(
         (result.supported_integral, _sum((result.mapped_integral, sums[0], sums[-1]))),
     ):
         if not isclose(expected, observed, rel_tol=2e-12, abs_tol=8 * ulp(expected)):
-            raise ValueError("Point-source to LET count balance failed.")
+            raise ValueError("Energy to LET count balance failed.")
     return result

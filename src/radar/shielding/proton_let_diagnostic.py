@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import fsum
 
-from radar.core.spectra import Spectrum1D, TransformationStep
-from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
+from radar.core.spectra import Spectrum1D
 from radar.core.types import (
     Particle,
     RadiationSource,
@@ -15,7 +13,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
-from radar.shielding.proton_si_let import ProtonSiLetTable, proton_energy_spectrum_to_let_spectrum
+from radar.shielding.proton_si_let import ProtonSiLetTable, map_proton_spectrum_to_let
 
 
 @dataclass(frozen=True)
@@ -30,13 +28,11 @@ def calculate_proton_let_diagnostic(
     energy: Spectrum1D,
     table: ProtonSiLetTable,
 ) -> ProtonLetDiagnostic:
-    """Histogram counts from covered parts of explicit energy bins only.
+    """Map the shielded total, preserving the original energy representation.
 
-    An input bin is piecewise constant (bin-average contract). Preserve its
-    original centre when supported; otherwise evaluate the representative LET
-    at the midpoint of the supported fragment. This uses the shared discrete
-    proton histogram, not a continuous differential Jacobian or an extension
-    of the Si stopping table. No fluence/time/solid-angle conversion.
+    Positive Al uses explicit bin averages. An identified zero-Al transport
+    can instead preserve point samples: integrate between its original nodes
+    without extending the first or last sample to an invented half-bin.
     """
     if energy.particle is not Particle.PROTON:
         raise ValueError("Diagnostic proton LET requires a proton input.")
@@ -55,60 +51,26 @@ def calculate_proton_let_diagnostic(
         raise ValueError(
             "Diagnostic proton LET requires source peak/maximum flux or mission fluence in energy."
         )
-    edges = energy.bin_edges
-    if energy.ordinate_basis is not SpectrumOrdinateBasis.BIN_AVERAGE or edges is None:
-        reason = "Diagnostic proton LET needs explicit energy bins after positive Al shielding"
-        return ProtonLetDiagnostic(None, (*energy.incomplete_reasons, reason))
-
-    low, high = table.energy_mev[0], table.energy_mev[-1]
-    clipped_edges: list[float] = []
-    centers: list[float] = []
-    densities: list[float] = []
-    omitted_parts: list[float] = []
-    for i, (center, density) in enumerate(zip(energy.x, energy.y, strict=True)):
-        left, right = edges[i], edges[i + 1]
-        a, b = max(low, left), min(high, right)
-        if a >= b:
-            omitted_parts.append((right - left) * density)
-            continue
-        omitted_parts.extend(((a - left) * density, (right - b) * density))
-        if not clipped_edges:
-            clipped_edges.append(a)
-        clipped_edges.append(b)
-        representative = center if a < center < b else a + 0.5 * (b - a)
-        if not a < representative < b:
-            reason = "supported energy-bin fragment has no representable interior LET lookup point"
+    if energy.ordinate_basis is SpectrumOrdinateBasis.POINT_SAMPLE:
+        shield = energy.shielding
+        if (
+            shield is None
+            or shield.areal_density_g_cm2 != 0.0
+            or shield.material.lower() not in ("al", "aluminium", "aluminum")
+        ):
+            reason = "Diagnostic proton LET needs explicit energy bins or a zero-Al point spectrum"
             return ProtonLetDiagnostic(None, (*energy.incomplete_reasons, reason))
-        centers.append(representative)
-        densities.append(density)
-    omitted = fsum(omitted_parts)
-    if not centers:
-        reason = f"no energy-bin overlap with proton Si LET table {low:g}..{high:g} MeV"
-        return ProtonLetDiagnostic(None, (*energy.incomplete_reasons, reason), 0.0, omitted)
-    covered = derive_spectrum(
-        energy,
-        x=tuple(centers),
-        y=tuple(densities),
-        bin_edges=tuple(clipped_edges),
-        transformation=TransformationStep(
-            name=f"{energy.source.value}_proton_let_energy_support",
-            version="1",
-            parameters=(
-                ("minimum_energy_mev", format(low, ".17g")),
-                ("maximum_energy_mev", format(high, ".17g")),
-                ("clipping", "constant_density_overlap_original_center_or_fragment_midpoint"),
-            ),
-        ),
-    )
-    if edges[0] < low or edges[-1] > high:
-        covered = mark_spectrum_incomplete(
-            covered,
-            f"{energy.source.value.upper()} proton LET covers only the overlap with Si table {low:g}..{high:g} MeV",
+
+    domain = energy.bin_edges or energy.x
+    low, high = table.energy_mev[0], table.energy_mev[-1]
+    if max(domain[0], low) >= min(domain[-1], high):
+        reason = f"no energy interval overlaps proton Si LET table {low:g}..{high:g} MeV"
+        return ProtonLetDiagnostic(
+            None, (*energy.incomplete_reasons, reason), 0.0, energy.integral_conserved(),
         )
-    spectrum = proton_energy_spectrum_to_let_spectrum(spectrum=covered, table=table)
+
+    spectrum, ledger = map_proton_spectrum_to_let(spectrum=energy, table=table)
     return ProtonLetDiagnostic(
-        spectrum,
-        spectrum.incomplete_reasons,
-        covered.integral_conserved(),
-        omitted,
+        spectrum, spectrum.incomplete_reasons,
+        ledger.supported_integral, ledger.outside_table_integral,
     )

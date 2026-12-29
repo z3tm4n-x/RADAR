@@ -1,4 +1,4 @@
-"""Binwise analytic oracles for the push-forward of a point-sampled spectrum.
+"""Binwise analytic oracles for point-sampled and bin-average spectra.
 
 The answers below are integrals in energy, not estimates from energy centres,
 output histograms, production interpolators or tables. They apply equally to
@@ -8,7 +8,44 @@ from math import inf, nextafter, ulp
 
 import pytest
 
-from radar.shielding.point_let import map_point_source_to_let
+from radar.shielding.point_let import map_binned_source_to_let, map_point_source_to_let
+
+
+@pytest.mark.parametrize("scale", (1., 1e-26, 1e18))
+def test_bin_density_jumps_on_both_branches_and_truncated_let_window(scale: float) -> None:
+    # L(E) = min(E, 8-E) on [1,7]. On [2,2.5) the preimages are
+    # [2,2.5] and [5.5,6], total 0.5*(2+4). On [2.5,3.5) both
+    # preimages contain jumps: 0.5*(2+10) + 0.5*(10+4).
+    out = map_binned_source_to_let(
+        energy_edges=(0., 3., 5., 9.), ordinates=(2*scale, 10*scale, 4*scale),
+        table_energy=(1., 4., 7.), table_let=(1., 4., 1.), let_edges=(2., 2.5, 3.5),
+    )
+    assert out.counts == pytest.approx((3*scale, 13*scale), rel=5e-14, abs=0)
+    assert out.source_integral == pytest.approx(42*scale, rel=5e-14, abs=0)
+    assert out.supported_integral == pytest.approx(32*scale, rel=5e-14, abs=0)
+    assert out.outside_table_integral == pytest.approx(10*scale, rel=5e-14, abs=0)
+    assert out.below_let_integral == pytest.approx(6*scale, rel=5e-14, abs=0)
+    assert out.above_let_integral == pytest.approx(10*scale, rel=5e-14, abs=0)
+
+
+def test_binned_plateaus_on_internal_and_final_edges_are_owned_once() -> None:
+    out = map_binned_source_to_let(
+        energy_edges=(0., 1., 2., 3.), ordinates=(1., 4., 5.),
+        table_energy=(0., 1., 2., 3.), table_let=(2., 2., 3., 3.), let_edges=(1., 2., 3.),
+    )
+    assert out.counts == (0., 10.)
+    assert out.source_integral == out.mapped_integral
+
+
+@pytest.mark.parametrize("values", ((), (1., 2.), (-1.,), (inf,)))
+def test_bin_averages_require_one_finite_nonnegative_density_per_interval(
+    values: tuple[float, ...],
+) -> None:
+    with pytest.raises(ValueError):
+        map_binned_source_to_let(
+            energy_edges=(1., 3.), ordinates=values, table_energy=(1., 3.),
+            table_let=(1., 3.), let_edges=(1., 3.),
+        )
 
 
 @pytest.mark.parametrize("factor", (1.0, 1e-30, 2e18))

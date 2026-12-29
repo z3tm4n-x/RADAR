@@ -4,7 +4,7 @@ from math import nextafter
 
 import pytest
 
-from radar.core.spectra import Spectrum1D
+from radar.core.spectra import ShieldingDescriptor, Spectrum1D
 from radar.core.types import (
     AssessmentMode,
     Particle,
@@ -115,10 +115,40 @@ def test_zero_density_is_represented_only_on_covered_domain():
     assert diagnostic.reasons  # numerical zero does not authorize normative release
 
 
-def test_unrepresentably_small_covered_energy_window_is_explicitly_unavailable():
-    diagnostic = calculate_erb_proton_let_diagnostic(_energy(), _table(3.0, nextafter(3.0, 4.0)))
-    assert diagnostic.spectrum is None
-    assert any("representable interior" in reason for reason in diagnostic.reasons)
+def test_positive_overlap_needs_no_representable_interior_lookup_point():
+    # This intersection is one energy ULP wide, with constant density 4.
+    hi = nextafter(3.0, 4.0)
+    diagnostic = calculate_erb_proton_let_diagnostic(_energy(), _table(3.0, hi))
+    expected = 4 * (hi - 3.0)
+    assert diagnostic.covered_energy_integral == expected
+    spectrum = diagnostic.spectrum
+    assert spectrum is not None and spectrum.bin_edges is not None
+    assert spectrum.integral_conserved() == pytest.approx(expected, rel=5e-14, abs=0)
+    # A single linear Si segment maps a constant energy density uniformly.
+    for left, right, y in zip(spectrum.bin_edges, spectrum.bin_edges[1:], spectrum.y):
+        width = min(right, 8.) - max(left, 1.)
+        assert y*(right-left) == pytest.approx(expected * width / 7., rel=5e-14, abs=0)
+
+
+@pytest.mark.parametrize("peak", [False, True])
+def test_zero_al_point_input_integrates_between_nodes_only(peak: bool) -> None:
+    # j(E)=2E on [1,11]. Si covers only [3,7] and L(E)=8-E.
+    energy = replace(
+        _energy(peak), x=(1., 11.), y=(2., 22.), bin_edges=None,
+        ordinate_basis=SpectrumOrdinateBasis.POINT_SAMPLE, shielding=ShieldingDescriptor("Al", 0.),
+    )
+    table = ProtonSiLetTable((3., 7.), (5., 1.), (5., 1.), (0., 0.))
+    diagnostic = calculate_erb_proton_let_diagnostic(energy, table)
+    assert diagnostic.covered_energy_integral == pytest.approx(40.)
+    assert diagnostic.omitted_energy_integral == pytest.approx(80.)
+    spectrum = diagnostic.spectrum
+    assert spectrum is not None and spectrum.bin_edges is not None
+    assert spectrum.temporal_basis is energy.temporal_basis
+    for left, right, y in zip(spectrum.bin_edges, spectrum.bin_edges[1:], spectrum.y):
+        a, b = 8. - min(right, 5.), 8. - max(left, 1.)
+        assert y*(right-left) == pytest.approx(b*b-a*a, rel=1e-12, abs=0)
+    for shield in (ShieldingDescriptor("Al", 1.), ShieldingDescriptor("Si", 0.)):
+        assert calculate_erb_proton_let_diagnostic(replace(energy, shielding=shield), table).spectrum is None
 
 
 def test_input_domain_and_quantity_are_not_silently_reinterpreted():
