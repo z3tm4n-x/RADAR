@@ -64,14 +64,23 @@ def check_sum(
 ) -> dict[str, int | float | None]:
     """Compare counts by interval overlap. Two zero counts have no relative error."""
     edges, y = total
-    if edges[0] != max(e[0] for e, _ in inputs) or edges[-1] != min(e[-1] for e, _ in inputs):
-        raise ValueError("Wrong common support.")
     if require_union:
         # Item 9 convergence is evaluated on these exact intervals. An equal
         # number of bins and an equal integral do not identify their edges.
-        knots = {x for axis, _ in inputs for x in axis if edges[0] <= x <= edges[-1]}
+        knots = {x for axis, _ in inputs for x in axis}
         if edges != tuple(sorted(knots)):
-            raise ValueError("Wrong proton sum edges inside the common support.")
+            raise ValueError("Wrong proton sum edges on the union of source windows.")
+        if any(not any(e[0] <= a and b <= e[-1] for e, _ in inputs)
+               for a, b in zip(edges, edges[1:])):
+            raise ValueError("Gap in proton support.")
+        compare(
+            fsum(v * (b - a) for a, b, v in zip(edges[:-1], edges[1:], y, strict=True)),
+            fsum(v * (b - a) for e, values in inputs
+                 for a, b, v in zip(e[:-1], e[1:], values, strict=True)),
+            "proton integral",
+        )
+    elif edges[0] != max(e[0] for e, _ in inputs) or edges[-1] != min(e[-1] for e, _ in inputs):
+        raise ValueError("Wrong common support.")
     both_zero = 0
     errors = []
     for a, b, v in zip(edges[:-1], edges[1:], y, strict=True):

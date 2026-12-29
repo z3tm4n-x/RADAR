@@ -39,8 +39,8 @@ class MissionGrids:
     sep_hze: Grid
 
 
-def mission_grids(level: int = 2) -> MissionGrids:
-    """Reproduce the two nested source partitions verified in Step 4.5."""
+def mission_grids(level: int = 2, *, refine_sep_tail: bool = False) -> MissionGrids:
+    """Keep archived 4.5 partitions reproducible; refine local SEP proton tails."""
     if type(level) is not int or level not in (2, 4):
         raise ValueError("Mission source refinement requires level 2 or 4.")
 
@@ -53,7 +53,17 @@ def mission_grids(level: int = 2) -> MissionGrids:
             )
         return nodes
 
-    return MissionGrids(refine(GCR), refine(SEP), refine(SEP_HZE))
+    protons = refine(SEP)
+    if refine_sep_tail:
+        # Equatorial access can open only in the last few GeV. Bisect the
+        # high-energy intervals three more times, retaining all native nodes.
+        # The exit grid and both endpoints stay fixed. See matrix_410.md.
+        for _ in range(3):
+            protons = tuple(
+                x for a, b in zip(protons, protons[1:])
+                for x in ((a, sqrt(a * b)) if a >= 1000.0 else (a,))
+            ) + (protons[-1],)
+    return MissionGrids(refine(GCR), protons, refine(SEP_HZE))
 
 
 def proton_windows() -> dict[str, Grid]:
@@ -67,7 +77,8 @@ def proton_windows() -> dict[str, Grid]:
 
 
 def mission_source_models(
-    config: CalculationConfig, *, level: int = 2, replay: IreneBlockReplay | None = None
+    config: CalculationConfig, *, level: int = 2, replay: IreneBlockReplay | None = None,
+    refine_sep_tail: bool | None = None,
 ) -> tuple[OstSepModel, OstGcrModel, ErbModelProtocol]:
     """Use one fixed belt refinement for both source levels; never use a preview."""
     profile = config.methodology.profile
@@ -83,7 +94,9 @@ def mission_source_models(
     if replay is not None and profile is not MethodologyProfile.OST_WITH_IRENE_ERB:
         raise ValueError("Block replay requires the IRENE profile.")
 
-    grids = mission_grids(level)
+    grids = mission_grids(level, refine_sep_tail=(
+        config.mission_grid_v3 if refine_sep_tail is None else refine_sep_tail
+    ))
     sep, gcr, erb = source_model_instances_for_pipeline_config(
         config,
         sep_energy_grid_mev=grids.sep_proton,

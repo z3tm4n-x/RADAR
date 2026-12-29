@@ -1,5 +1,6 @@
 from dataclasses import replace
 from fractions import Fraction
+import json
 from itertools import permutations
 from math import inf, nextafter
 
@@ -98,6 +99,14 @@ def test_report_never_substitutes_primary_or_secondary_for_missing_total():
     mixed = aggregate_output_table(products=(*totals, primary), **kwargs)
     only = aggregate_output_table(products=totals, **kwargs)
     assert mixed == only and only.rows
+    meta = dict(only.metadata)
+    assert meta["completeness"] == "incomplete"
+    assert meta["coverage_policy"] == "union_known_contributions_no_extrapolation"
+    assert float(meta["integral_on_common_window"]) == 46.5
+    assert float(meta["integral_on_union"]) == 80.5
+    assert json.loads(meta["coverage_intervals_mev"])[-1] == {
+        "lower": 7.0, "upper": 8.0, "sources": ["gcr"]
+    }
     partial = aggregate_output_table(products=(primary, *totals[1:]), **kwargs)
     assert not partial.rows and dict(partial.metadata)["completeness"] == "incomplete"
     assert "sep: expected one" in dict(partial.metadata)["incomplete_reasons"]
@@ -108,10 +117,10 @@ def test_different_windows_do_not_zero_extend_or_scale_by_time(peak):
     inputs = _p(peak=peak)
     for roster in permutations(inputs):
         result = sum_shielded_spectral_bins(roster)
-        assert result.bin_edges == (2.0, 2.5, 3.0, 4.0, 6.0)
-        assert result.y == (13.0, 8.0, 10.0, 13.0)
-        assert result.integral == 46.5
-        assert result.support_truncated
+        assert result.bin_edges == (0.0, 1.0, 2.0, 2.5, 3.0, 4.0, 6.0, 7.0, 8.0)
+        assert result.y == (6.0, 8.0, 13.0, 8.0, 10.0, 13.0, 12.0, 8.0)
+        assert result.integral == 80.5
+        assert not result.support_truncated
         assert result.coalesced_edge_count == 0
         assert result.temporal_semantics == (
             "sum_of_source_peak_envelopes" if peak else "mission_fluence_sum"
@@ -129,7 +138,7 @@ def test_different_windows_do_not_zero_extend_or_scale_by_time(peak):
             ledgers[RadiationSource.ERB].full_integral,
             ledgers[RadiationSource.ERB].common_integral,
         ) == (18.5, 6.5)
-        assert sum(x.common_integral for x in result.input_integrals) == result.integral
+        assert sum(x.full_integral for x in result.input_integrals) == result.integral
 
 
 @pytest.mark.parametrize("peak", [False, True])
@@ -172,8 +181,9 @@ def test_unrepresentably_narrow_output_cell_preserves_original_density_jump(spli
     c = _input(RadiationSource.ERB, (1.0, 4.0), (4.0,))
     out = sum_shielded_spectral_bins((a, b, c))
     assert out.coalesced_edge_count == 1
-    assert out.bin_edges == (1.0, 2.0, 4.0)
-    assert out.support_truncated
+    # On the union there is a following bin even for a jump just below 4.
+    assert out.bin_edges == (1.0, 2.0, split if split > 3 else 4.0, 6.0)
+    assert not out.support_truncated
     for i, density in enumerate(out.y):
         lo, hi = out.bin_edges[i : i + 2]
         assert lo < out.x[i] < hi
@@ -195,20 +205,40 @@ def test_close_but_distinct_edges_not_merged_when_they_have_an_interior_float():
     assert out.y == (8.0, 10.0, 16.0)
 
 
-def test_entire_common_support_without_a_representable_center_is_not_faked():
+def test_tiny_common_interval_preserves_proton_union_and_exact_coverage():
     a = _input(RadiationSource.SEP, (1.0, nextafter(2.0, inf)), (2.0,))
     b = _input(RadiationSource.GCR, (2.0, 5.0), (2.0,))
     c = _input(RadiationSource.ERB, (1.0, 5.0), (2.0,))
-    with pytest.raises(ValueError, match="representable bin centre"):
-        sum_shielded_spectral_bins((a, b, c))
+    result = sum_shielded_spectral_bins((a, b, c))
+    assert result.bin_edges == (1., 2., 5.)
+    assert result.coverage_intervals[1] == (2., nextafter(2., inf), ("erb", "gcr", "sep"))
 
 
-@pytest.mark.parametrize("edges", [(7.0, 8.0), (8.0, 9.0)])
-def test_disjoint_or_touching_is_not_a_zero_spectrum(edges):
+def test_touching_windows_are_supported_but_an_uncovered_gap_is_not_a_zero():
     a, b, c = _p()
-    b = _input(b.source, edges, (0.0,))
-    with pytest.raises(ValueError, match="positive-width"):
-        sum_shielded_spectral_bins((a, b, c))
+    b = _input(b.source, (7., 8.), (5.,))
+    assert sum_shielded_spectral_bins((a, b, c)).integral == 43.5
+    with pytest.raises(ValueError, match="Gap"):
+        sum_shielded_spectral_bins((a, _input(b.source, (8., 9.), (5.,)), c))
+
+
+def test_hze_still_uses_only_common_let_range():
+    a = _input(RadiationSource.SEP, (1., 3.), (2.,), hze=True)
+    b = _input(RadiationSource.GCR, (2., 5.), (4.,), hze=True)
+    result = sum_shielded_spectral_bins((a, b))
+    assert result.bin_edges == (2., 3.) and result.y == (6.,)
+    assert result.support_truncated
+
+
+@pytest.mark.parametrize("peak", [False, True])
+def test_eq350_zero_ap8_cannot_hide_high_energy_protons(peak):
+    a = _input(RadiationSource.SEP, (1., 10000., 13000.), (0., 1.), peak=peak)
+    b = _input(RadiationSource.GCR, (1., 10000., 80000.), (0., 2.), peak=peak)
+    c = _input(RadiationSource.ERB, (0.1, 300.), (0.,), peak=peak)
+    result = sum_shielded_spectral_bins((a, b, c))
+    assert result.y == (0., 0., 0., 3., 2.)
+    assert result.integral == 143000.
+    assert all(r.common_integral == 0 for r in result.input_integrals)
 
 
 def test_refuse_nonfinite_integral_or_sum():

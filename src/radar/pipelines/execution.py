@@ -55,13 +55,20 @@ class MissionRun:
         return pins
 
     def bind(self, config: CalculationConfig, transport: HzeTransportOptions | None) -> MissionPipelines:
-        from radar.shielding.mission_grids import mission_source_models
+        from radar.shielding.mission_grids import mission_grids, mission_source_models
 
         if not isinstance(transport, CatimaHzeTransportOptions):
             raise ValueError("Mission GL4 requires CATIMA for heavy ions.")
         if any(not self.gl4.has_depth(d) for d in config.shielding.thicknesses_g_cm2):
             raise ValueError("Mission GL4: доступны защиты 0.01, 0.1, 1, 3, 10 г/см².")
-        models = PipelineSourceModels(*mission_source_models(config, replay=self.replay))
+        # Explicit historical bundles retain their original SEP discretization.
+        dense_tail = self.gl4.inputs.get("sep2") != mission_grids().sep_proton
+        sep, gcr, erb = mission_source_models(
+            config, replay=self.replay, refine_sep_tail=dense_tail,
+        )
+        if sep.energy_grid_mev != self.gl4.inputs.get("sep2"):
+            raise ValueError("Mission GL4 and SEP grids do not match.")
+        models = PipelineSourceModels(sep, gcr, erb)
         return MissionPipelines(config, models, transport, self.gl4)
 
 

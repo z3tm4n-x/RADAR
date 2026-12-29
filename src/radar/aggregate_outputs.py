@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from math import fsum
 
 from radar.core.aggregate_spectral_bins import sum_shielded_spectral_bins
 from radar.core.products import SpectrumProduct, product_kinds_for_assessment_mode
@@ -86,7 +87,7 @@ def aggregate_output_table(
     hze: bool,
     roster_reasons: Sequence[str] = (),
 ) -> OutputTable:
-    """Emit the represented sum on common support or an explicitly empty result."""
+    """Report known contributions and their support without extrapolating."""
     peak = mode is AssessmentMode.PEAK
     particle = Particle.HZE if hze else Particle.PROTON
     required = (
@@ -135,7 +136,8 @@ def aggregate_output_table(
         "source": "+".join(s.value for s in required),
         "particle": particle.value,
         "temporal_semantics": temporal,
-        "coverage_policy": "common_window_only_no_extrapolation",
+        "coverage_policy": ("common_window_only_no_extrapolation" if hze
+                            else "union_known_contributions_no_extrapolation"),
         "use": "report_only",
         "input_products": _json(
             [
@@ -179,12 +181,28 @@ def aggregate_output_table(
     else:
         if total.support_truncated:
             reasons.append("source domains differ; sum outside their intersection is unknown")
+        if not hze:
+            intervals = total.coverage_intervals
+            meta["integral_on_union"] = str(total.integral)
+            meta["coverage_intervals_mev"] = _json([
+                {"lower": a, "upper": b, "sources": sources}
+                for a, b, sources in intervals
+            ])
+            if any(len(sources) < len(required) for _, _, sources in intervals):
+                ordinate += " (сумма известных вкладов)"
+                reasons.append(
+                    "Диапазоны энергий различаются: вне общей области учтены только "
+                    "доступные источники, остальные вклады неизвестны."
+                )
+        if hze or max(r.lower for r in total.input_integrals) < min(r.upper for r in total.input_integrals):
+            meta["integral_on_common_window"] = str(
+                total.integral if hze else fsum(r.common_integral for r in total.input_integrals)
+            )
         rows = tuple({"x": x, "value": y} for x, y in zip(total.x, total.y, strict=True))
         meta.update(
             bin_edges=_json(total.bin_edges),
             ordinate_basis="bin_average",
             angular_basis="omnidirectional_4pi",
-            integral_on_common_window=str(total.integral),
             input_integrals=_json(
                 [
                     {

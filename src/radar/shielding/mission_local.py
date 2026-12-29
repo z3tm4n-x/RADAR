@@ -42,7 +42,7 @@ def _axes(config: CalculationConfig) -> dict[str, Grid]:
     solar = build_calculation_solar_activity(config)
     axes = {"ap8": _PROTON_EDGES, "ap9": AP9_MEV}
     for level in (2, 4):
-        grids = mission_grids(level)
+        grids = mission_grids(level, refine_sep_tail=True)
         plan = build_ost_event_grid_plan(
             base_grid=grids.gcr_base, symbols=("H",), solar_activity=solar,
         )

@@ -1,10 +1,10 @@
-"""Sum represented behind-shield source histogram densities on their common domain.
+"""Sum represented proton contributions on the union; HZE LET on the intersection.
 
 A BIN_AVERAGE value is reconstructed as constant inside its *native* interval.
 The output partitions on the exact union of in-domain edges, not linear
 interpolation of bin centres. Only intervals lacking a representable centre
-are coalesced by area for output. Bins not covered by every source have
-unknown summed density and are not published. This supplies no missing physics.
+are coalesced by area for output. A partial proton sum is not an estimate
+of any source outside its own window.
 """
 
 from __future__ import annotations
@@ -53,6 +53,16 @@ class BinnedSourceSum:
     support_truncated: bool
     temporal_semantics: str
     coalesced_edge_count: int
+
+    @property
+    def coverage_intervals(self) -> tuple[tuple[float, float, tuple[str, ...]], ...]:
+        """Exact numeric support, even if a sub-ULP boundary was merged for display."""
+        bounds = sorted({e for r in self.input_integrals for e in (r.lower, r.upper)})
+        return tuple(
+            (a, b, tuple(sorted(r.source.value for r in self.input_integrals
+                                if r.lower <= a and b <= r.upper)))
+            for a, b in zip(bounds, bounds[1:])
+        )
 
 
 def _validate_contract(spectra: Sequence[Spectrum1D]) -> str:
@@ -163,7 +173,7 @@ def _source_ledger(s: Spectrum1D, low: float, high: float) -> SourceIntegral:
         else _finite_sum(
             v * (min(b, high) - max(a, low))
             for v, a, b in zip(s.y, edges[:-1], edges[1:], strict=True)
-            if a < high and low < b
+            if low < high and a < high and low < b
         )
     )
     return SourceIntegral(s.source, edges[0], edges[-1], full, common)
@@ -194,7 +204,7 @@ def _weighted_density(value: float, width: float, span: float) -> float:
 
 
 def sum_shielded_spectral_bins(spectra: Sequence[Spectrum1D]) -> BinnedSourceSum:
-    """Sum finite represented proton or HZE densities on shared support.
+    """Keep all represented proton densities; retain shared support for HZE.
 
     Under PEAK this is an envelope built from source-specific maxima, *not*
     a time-coincident maximum. Input incompleteness must be inherited by the
@@ -207,10 +217,11 @@ def sum_shielded_spectral_bins(spectra: Sequence[Spectrum1D]) -> BinnedSourceSum
         assert s.bin_edges is not None
         edges_by_source.append(s.bin_edges)
     low, high = max(e[0] for e in edges_by_source), min(e[-1] for e in edges_by_source)
-    if not low < high:
+    protons = spectra[0].particle is Particle.PROTON
+    if not protons and not low < high:
         raise ValueError("The input source windows have no common positive-width support.")
     ledgers = tuple(_source_ledger(s, low, high) for s in spectra)
-    truncated = any((r.lower, r.upper) != (low, high) for r in ledgers)
+    truncated = not protons and any((r.lower, r.upper) != (low, high) for r in ledgers)
     coalesced = 0
     if all(e == edges_by_source[0] for e in edges_by_source):
         edges = edges_by_source[0]
@@ -219,17 +230,21 @@ def sum_shielded_spectral_bins(spectra: Sequence[Spectrum1D]) -> BinnedSourceSum
         native_x = spectra[0].x if all(s.x == spectra[0].x for s in spectra) else None
     else:
         native_x = None
-        raw = tuple(sorted({e for es in edges_by_source for e in es if low <= e <= high}))
+        raw = tuple(sorted({e for es in edges_by_source for e in es if protons or low <= e <= high}))
         groups = _representable_groups(raw)
         edges = tuple(raw[i] for i in groups)
         coalesced = len(raw) - len(edges)
-        densities = tuple(
-            _finite_sum(
+        densities = []
+        for left in raw[:-1]:
+            values = [
                 s.y[bisect_right(es, left) - 1]
                 for s, es in zip(spectra, edges_by_source, strict=True)
-            )
-            for left in raw[:-1]
-        )
+                if es[0] <= left < es[-1]
+            ]
+            # A contiguous histogram cannot represent a hole as an unknown value.
+            if not values:
+                raise ValueError("Gap in proton support: no source covers an energy interval.")
+            densities.append(_finite_sum(values))
         y = tuple(
             densities[i]
             if j == i + 1

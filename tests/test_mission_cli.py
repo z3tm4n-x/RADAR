@@ -101,10 +101,12 @@ def test_proton_sum_rejects_moved_edge_even_if_counts_and_integral_match() -> No
         ((1.0, 3.0, 5.0), (2.0, 2.0)),
         ((1.0, 4.0), (3.0,)),
     ]
-    density = (6.0, 6.0, 6.0)
-    check_sum(((1.0, 2.0, 3.0, 4.0), density), inputs, require_union=True)
+    density = (1.0, 6.0, 6.0, 6.0, 2.0)
+    check_sum(((0.0, 1.0, 2.0, 3.0, 4.0, 5.0), density), inputs, require_union=True)
     with pytest.raises(ValueError, match="proton sum edges"):
-        check_sum(((1.0, 2.5, 3.0, 4.0), density), inputs, require_union=True)
+        check_sum(((0.0, 1.0, 2.5, 3.0, 4.0, 5.0), density), inputs, require_union=True)
+    with pytest.raises(ValueError, match="proton sum edges"):
+        check_sum(((1.0, 2.0, 3.0, 4.0), density[1:-1]), inputs, require_union=True)
 
 
 def test_mission_sum_no_score_for_all_zero_bins() -> None:
