@@ -1,19 +1,15 @@
 """Reproduce the 0.2.1 spectra used for K/L and COSRAD comparisons.
 
-The ten-year runs exceed stock GCR search budgets. --diagnostic-limits
-raises only the two global search guards, in this process only. It never
-changes the grid, search tolerance, mission timeline or physical models.
---grid-only reports the work needed without performing particle transport.
+Use the unmodified production limits. --grid-only reports the work needed
+without performing particle transport.
 """
 
 import argparse
-from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 import json
 from math import isfinite
 from pathlib import Path
 from time import monotonic
-from unittest.mock import patch
 
 from radar.calculation import execute_calculation
 from radar.core.profiles import MethodologyProfile
@@ -23,7 +19,6 @@ from radar.core.project import (
 from radar.core.types import AssessmentMode, DoseQuantity, OrbitType
 from radar.core.units import Unit
 from radar.erb.workers import erb_workers
-from radar.gcr import event_grid
 from radar.local_cache import local_cache
 from radar.pipelines.execution import build_pipeline_source_models
 from radar.report_io import write_new_json_report
@@ -32,10 +27,6 @@ from radar.spectral_coverage import COVERAGE_TABLE_ID
 from radar.version import __version__
 
 DEPTHS = (0.01, 0.0316, 0.1, 0.3, 0.316, 0.5, 1.0, 1.5, 2.0, 3.0, 10.0, 31.6, 100.0)
-DIAGNOSTIC_LIMITS = {
-    "MAX_EVENT_GRID_COORDINATE_EVALUATIONS": 2_000_000,
-    "MAX_EVENT_GRID_CANDIDATES": 32_768,
-}
 
 
 @dataclass(frozen=True)
@@ -80,17 +71,14 @@ SCENARIOS = {
 }
 
 
-def limits_context(diagnostic):
-    return patch.multiple(event_grid, **DIAGNOSTIC_LIMITS) if diagnostic else nullcontext()
-
-
-def grid_counts(case, diagnostic):
+def grid_counts(case):
     """Same GCR plan for all inclinations, modes and SEP probabilities at given dates."""
     config = case.config("cumulative")
     solar = build_calculation_solar_activity(config)
-    with limits_context(diagnostic):
-        model = build_pipeline_source_models(config).gcr_model
-        plan = model._prepare_event_grid(solar)
+    model = build_pipeline_source_models(config).gcr_model
+    plan = model._prepare_event_grid(solar)
+    if plan is None or len(plan.ions) != 92:
+        raise ValueError("Expected the full GCR event grid for all 92 species.")
     return dict(
         coordinate_evaluations=plan.coordinate_evaluations,
         annual_crossing_candidates=plan.annual_crossing_candidates,
@@ -170,21 +158,18 @@ def extract(run, result):
     return records
 
 
-def run_case(run, folder, diagnostic=False):
+def run_case(run, folder):
     path = folder / f"radar_{run}.json"
     if path.exists():
         raise FileExistsError(path)
     case = SCENARIOS[run]
     series = []
-    limits = DIAGNOSTIC_LIMITS if diagnostic else {}
     for mode in ("cumulative", "peak"):
         start = monotonic()
         print(run, mode, "starting", flush=True)
-        with limits_context(diagnostic):
-            series.extend(extract(run, execute_calculation(case.config(mode))))
+        series.extend(extract(run, execute_calculation(case.config(mode))))
         print(run, mode, "done", len(series), round(monotonic() - start, 2), flush=True)
-    write_new_json_report(path, dict(version=__version__, scenario=asdict(case),
-                                     diagnostic_limits=limits, series=series))
+    write_new_json_report(path, dict(version=__version__, scenario=asdict(case), series=series))
 
 
 if __name__ == "__main__":
@@ -193,12 +178,11 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--diagnostic-limits", action="store_true")
     parser.add_argument("--grid-only", action="store_true")
     args = parser.parse_args()
     with local_cache(args.cache_dir), erb_workers(args.workers):
         for key in args.cases:
             if args.grid_only:
-                print(key, grid_counts(SCENARIOS[key], args.diagnostic_limits))
+                print(key, grid_counts(SCENARIOS[key]))
             else:
-                run_case(key, args.out, args.diagnostic_limits)
+                run_case(key, args.out)

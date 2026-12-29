@@ -15,7 +15,7 @@ import numpy as np
 from radar.core.display_units import days_for_mission_years
 from radar.report_io import write_new_json_report
 from radar.shielding.resources import load_normative_electron_al_range_table
-from scripts.run_comparison410 import SCENARIOS
+from scripts.run_comparison410 import DEPTHS, SCENARIOS
 from scripts.spectral_metrics410 import Curve, ratio
 
 
@@ -81,7 +81,41 @@ def rows(run, model, reference, table):
             )
 
 
-def campaign(folder):
+def check_native_channels(series, run, mode, table):
+    """Reconstruct counts by differencing the incident integral above each threshold.
+
+    Independent of the transport code, its bin-overlap routine and its range
+    interpolator. Use only native AE8 histograms and the ESTAR table nodes.
+    """
+    curves = electrons(series, run, mode)
+    if set(curves) != {None, *DEPTHS} or not all(c.binned for c in curves.values()):
+        raise ValueError(f"{run}: expected AE8 channels at every depth")
+    source = curves[None]
+    energy, ranges = np.log(table.energy_mev), np.log(table.range_g_cm2)
+    edges = source.axis
+    if not table.energy_mev[0] <= edges[0] < edges[-1] <= table.energy_mev[-1]:
+        raise ValueError("ESTAR does not cover the incident histogram")
+    counts = source.y * np.diff(edges)
+    above = np.r_[np.cumsum(counts[::-1])[::-1], 0.0]
+    maximum = 0.0
+    for depth in DEPTHS:
+        dst = curves[depth]
+        if not np.array_equal(dst.axis, edges):
+            raise ValueError("Unexpected electron grid")
+        requested = np.exp(np.interp(np.log(edges), energy, ranges)) + depth
+        # Beyond the incident upper energy the represented count is zero.
+        mapped = np.exp(np.interp(np.log(requested), ranges, energy, right=np.inf))
+        expected = -np.diff(np.interp(mapped, edges, above))
+        actual = np.diff(dst.axis) * dst.y
+        distance = float(np.abs(actual - expected).sum())
+        if np.any((expected == 0) != (actual == 0)) or distance > 1e-12 * above[0]:
+            raise ValueError(f"{run}, {mode}, {depth}: electron channel balance failed")
+        maximum = max(maximum, distance / above[0] if above[0] else 0.0)
+    return dict(run=run, mode=mode, channels=len(counts) * len(DEPTHS),
+                max_l1_over_incident=maximum)
+
+
+def campaign(folder, *, native_only=False):
     hashes = {}
 
     def read(stem):
@@ -90,14 +124,23 @@ def campaign(folder):
         hashes[path.name] = sha256(raw).hexdigest()
         return json.loads(raw)["series"]
 
-    reference = read("cosrad")
+    reference = None if native_only else read("cosrad")
     table = load_normative_electron_al_range_table()
-    data = [row for key in SCENARIOS if key.startswith("K46_")
-            for row in rows(key, read("radar_" + key), reference, table)]
+    data = []
+    independent = []
+    for key in SCENARIOS:
+        series = read("radar_" + key)
+        independent.extend(check_native_channels(series, key, mode, table)
+                           for mode in ("fluence", "peak"))
+        if reference is not None and key.startswith("K46_"):
+            data.extend(rows(key, series, reference, table))
+    if native_only:
+        return dict(inputs=hashes, native_balance=independent, diagnostic_only=True)
     if len(data) != 90:
         raise ValueError("Expected 5 K46 cases × 2 thresholds × 9 depths.")
     return dict(
-        inputs=hashes, rows=data, diagnostic_only=True, energy="MeV", depth="g/cm²",
+        inputs=hashes, rows=data, native_balance=independent,
+        diagnostic_only=True, energy="MeV", depth="g/cm²",
         rates="cm^-2 day^-1; RADAR mission mean vs COSRAD maximal orbital",
         transfer="Straight-ahead ESTAR Al CSDA on each incident spectrum, clipped at 7 MeV",
     )
@@ -106,5 +149,7 @@ def campaign(folder):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("folder", type=Path)
-    folder = cli.parse_args().folder
-    write_new_json_report(folder / "electrons.json", campaign(folder))
+    cli.add_argument("--native-only", action="store_true", help="Check all channels without COSRAD")
+    args = cli.parse_args()
+    name = "electron_balance.json" if args.native_only else "electrons.json"
+    write_new_json_report(args.folder / name, campaign(args.folder, native_only=args.native_only))

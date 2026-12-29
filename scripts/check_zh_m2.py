@@ -108,7 +108,9 @@ def visible(grid: Vec, cutoff: Vec, weights: Vec) -> Vec:
     return np.cumsum(np.bincount(first, weights=w, minlength=len(grid) + 1)[:-1])
 
 
-def trajectory(orbit: OrbitConfig, nodes: Vec, steps: int, hours: int, kp: int = 3) -> dict[str, Vec]:
+def trajectory(
+    orbit: OrbitConfig, nodes: Vec, steps: int, hours: int, kp: int = 3, *, months: int = MONTHS,
+) -> dict[str, Vec]:
     """D.1-10 via Cartesian coordinates and a bracketed Kepler solution."""
     a = R + 0.5 * (orbit.apogee_altitude_km + orbit.perigee_altitude_km)
     e = 1 - (R + orbit.perigee_altitude_km) / a
@@ -126,9 +128,9 @@ def trajectory(orbit: OrbitConfig, nodes: Vec, steps: int, hours: int, kp: int =
     radius = a * (1 - e * np.cos(ecc))
     table = reference_table()
     results = {
-        k: np.zeros((MONTHS, len(nodes))) for k in ("uniform", "printed", "clock0", "clock12")
+        k: np.zeros((months, len(nodes))) for k in ("uniform", "printed", "clock0", "clock12")
     }
-    for m in range(MONTHS):
+    for m in range(months):
         j, dt = cells(period / steps, m * MONTH, (m + 1) * MONTH)
         t = j * (period / steps)
         p = j % steps

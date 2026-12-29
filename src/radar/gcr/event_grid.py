@@ -19,8 +19,11 @@ from radar.gcr.lag_boundaries import (
 from radar.gcr.parameters import GcrIonParameters, get_ost_gcr_ion_parameters
 from radar.solar_activity.model import MissionSolarActivity
 
-MAX_EVENT_GRID_COORDINATE_EVALUATIONS: Final[int] = 1000000
-MAX_EVENT_GRID_CANDIDATES: Final[int] = 16384
+# Discovery counts every annual crossing, even when several insert the
+# same nodes. Allow a full ten-year, 92-species mission across both solar
+# polarities. Independent per-ratio and final node-month caps still apply.
+MAX_EVENT_GRID_COORDINATE_EVALUATIONS: Final[int] = 2_000_000
+MAX_EVENT_GRID_CANDIDATES: Final[int] = 32_768
 MAX_EVENT_GRID_COORDINATE_EVALUATIONS_PER_MASS_TO_CHARGE: Final[int] = 100000
 MAX_EVENT_GRID_CANDIDATES_PER_MASS_TO_CHARGE: Final[int] = 4096
 MAX_EVENT_GRID_NODES_PER_ION: Final[int] = 8192

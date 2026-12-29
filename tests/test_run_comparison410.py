@@ -1,5 +1,8 @@
 """Comparison inputs and safeguards, without transport or external archives."""
 
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
 from radar.core.units import Unit
@@ -7,7 +10,9 @@ from radar.gcr import event_grid
 from radar.shielding.electron_al import ElectronAlRangeEnergyTable
 from radar.solar_activity.model import build_calculation_solar_activity
 from scripts import run_comparison410 as runner
-from scripts.check_electrons410 import rows
+from scripts.check_access410 import lower_bound
+from scripts.check_electrons410 import check_native_channels, rows
+from scripts.check_let_independent410 import channel_counts, channel_stats, check_channels, preimages
 from scripts.stage410_plan import Case
 
 
@@ -30,14 +35,16 @@ def test_cycle_year_and_parity_match_capture():
         assert case.q == (0.01 if "_P001" in key else 0.1)
 
 
-def test_scoped_grid_limits_restore_after_error():
-    original = {k: getattr(event_grid, k) for k in runner.DIAGNOSTIC_LIMITS}
-    with pytest.raises(RuntimeError):
-        with runner.limits_context(True):
-            assert all(getattr(event_grid, k) == 2 * v for k, v in original.items())
-            raise RuntimeError
-    with runner.limits_context(False):
-        assert all(getattr(event_grid, k) == v for k, v in original.items())
+@pytest.mark.parametrize(("year", "candidates"), [(2020, 17_299), (2021, 17_302), (2026, 14_716)])
+def test_real_ten_year_discovery_fits_production_limits(year, candidates):
+    # Two distinct overflows in 0.2.1: coordinate checks, plus candidate
+    # count for 2020. Never replace the search by a mock or drop an ion.
+    case = runner.Scenario(36000, 36000, 0, year=year, years=10)
+    stats = runner.grid_counts(case)
+    assert stats["annual_crossing_candidates"] == candidates
+    assert 0 < stats["coordinate_evaluations"] <= event_grid.MAX_EVENT_GRID_COORDINATE_EVALUATIONS
+    assert stats["source_point_evaluations"] <= event_grid.MAX_EVENT_GRID_SOURCE_POINT_EVALUATIONS
+    assert stats["max_nodes"] <= event_grid.MAX_EVENT_GRID_NODES_PER_ION
 
 
 def test_full_roster_validates_bins_and_units():
@@ -77,6 +84,50 @@ def test_never_overwrite_existing_case(tmp_path):
     runner.write_new_json_report(tmp_path / "radar_EQ1600.json", {})
     with pytest.raises(FileExistsError):
         runner.run_case("EQ1600", tmp_path)
+
+
+def test_equatorial_cutoff_stays_between_the_same_proton_nodes():
+    # Highest closed / lowest open grid nodes common to both source bounds.
+    for hours in (24, 2400):
+        assert 7079.46 < lower_bound(hours) < 7127.55
+
+
+def test_independent_let_preimages_preserve_a_second_region_and_plateau():
+    # A/S = 1: the two exit intervals [1.5, 2.5] and [4, 5] shift
+    # by exactly the Al depth. The last one is clipped at 6 for depth 1.5.
+    rows = []
+    for e, let in enumerate((0.5, 1.5, 0.5, 1., 1., 0.5), 1):
+        for z, loss in ((13, 4.), (14, 1000 * let)):
+            rows.append(SimpleNamespace(
+                material_z=z, energy_mev_per_nucleon=e, mass_parameter_u=4.,
+                stopping_electronic_mev_cm2_g=loss, stopping_nuclear_mev_cm2_g=0.,
+                stopping_radiative_mev_cm2_g=0.,
+            ))
+    spans = preimages(rows, None, (0.25, 1.5), [0., 1., 10., 1000.])
+    x = np.arange(1., 7.)
+    np.testing.assert_allclose(channel_counts(x, np.ones_like(x), spans[1.5], 3), [2., 1.5, 0.])
+    assert channel_counts(x, x, spans[0.25], 3)[1] == pytest.approx(2.25 + 4.75)
+    with pytest.raises(ValueError, match="distribution"):
+        check_channels(np.array([1., 2.]), np.array([2., 1.]), channel_stats(), "swap")
+
+
+def test_electron_channel_audit_detects_redistribution_at_constant_total():
+    # R(E)=E; translating a uniform source by d leaves exactly the overlap.
+    table = ElectronAlRangeEnergyTable((0.01, 7.), (0.01, 7.), (1., 1.))
+    native = dict(
+        run="case", mode="peak", source="erb", kind="electron", depth=None,
+        x=[0.1, 1.0], edges=[0.05, 0.5, 7.0], y=[1., 1.],
+    )
+    series = [native]
+    for d in runner.DEPTHS:
+        series.append(dict(native, depth=d, y=[min(1., max(0., 6.95 - d) / 0.45),
+                                               max(0., 6.5 - d) / 6.5]))
+    result = check_native_channels(series, "case", "peak", table)
+    assert result["channels"] == 2 * len(runner.DEPTHS)
+    assert result["max_l1_over_incident"] < 1e-14
+    series[1]["y"] = [0.0, (6.95 - runner.DEPTHS[0]) / 6.5]
+    with pytest.raises(ValueError, match="channel balance"):
+        check_native_channels(series, "case", "peak", table)
 
 
 def test_electron_csda_preimage_and_daily_normalization():
