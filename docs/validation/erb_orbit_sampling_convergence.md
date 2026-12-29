@@ -908,6 +908,71 @@ the known 5–30 MeV contributions divided by the **full** 27,648 positions
 were 12.635923 and 2.594434 cm⁻² s⁻¹ in RADAR, versus 12.635922 and
 2.594433 in NASA. These are separate map means, not mission fluxes.
 
+<a id="kn2012"></a>
+
+## AP8 + Kuznetsov and Nikolayeva: paired orbital calculation
+
+29 December 2026. **Experimental, protons before Al.** Run the two
+[comparison commands](../usage.md) on the same saved project. Unlike the
+older table experiment below, the calculation uses the [authors' equations
+(2), (5)–(8)](https://doi.org/10.1134/S0010952512010054), no OST proton
+tables. The abstract (p. 13) specifies quiet conditions near solar minimum,
+1.14 ≤ L ≤ 1.40, 0.03–140 MeV. The exponent branch on p. 19 extends to
+L < 1.5; this does not extend the data coverage in the abstract. Use
+`b_k = 0.023 / (L - 0.814)` as explicitly typeset in
+[MPEI dissertation 368, p. 21, (1.18)](https://mpei.ru/diss/Lists/FilesDissertations/368-%D0%94%D0%B8%D1%81%D1%81%D0%B5%D1%80%D1%82%D0%B0%D1%86%D0%B8%D1%8F.pdf#page=21).
+At L = 1.16 and E = 105 MeV the index is 2.44, not −19.64 as obtained
+with a subtraction outside the fraction (nonintegrable at the loss cone).
+Figure 4 is a visual check of the curves, not a numerical reference table.
+
+The trial field uses IRBEM Lm, internal IGRF without an external field,
+15 April 2005 UTC (midpoint convention for the observation month, **not**
+an epoch prescribed by the authors). Use r = B_local / (30000 nT / L³).
+Do not fold negative trial Lm or floor r. In each bin average the local
+omnidirectional differential flux over energy. With μ the cosine of local
+pitch, sin²(α₀) = (1−μ²)/r. Assuming axial symmetry and equal populations
+in both directions, integrate the directional spectrum against 4π dμ from
+0 to √max(0, 1−r sin²(α_c)). Independent adaptive quadrature in angle
+and energy checks this calculation, including a 0.1° grazing interval.
+
+**Engineering experiment, not part of the paper.** Only replace AP8MIN
+at common valid points with r ≥ 1 and in whole AP8 channels from 0.1
+through 125.892541 MeV. Preserve all other cells, including the bin crossing
+140 MeV. Keep missing AP8 points unavailable; use the full orbit time
+denominator. Use unchanged AP8MAX for the solar mixture; AE8 does not
+enter this test. Peak = envelope of MIN channels, not a simultaneous
+maximum. Nine rounds of shared periodic probes have no time weight.
+The paired diagnostic does not use the production contour search or
+equatorial ring shortcut. Its baseline is for within-pair comparison.
+
+Circular LEO (400 km, 51.6°) and IN550 (550 km, 53°), argument 0°,
+launch 2026, 5 years, mean cycle, AP8MAX weight 0.337188435. Dense grid
+768 × 576. Δ = 100 (trial/AP8 − 1), **not** a measure of model accuracy.
+
+| Orbit | Quantity | AP8, 0.1–300 MeV | Trial, 0.1–300 MeV | Δ | Δ, 10–100 MeV |
+|---|---|---:|---:|---:|---:|
+| LEO | Integral of peak envelope, cm⁻² s⁻¹ | 83264.73 | 83545.88 | +0.338% | +31.79% |
+| LEO | Mission fluence, cm⁻² | 5.96900e10 | 6.38630e10 | +6.991% | +33.73% |
+| IN550 | Integral of peak envelope, cm⁻² s⁻¹ | 226506.36 | 228048.80 | +0.681% | +67.98% |
+| IN550 | Mission fluence, cm⁻² | 2.69276e11 | 2.91807e11 | +8.367% | +48.05% |
+
+Across all 280 comparisons (two orbits × two variants × two modes × 35
+channels) 384 × 288 versus dense, maximum change relative to dense
+was 0.04944% or less. No zero transitions. The 19.95–25.12 MeV channel
+alone gained 92.24% / 132.12% in fluence. The substituted time fractions
+were 16.413% / 19.330%. AP8 out-of-domain or untraced time (MIN/MAX):
+1.745% / 2.007% on LEO and 0% / 0.192% on IN550. These are partial
+contributions, not proof of zero radiation on missing segments.
+
+**Transition check.** On the 384 × 288 base grid only, select the replaced
+positions with 1.395 ≤ trial L ≤ 1.400. Sum each local MIN density times
+its bin width over 10–100 MeV, then average the same positions, including
+numerical zeros. AP8 vs trial: 31.32 vs 48.09 cm⁻² s⁻¹ on LEO (243 points),
+105.95 vs 212.63 on IN550 (232). These are band means near the edge,
+not pointwise jump estimates. No validated rule joins the two fields and
+spectra at the support boundaries. Do not silently taper, extrapolate
+through L = 1.5 or advertise the paired result as a qualified third profile.
+
 <a id="low-l-substitution"></a>
 
 ## Can a low-L proton substitution define a third model?
