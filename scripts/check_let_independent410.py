@@ -23,7 +23,7 @@ THRESHOLDS = (1., 10.)
 NODES, WEIGHTS = np.polynomial.legendre.leggauss(6)
 
 
-def preimages(rows, guard, depths, edges):
+def preimages(rows, guard, depths, edges, *, min_exit=None):
     """Split the energy axis at every LET crossing, then map it back through Al."""
     al = [r for r in rows if r.material_z == 13]
     si = [r for r in rows if r.material_z == 14]
@@ -70,6 +70,10 @@ def preimages(rows, guard, depths, edges):
             pair = [i, i + 1] if ok[i + 1] else [i + 1, i]
             cuts.append(np.interp(threshold, let[pair], energy[pair]))
     bounds = np.unique(cuts)
+    if min_exit is not None:
+        # Optional diagnostic on residual energy, never an incident cutoff.
+        require(energy[0] <= min_exit < energy[-1], "residual energy limit")
+        bounds = np.r_[min_exit, bounds[bounds > min_exit]]
     mid = (bounds[1:] + bounds[:-1]) / 2
     bins = np.searchsorted(edges, np.interp(mid, energy, let), side="right") - 1
     return {d: (pts, bins) for d, pts in zip(depths, incident(bounds), strict=True)}
