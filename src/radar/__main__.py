@@ -333,6 +333,13 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     show_detail = show_parser.add_mutually_exclusive_group()
     show_detail.add_argument(
+        "--proton-table", choices=("sep", "gcr", "erb"),
+        help="таблица для ТЗ: дифференциальные спектры протонов СКЛ, ГКЛ или ЕРПЗ",
+    )
+    show_parser.add_argument(
+        "--tsv", type=Path, help="новый файл с таблицей --proton-table для вставки в документ",
+    )
+    show_detail.add_argument(
         "--spectral-coverage", action="store_true",
         help="показать сохранённые спектральные выходы по ТЗ и причины неполноты, без пересчёта",
     )
@@ -726,7 +733,40 @@ def _print_proton_dose_support(project_file: ProjectFile) -> None:
 def _run_show_command(args: argparse.Namespace) -> int:
     """Run show command."""
 
+    if args.tsv is not None and not args.proton_table:
+        raise ValueError("--tsv требует --proton-table.")
     project_file = read_project_file(args.input)
+    if args.proton_table:
+        from radar.compact_spectra import compact_proton_tsv
+
+        result = project_file.calculation_result
+        if result is None:
+            raise ValueError("В проекте ещё нет расчёта спектров.")
+        config = project_file.calculation_config
+        orbit = config.orbit
+        mission = config.mission
+        settings = (
+            f"Перигей / апогей: {orbit.perigee_altitude_km:g} / {orbit.apogee_altitude_km:g} км; "
+            f"i = {orbit.inclination_deg:g}°; ω = {orbit.argument_of_perigee_deg:g}°; "
+            f"старт: {mission.launch_year}; САС, лет: {mission.lifetime_years}"
+        )
+        if args.proton_table == "erb":
+            settings += f"; {erb_model_title(config.source_model_selection.erb_model_family)}"
+        else:
+            settings += f"; Kp = {config.kp}"
+            if args.proton_table == "sep":
+                settings += f"; P превышения = {mission.sep_exceedance_probability:g}"
+        table = settings.replace(".", ",") + "\n" + compact_proton_tsv(
+            result.output_tables, source=args.proton_table,
+            mode=config.assessment_mode.value,
+        )
+        if args.tsv is None:
+            print(table, end="")
+        else:
+            with args.tsv.open("x", encoding="utf-8-sig") as stream:
+                stream.write(table)
+            print(f"Таблица протонов сохранена: {args.tsv}")
+        return 0
     if args.proton_dose_support:
         _print_proton_dose_support(project_file)
         return 0
