@@ -20,7 +20,9 @@ from radar.erb.shielding import (
     calculate_erb_proton_shielding_spectrum as protons,
 )
 from radar.pipelines.execution import build_pipeline_source_models
+from radar.shielding.output_grid import extend_low_edges
 from radar.shielding.proton_al_secondary import calculate_secondary_proton_spectrum_through_al
+from radar.shielding.proton_windows import native_exit_window
 from radar.shielding.resources import (
     ShieldingNormativeTables, load_normative_shielding_tables, proton_table_identity,
 )
@@ -37,14 +39,16 @@ def _response(spectrum: Spectrum1D, depth: float, tables: ShieldingNormativeTabl
     """Only the fixed-bin single-generation term is linear in bin intensity."""
     if not spectrum.bin_edges:
         raise ValueError("Expected native RADBELT bins.")
+    window = native_exit_window(spectrum.x, spectrum.bin_edges)
     columns = []
     for i in range(len(spectrum.x)):
         unit = tuple(float(i == j) for j in range(len(spectrum.x)))
         response = calculate_secondary_proton_spectrum_through_al(
             incident_spectrum=replace(spectrum, y=unit), stopping_table=tables.proton_al_range,
             kernel=tables.secondary_proton_kernel, thickness_g_cm2=depth,
+            output_energy_centers_mev=window.centers, output_bin_edges_mev=window.edges,
         )
-        if response.bin_edges != spectrum.bin_edges or response.x != spectrum.x:
+        if response.bin_edges != window.edges or response.x != window.centers:
             raise ValueError("Secondary grid changed.")
         columns.append(response.y)
     return tuple(zip(*columns, strict=True))
@@ -80,7 +84,8 @@ def _behind(
         out = replace(primary, y=tuple(a + b for a, b in zip(
             primary.y, _fold(s, matrix), strict=True,
         )))
-    if (out.x != s.x or out.bin_edges != s.bin_edges or out.y_unit != s.y_unit
+    expected = extend_low_edges(s.bin_edges) if depth and s.bin_edges else s.bin_edges
+    if (out.x[-len(s.x):] != s.x or out.bin_edges != expected or out.y_unit != s.y_unit
             or out.mission_duration_s != s.mission_duration_s or out.assessment_mode != s.assessment_mode
             or (not depth and out.y != s.y)):
         raise ValueError("Grid, temporal contract or zero-shield identity changed.")

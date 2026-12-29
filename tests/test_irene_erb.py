@@ -331,7 +331,7 @@ def test_pipeline_respects_requested_mode(monkeypatch, mode):
     )
     incoming = electrons.source_product.spectrum
     outgoing = electrons.shielded_product.spectrum
-    assert incoming.x[0] == 0.04 and outgoing.x[0] == 0.01
+    assert incoming.x[0] == 0.04 and outgoing.bin_edges[0] == 0.01
     assert any(v > 0 for x, v in zip(outgoing.x, outgoing.y) if x < incoming.x[0])
     assert outgoing.x[-len(incoming.x) :] == incoming.x
     for table in result.calculation_result.output_tables:

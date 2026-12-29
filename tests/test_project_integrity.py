@@ -100,17 +100,21 @@ def test_legacy_replay_is_a_new_result_not_a_relabelled_copy(tmp_path, monkeypat
     assert project_io.read_project_file(target) == fresh
 
 
-def test_known_020_results_keep_their_operator_and_require_a_new_file(tmp_path):
+@pytest.mark.parametrize(("version", "algorithm"), [
+    ("0.2.0", "radar.spectra.100gev.union.ap9-boundary.v1"),
+    ("0.2.1", "radar.spectra.100gev.union.proton-let.v2"),
+])
+def test_archived_results_keep_their_operator_and_require_a_new_file(tmp_path, version, algorithm):
     current = _saved()
     previous = replace(
         current,
-        program_version="0.2.0",
+        program_version=version,
         calculation_protocol=calculation_protocol_snapshot(
-            current.calculation_config, program_version="0.2.0",
+            current.calculation_config, program_version=version,
         ),
     )
     saved = previous.to_dict()
-    assert saved["algorithm_id"] == "radar.spectra.100gev.union.ap9-boundary.v1"
+    assert saved["algorithm_id"] == algorithm
     assert current.algorithm_id != previous.algorithm_id
     assert project_file_from_dict(saved).to_dict() == saved
     path = tmp_path / "previous.json"

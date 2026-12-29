@@ -49,7 +49,7 @@ def test_comparison_partitions_fluence_without_summing_the_two_doses():
     assert ref["uncovered_fluence_percent"] == pytest.approx(100 * 1000 / 6400)
     assert cat["covered_dose_rad"] > cat["common_window_dose_rad"] > 0
     assert ref["covered_dose_rad"] == ref["common_window_dose_rad"] > 0
-    assert (cat["common_min_mev"], ref["common_max_mev"]) == (0.09, 10000.)
+    assert (cat["common_min_mev"], ref["common_max_mev"]) == (0.01, 10000.)
     for key in (("sep", 0.1, "catima"), ("gcr", 0.0, "pstar_1_2")):
         assert rows[key]["status"] == "unavailable" and rows[key]["fluence_total_cm2"] is None
 

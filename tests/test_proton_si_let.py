@@ -128,7 +128,7 @@ def test_one_si_table_grid_across_sources_modes_and_energy_windows() -> None:
                 else SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX)
         for quantity in (peak, SpectrumQuantity.DIFFERENTIAL_FLUENCE):
             unit = Unit.DIFFERENTIAL_FLUX if quantity is peak else Unit.DIFFERENTIAL_FLUENCE
-            for left, right in ((0.09, 100000.), (10., 50.), (2000., 3000.)):
+            for left, right in ((0.01, 100000.), (10., 50.), (2000., 3000.)):
                 source_spectrum = replace(
                     _spectrum(quantity=quantity, y_unit=unit), source=source,
                     x=(left + 0.1*(right-left),), y=(3.,), bin_edges=(left, right),
@@ -158,14 +158,14 @@ def test_splitting_energy_bins_at_constant_density_preserves_all_catima_let_coun
         )
         return proton_energy_spectrum_to_let_spectrum(spectrum=energy, table=table)
 
-    coarse = convert((0.05, 2., 100000.), (3., 1e-4))
+    coarse = convert((0.005, 2., 100000.), (3., 1e-4))
     fine = convert(
-        (0.05, 0.1, 0.33, 2., 2.01, 123., 2399., 3200., 99999., 100000.),
+        (0.005, 0.1, 0.33, 2., 2.01, 123., 2399., 3200., 99999., 100000.),
         (3., 3., 3., 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4),
     )
     assert fine.bin_edges == coarse.bin_edges
     assert fine.y == pytest.approx(coarse.y, rel=5e-14, abs=0)
-    assert fine.integral_conserved() == pytest.approx(3.*(2. - 0.09) + 1e-4*(100000.-2.))
+    assert fine.integral_conserved() == pytest.approx(3.*(2. - 0.01) + 1e-4*(100000.-2.))
 
 
 def test_proton_energy_spectrum_to_let_fluence_spectrum() -> None:

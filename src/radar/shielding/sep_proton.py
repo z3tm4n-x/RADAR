@@ -21,7 +21,8 @@ from radar.shielding.proton_al_secondary import (
 from radar.shielding.proton_al_survival import (
     apply_proton_nonelastic_survival_to_primary_spectrum,
 )
-from radar.shielding.proton_windows import SEP_EXIT
+from radar.shielding.output_grid import MIN_EXIT_MEV
+from radar.shielding.proton_windows import SEP_EXIT, native_exit_window
 from radar.shielding.resources import ShieldingNormativeTables
 
 SEP_PROTON_AL_SHIELDING_MODEL = "sep_proton_al_shielding_primary_survival_secondary"
@@ -146,6 +147,9 @@ def calculate_sep_proton_shielding_spectrum(
             output_grid, output_edges = SEP_EXIT.centers, SEP_EXIT.edges
         elif tables.mission_gl4 is not None:
             output_grid = LEGACY_SEP_PROTON_GRID_MEV
+        elif tables.proton_al_range.energy_mev[0] <= MIN_EXIT_MEV:
+            window = native_exit_window(spectrum.x, spectrum.bin_edges)
+            output_grid, output_edges = window.centers, window.edges
     primary = shield_proton_spectrum_primary_through_al(
         spectrum=spectrum,
         table=tables.proton_al_range,

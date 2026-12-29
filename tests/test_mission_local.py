@@ -100,6 +100,22 @@ def test_missing_native_does_not_fall_back_to_centers(
         resolve_mission(config(), None)
 
 
+def test_joint_exit_grid_resolves_slowed_protons_without_duplicate_ap8_edges() -> None:
+    from radar.core.constants import DEFAULT_SHIELD_THICKNESSES_G_CM2
+
+    windows = proton_windows(full_protons=True)
+    assert all(grid[0] == 0.01 for grid in windows.values())
+    assert proton_windows()["ap8"][0] == 0.1  # Original AP8 input, not a 10 keV map.
+    for edge in windows["ap8"]:
+        if 0.1 <= edge < 0.9:
+            assert edge in windows["sep"] and edge in windows["gcr"]
+    table = load_normative_proton_al_range_table()
+    edges = sorted({e for grid in windows.values() for e in grid if e <= 1.0})
+    for d in DEFAULT_SHIELD_THICKNESSES_G_CM2:
+        mapped = [table.energy_at_range(table.range_at_energy(e) + d) for e in edges]
+        assert np.all(np.diff(mapped) > 0)
+
+
 def test_basis_never_smears_ap8_or_extrapolates() -> None:
     grid = (1.0, 2.0, 4.0)
     assert local._basis(grid, 1, 2, binned=True) == ((0, 1, 1),)

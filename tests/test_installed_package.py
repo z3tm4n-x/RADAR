@@ -61,8 +61,13 @@ def test_offline_proton_calculation() -> None:
     # Source checkout c775eef, q=0.1, no orbital filtering or secondary production.
     # A packaging regression check, not a physical reference or a full mission.
     assert source.x[-1] == behind.bin_edges[-1] == 100_000.
+    assert behind.bin_edges[0] == 0.01
     assert isclose(source.integral_conserved(), 2.5315216659346408e11, rel_tol=1e-10)
-    assert isclose(behind.integral_conserved(), 1.0498411884855934e10, rel_tol=1e-10)
+    # Original window plus the integral between entrance thresholds
+    # R^-1(1+R(0.01)) and R^-1(1+R(0.9440608762859234)).
+    assert isclose(behind.integral_over_bins(0.9440608762859234, 100000.),
+                   1.0498411884855934e10, rel_tol=1e-10)
+    assert isclose(behind.integral_conserved(), 1.0534784170919292e10, rel_tol=1e-10)
     assert isclose(behind.y[-1], 8.47675371582887e-6, rel_tol=1e-9)
 
 

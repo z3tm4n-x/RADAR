@@ -165,9 +165,13 @@ def evaluate(transfer, rows, d, order):
         spectra.append((axis, values, binned))
         grids.append(edges)
         reference.append(bins)
-    for name, base, total, control in zip(
-        SOURCES, reference, totals, transfer.solve(d, spectra, grids, order), strict=True
+    for name, edges, base, total, control in zip(
+        SOURCES, grids, reference, totals, transfer.solve(d, spectra, grids, order), strict=True
     ):
+        # Whole channels only: common new sub-band below the old CATIMA limit.
+        low = edges[1:] <= 0.09
+        if edges[0] != 0.01 or not low.any():
+            raise ValueError(f"{name}: 10 keV secondary channels missing")
         for (orbit, mode, _), a, b, full in zip(rows, base, control, total, strict=True):
             if np.any(b < 0) or not np.isfinite(b).all() or bool(a.sum()) != bool(b.sum()):
                 raise ValueError(
@@ -183,6 +187,9 @@ def evaluate(transfer, rows, d, order):
                 count=len(a),
                 runtime=a.sum(),
                 control=b.sum(),
+                low_upper_mev=edges[1:][low][-1],
+                low_runtime=a[low].sum(),
+                low_control=b[low].sum(),
                 relative=a.sum() / b.sum() - 1 if b.sum() else None,
                 absolute_sum=delta.sum() / b.sum() if b.sum() else None,
                 relative_to_total=(a.sum() - b.sum()) / full if full else None,

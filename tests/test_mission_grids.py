@@ -259,6 +259,9 @@ def test_unsplit_incident_grid_and_zero_shield_identity(
     )
     if d:
         expected = windows[key]
+        if key in ("ap8", "ap9"):
+            expected = proton_windows(full_protons=True)[key]
+            assert expected[0] == 0.01
         if key == "ap9":
             table = proton_tables.proton_al_range
             cutoff = table.energy_at_range(table.range_at_energy(AP9_MEV[-1]) - d)

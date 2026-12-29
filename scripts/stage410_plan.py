@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass
 from itertools import product
 
+from radar.core.constants import DEFAULT_SHIELD_THICKNESSES_G_CM2
 from radar.core.profiles import MethodologyProfile
 from radar.core.project import (
     CalculationConfig,
@@ -17,7 +18,7 @@ from radar.core.units import Unit
 
 DEPTHS = (0.01, 0.1, 1.0, 3.0, 10.0)
 # The 4.10.2 transport checks reuse the incident spectra of the frozen queue.
-AL_DEPTHS = tuple(sorted((*DEPTHS, 0.5, 5.0, 7.0)))
+AL_DEPTHS = DEFAULT_SHIELD_THICKNESSES_G_CM2
 MODES = ("peak", "cumulative")
 PROFILES = {
     "8": MethodologyProfile.OST_WITH_AE8_AP8_MCILWAIN,

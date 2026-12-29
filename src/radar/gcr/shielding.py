@@ -37,7 +37,8 @@ from radar.shielding.proton_al_survival import (
     apply_proton_nonelastic_survival_to_primary_spectrum,
 )
 from radar.shielding.proton_si_let import proton_energy_spectrum_to_let_spectrum
-from radar.shielding.proton_windows import GCR_EXIT
+from radar.shielding.output_grid import MIN_EXIT_MEV
+from radar.shielding.proton_windows import GCR_EXIT, native_exit_window
 from radar.shielding.resources import ShieldingNormativeTables
 
 from radar.gcr.parameters import get_gost_gcr_ion_parameters
@@ -349,10 +350,12 @@ def calculate_gcr_proton_shielding_spectrum(
     output_grid_kwargs: _LowLevelProtonGridKwargs = {}
     if proton_output_energy_centers_mev is not None:
         output_grid_kwargs["output_energy_centers_mev"] = proton_output_energy_centers_mev
-    elif thickness_g_cm2 > 0.0 and spectrum.x[-1] == GCR_EXIT.edges[-1]:
+    elif thickness_g_cm2 > 0.0 and tables.proton_al_range.energy_mev[0] <= MIN_EXIT_MEV:
+        window = (GCR_EXIT if spectrum.x[-1] == GCR_EXIT.edges[-1]
+                  else native_exit_window(spectrum.x, spectrum.bin_edges))
         output_grid_kwargs = {
-            "output_energy_centers_mev": GCR_EXIT.centers,
-            "output_bin_edges_mev": GCR_EXIT.edges,
+            "output_energy_centers_mev": window.centers,
+            "output_bin_edges_mev": window.edges,
         }
     _validate_thickness(thickness_g_cm2, "GCR proton shielding thickness")
     _validate_gcr_proton_energy_spectrum(spectrum)

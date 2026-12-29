@@ -88,7 +88,13 @@ def test_native_bins_and_counts_across_depths(
     check._zero(s, tables)
     for d in SHIELDS[1:]:
         r, out = check._positive(s, d, tables)
-        assert out.bin_edges == s.bin_edges and out.y_unit == s.y_unit
+        assert out.y_unit == s.y_unit
+        if particle == "electron":
+            assert out.bin_edges[0] == 0.01 and out.bin_edges[-len(s.bin_edges):] == s.bin_edges
+            assert r["below_exit_window"] == 0
+        else:
+            # This archived 4.5 check explicitly requests the original proton window.
+            assert out.bin_edges == s.bin_edges
         assert sum(
             r[name]
             for name in (
@@ -142,7 +148,7 @@ def test_identity_rejects_mislabeled_metadata_despite_equal_numbers(
 def test_global_window_and_consistency_checks(tables: ShieldingNormativeTables) -> None:
     s = _binned("electron", False)
     _, out = check._positive(s, 0.01, tables)
-    empty = replace(out, y=(0.0, 0.0, 0.0))
+    empty = replace(out, y=(0.0,) * len(out.x))
     with pytest.raises(ValueError, match="balance"):
         check._window(s, empty, 0.01, tables)
     assert check._pair(empty, empty)["status"] == "UNSCORED"

@@ -26,7 +26,8 @@ from radar.shielding.proton_al_survival import (
     apply_proton_nonelastic_survival_to_primary_spectrum,
 )
 from radar.shielding.resources import ShieldingNormativeTables
-from radar.shielding.proton_windows import ap9_exit_window
+from radar.shielding.output_grid import MIN_EXIT_MEV
+from radar.shielding.proton_windows import ap9_exit_window, native_exit_window
 
 ERB_PROTON_AL_SHIELDING_MODEL = "erb_proton_al_shielding_primary_survival_secondary"
 ERB_ELECTRON_AL_SHIELDING_MODEL = "erb_electron_al_shielding_primary_csda"
@@ -241,10 +242,11 @@ def calculate_erb_proton_shielding_spectrum(
             for key in ("irene_secondary_source", "irene_secondary_fallback")
         )
     )
-    window = (
-        ap9_exit_window(spectrum.x, tables.proton_al_range, thickness_g_cm2)
-        if split_source else None
-    )
+    window = None
+    if split_source:
+        window = ap9_exit_window(spectrum.x, tables.proton_al_range, thickness_g_cm2)
+    elif thickness_g_cm2 > 0.0 and tables.proton_al_range.energy_mev[0] <= MIN_EXIT_MEV:
+        window = native_exit_window(spectrum.x, spectrum.bin_edges)
 
     primary = shield_proton_spectrum_primary_through_al(
         spectrum=spectrum,
@@ -384,25 +386,9 @@ def calculate_erb_electron_shielding_spectrum(
         msg = "ERB electron shielding requires an electron Al range table."
         raise ValueError(msg)
 
-    # AE9's lower limit is an entrance limit. Electrons can exit below it.
-    # Include the supported low-energy exit bins without adding any source
-    # samples or changing the identity at zero shield.
-    output_grid = None
-    if (
-        thickness_g_cm2 > 0.0
-        and electron_al_range is not None
-        and spectrum.bin_edges is None
-        and spectrum.transformation_chain
-        and ("irene_electron_exit_grid", "include_lower_range_table_knots")
-        in spectrum.transformation_chain[-1].parameters
-    ):
-        lower = tuple(x for x in electron_al_range.energy_mev if x < spectrum.x[0])
-        output_grid = lower + spectrum.x
-
     primary = shield_electron_spectrum_primary_through_al(
         spectrum=spectrum,
         table=electron_al_range,
-        output_energy_mev=output_grid,
         thickness_g_cm2=thickness_g_cm2,
         model=_electron_model(input_model=spectrum.model),
         reconstruct_bins=spectrum.bin_edges is not None,

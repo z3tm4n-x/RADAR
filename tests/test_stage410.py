@@ -26,7 +26,7 @@ def test_registered_design_matches_real_cli():
 
 
 def test_extended_transport_keeps_registered_orbits_and_depths_unchanged():
-    assert AL_DEPTHS == (0.01, 0.1, 0.5, 1.0, 3.0, 5.0, 7.0, 10.0)
+    assert AL_DEPTHS == (0.01, 0.1, 0.3, 0.5, 1.0, 3.0, 5.0, 7.0, 10.0)
     assert all(c.depths == (0.01, 0.1, 1.0, 3.0, 10.0) for c in BASE)
 
 

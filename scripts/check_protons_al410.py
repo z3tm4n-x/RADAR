@@ -44,6 +44,8 @@ def sources(outputs: Path, orbit: str):
 
 def verify_components(before, result, d):
     primary = result.primary
+    if d > 0 and (not primary.bin_edges or primary.bin_edges[0] != 0.01):
+        raise ValueError("Positive Al depth requires a 10 keV lower exit edge")
     kept, second, total = result.primary_survived, result.secondary, result.total
     for s in (primary, kept, second, total):
         _metadata(before, s, d)

@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0.0",
-  "release_id": "radar-normative-2026-12-15.1",
+  "release_id": "radar-normative-2026-12-29.1",
   "resources": [
     {
       "resource_id": "registry_legacy_index",
@@ -280,9 +280,9 @@
     {
       "resource_id": "proton_al_range",
       "path": "stopping/proton_al_range.csv",
-      "sha256": "0783f1091b05c8a98465fbba591a912702ac69e1541cf0e5ab3570f99b36ac7c",
-      "byte_count": 34340,
-      "record_count": 609,
+      "sha256": "1e52ef8b99601579fc941eba6bd73375167f5f4515d42e1a588876d55efc77f7",
+      "byte_count": 40197,
+      "record_count": 705,
       "status": "verified_derived",
       "calculation_input": true,
       "release_eligible": false,
@@ -291,7 +291,7 @@
       "media_type": "text/csv; charset=utf-8",
       "validator": "stopping_range_v1",
       "verification_method": "native_csda_range_and_independent_gauss_legendre_inverse_stopping_check",
-      "verification_note": "Al CSDA range in g/cm2 from 0.001 MeV/u; total stopping in MeV cm2/g, not projected range. Reproduced 0.09..100000 MeV per proton. CATIMA proton transport not qualified for normative use.",
+      "verification_note": "Al CSDA range in g/cm2 from 0.001 MeV/u; total stopping in MeV cm2/g, not projected range. Reproduced 0.01..100000 MeV per proton. CATIMA proton transport not qualified for normative use.",
       "interpolation_law": "linear_linear_piecewise",
       "energy_basis": "per_particle",
       "source_artifact_sha256": "24dab5c194e383bdd68df1d6ffbe8e768703169e0178c946232cee239bf1af9c",
@@ -301,9 +301,9 @@
     {
       "resource_id": "proton_si_let",
       "path": "stopping/proton_si_let.csv",
-      "sha256": "7459f3f2e76e675d44e9c57fb6e284d8a65cb44583cbf50c3c8085461346dce7",
-      "byte_count": 50159,
-      "record_count": 609,
+      "sha256": "df79fafcd5b3c5b9e904e3512239f5f87770ab053c9bcdd58d7fadc8a0579d21",
+      "byte_count": 57847,
+      "record_count": 705,
       "status": "verified_derived",
       "calculation_input": true,
       "release_eligible": false,
@@ -312,7 +312,7 @@
       "media_type": "text/csv; charset=utf-8",
       "validator": "proton_let_v1",
       "verification_method": "native_nonradiative_stopping_nuclear_replay_and_low_energy_electronic_closure",
-      "verification_note": "Si electronic and nuclear stopping, MeV cm2/mg; diagnostic total excludes radiation. Dose uses electronic only. Reproduced 0.09..100000 MeV per proton. CATIMA proton transport not qualified for normative use.",
+      "verification_note": "Si electronic and nuclear stopping, MeV cm2/mg; diagnostic total excludes radiation. Dose uses electronic only. Reproduced 0.01..100000 MeV per proton. CATIMA proton transport not qualified for normative use.",
       "interpolation_law": "linear_linear_piecewise",
       "energy_basis": "per_particle",
       "source_artifact_sha256": "24dab5c194e383bdd68df1d6ffbe8e768703169e0178c946232cee239bf1af9c",

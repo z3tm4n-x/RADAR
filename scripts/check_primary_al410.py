@@ -94,7 +94,7 @@ def project(source, d, edges, centers, tables):
     return all_counts, kept
 
 
-def primary(source, layer, tables, union):
+def primary(source, layer, tables):
     d = layer["depth"]
     edges = np.asarray(layer["edges"])
     width = np.diff(edges)
@@ -102,19 +102,22 @@ def primary(source, layer, tables, union):
     primary = all_counts[2:-1]
     error, channel = compare(np.asarray(layer["primary"]) * width, primary)
     survived_error, survived_channel = compare(np.asarray(layer["survived"]) * width, kept)
-    # Diagnostic only: quantify primary counts missed below this source's window
-    # on intervals already present in the sum with AP9. Do not extrapolate inputs.
-    prefix = union[union <= edges[0]] if union is not None else []
-    extra = None
-    if len(prefix) > 1:
-        centers = np.sqrt(prefix[1:] * prefix[:-1])
-        parts, added = project(source, d, prefix, centers, tables)
-        np.testing.assert_allclose(fsum(parts[1:-1]), all_counts[1], rtol=1e-10, atol=0)
-        extra = fsum(added)
-    part = fsum(all_counts[1:])
-    below = all_counts[1]
+    # A shorter remaining range than R(10 keV) is not proof of stopping.
+    # Split the incident interval separately from the channel projection.
+    table = tables.proton_al_range
+    domain = source["edges"] or source["x"]
+    cuts = np.interp([d, d + table.range_g_cm2[0]], table.range_g_cm2, table.energy_mev)
+    lo, hi = domain[0], domain[-1]
+    stopped, subfloor, _ = counts(source, [lo, *cuts.clip(lo, hi), hi])
+    incoming = counts(source, [lo, hi])[0]
+    if edges[0] != 0.01 or all_counts[1] or all_counts[-1]:
+        raise ValueError("Incomplete 10 keV proton exit window")
     total = fsum(np.asarray(layer["total"]) * width)
     second = fsum(np.asarray(layer["secondary"]) * width)
+    removed = fsum(primary - kept)
+    residual = fsum([stopped, subfloor, removed, total, -second, -incoming])
+    if abs(residual) > 1e-10 * incoming:
+        raise ValueError("Proton balance failed after survival and secondary production")
     return dict(
         depth=d,
         channels=len(primary),
@@ -122,9 +125,12 @@ def primary(source, layer, tables, union):
         csda_channel=channel,
         survived_error=survived_error,
         survived_channel=survived_channel,
-        below=below,
-        below_share=below / part if part else None,
-        extra_primary_on_ap9_union=extra,
+        incoming=incoming,
+        stopped=stopped,
+        below_table=subfloor,
+        below=all_counts[1],
+        removed=removed,
+        balance_error=abs(residual) / incoming if incoming else None,
         inside=fsum(primary),
         above=all_counts[-1],
         survived=fsum(kept),
@@ -141,22 +147,12 @@ def audit(raw, output, orbits=ORBITS):
         report = load(raw / f"{name}.json")
         for mode in MODES:
             spectra = report[mode]
-            unions = [
-                np.unique(
-                    np.concatenate(
-                        [spectra[k]["layers"][i]["edges"] for k in ("sep", "gcr", "ap9")]
-                    )
-                )
-                for i in range(len(AL))
-            ]
             for model in OPERATORS:
                 source = spectra[model]
                 if tuple(r["depth"] for r in source["layers"]) != AL:
                     raise ValueError(f"{name}: wrong thicknesses")
-                for layer, union in zip(source["layers"], unions, strict=True):
-                    result = primary(
-                        source, layer, tables, union if model in ("sep", "gcr") else None
-                    )
+                for layer in source["layers"]:
+                    result = primary(source, layer, tables)
                     rows.append(dict(orbit=name, mode=mode, source=model, **result))
     store_csv(output, rows)
 

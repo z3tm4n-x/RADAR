@@ -43,9 +43,14 @@ def check_layer(source, table, depth, out):
     x = np.asarray(table.energy_mev)
     r = np.asarray(table.range_g_cm2)
     a, *_, b = source.bin_edges or source.x
-    if not (x[0] <= a < b <= x[-1] and edges[-1] >= b and r[0] < depth < r[-1]):
+    if not (
+        edges[0] == x[0] == 0.01
+        and x[0] <= a < b <= x[-1]
+        and edges[-1] >= b
+        and r[0] < depth < r[-1]
+    ):
         raise ValueError("Unexpected electron domain")
-    # Include the 10–50 keV residual window even when the working AE8 grid starts at 50 keV.
+    # Keep a separate count of the 10–50 keV residuals below the AE8 entrance.
     extra = np.array([x[0], 0.05])
     mass = np.exp(np.interp(np.log(np.r_[extra, edges]), np.log(x), np.log(r))) + depth
     reverse = np.exp(np.interp(np.log(mass), np.log(r), np.log(x))).clip(a, b)

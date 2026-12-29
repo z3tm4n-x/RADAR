@@ -195,7 +195,7 @@ def test_proton_catima_derivation_does_not_authorize_normative_export(filename: 
     assert entry.interpolation_law == "linear_linear_piecewise"
     assert entry.status is NormativeResourceStatus.VERIFIED_DERIVED
     assert entry.calculation_input and not entry.release_eligible
-    assert entry.record_count == 609
+    assert entry.record_count == 705
     assert entry.energy_basis == "per_particle"
     assert entry.source_artifact_sha256 == (
         "24dab5c194e383bdd68df1d6ffbe8e768703169e0178c946232cee239bf1af9c"

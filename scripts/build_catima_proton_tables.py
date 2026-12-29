@@ -25,11 +25,9 @@ CONFIG = {"z_effective": 1, "corrections": 0, "calculation": 1, "low_energy": 0,
 
 def grid(ppd: int) -> list[float]:
     # Pin all formula boundaries, in particular the radiative switch in Al.
-    nodes = {10 ** (i / ppd) for i in range(-ppd, 5 * ppd + 1)}
-    # AP9's first shielded bin is centred on 0.1 MeV; its left edge
-    # (0.09576 MeV) needs real transport data on both sides. Retain the
-    # common grid above 0.1 exactly, even on refinement.
-    nodes.update(10 ** (i / ppd) for i in range(math.ceil(ppd*math.log10(.09)), -ppd))
+    nodes = {10 ** (i / ppd) for i in range(-2 * ppd, 5 * ppd + 1)}
+    # Keep the former lower endpoint as an interior knot: existing
+    # interpolation intervals above 0.09 MeV must not change.
     nodes.add(.09)
     return sorted(nodes | {MASS_U * t for t in (10, 30, 50_000)})
 

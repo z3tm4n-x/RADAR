@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from math import exp, isfinite, log
+from math import exp, isfinite, log, sqrt
 from numbers import Real
 from pathlib import Path
 from typing import Mapping
@@ -23,6 +23,7 @@ from radar.core.types import (
     SpectrumQuantity,
 )
 from radar.core.units import Unit
+from radar.shielding.output_grid import MIN_EXIT_MEV, extend_low_edges
 from radar.shielding.primary_balance import primary_balance
 
 ELECTRON_AL_PRIMARY_CSDA_MODEL = "electron_primary_al_spherical_csda"
@@ -187,6 +188,34 @@ def integrate_spectrum_loglog(
     return tuple(values)
 
 
+def _exit_grid(
+    source: Spectrum1D,
+    table: ElectronAlRangeEnergyTable,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Keep incident channels intact and add bins for slowed electrons only."""
+    centers = source.x
+    if table.energy_mev[0] > MIN_EXIT_MEV:
+        # A custom range table may not support the additional exit channels.
+        return centers, source.bin_edges or log_bin_edges_from_centers(centers)
+    if (
+        source.bin_edges is None
+        and source.transformation_chain
+        and ("irene_electron_exit_grid", "include_lower_range_table_knots")
+        in source.transformation_chain[-1].parameters
+    ):
+        # Retain AE9's existing ESTAR-based exit grid below the entrance limit.
+        centers = tuple(e for e in table.energy_mev if MIN_EXIT_MEV <= e < source.x[0]) + centers
+    edges = source.bin_edges or log_bin_edges_from_centers(centers)
+    if edges[0] < MIN_EXIT_MEV < edges[1]:
+        # AE9's 10 keV knot was a centre: exclude the unsupported half-bin
+        # from the averaging width, keeping all other boundaries fixed.
+        return (sqrt(MIN_EXIT_MEV * edges[1]), *centers[1:]), (MIN_EXIT_MEV, *edges[1:])
+    extended = extend_low_edges(edges)
+    extra = len(extended) - len(edges)
+    lower = tuple(sqrt(extended[i] * extended[i + 1]) for i in range(extra))
+    return lower + centers, extended
+
+
 def shield_electron_spectrum_primary_through_al(
     *,
     spectrum: Spectrum1D,
@@ -212,22 +241,15 @@ def shield_electron_spectrum_primary_through_al(
 
     _validate_spectrum(spectrum)
 
-    if output_energy_mev is None:
-        output_energy = spectrum.x
-        edges = spectrum.bin_edges
-    else:
-        output_energy = output_energy_mev
-        edges = _explicit_output_edges(output_energy)
-
     output_model = model
     if output_model is None:
         output_model = f"{spectrum.model}+{ELECTRON_AL_PRIMARY_CSDA_MODEL}"
 
     if thickness_g_cm2 == 0.0:
-        grid_policy = (
-            (("output_grid_policy", "zero_shield_preserves_source_grid"),)
-            if output_energy_mev is not None else ()
-        )
+        grid_policy: tuple[tuple[str, str], ...] = ()
+        if output_energy_mev is not None:
+            _explicit_output_edges(output_energy_mev)
+            grid_policy = (("output_grid_policy", "zero_shield_preserves_source_grid"),)
         return derive_spectrum(
             spectrum,
             y=spectrum.y,
@@ -259,8 +281,10 @@ def shield_electron_spectrum_primary_through_al(
         )
         raise ValueError(msg)
 
-    if edges is None:
-        edges = log_bin_edges_from_centers(output_energy)
+    if output_energy_mev is None:
+        output_energy, edges = _exit_grid(spectrum, table)
+    else:
+        output_energy, edges = output_energy_mev, _explicit_output_edges(output_energy_mev)
     source_domain = spectrum.bin_edges or spectrum.x
     widths = tuple(right - left for left, right in zip(edges, edges[1:]))
 
@@ -362,7 +386,7 @@ def shield_electron_spectrum_primary_through_al(
         bin_edges=edges,
         transformation=TransformationStep(
             name=ELECTRON_AL_PRIMARY_CSDA_MODEL,
-            version="2",
+            version="3",
             parameters=(
                 ("geometry", "centered_spherical_shell"),
                 ("thickness_g_cm2", f"{thickness_g_cm2:.17g}"),

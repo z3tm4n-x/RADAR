@@ -336,6 +336,9 @@ def test_sampling_transport_matches_direct_operator_for_both_modes(monkeypatch):
         out = al._behind(spectrum, .01, tables, matrix)
         direct = al.protons(spectrum=spectrum, tables=tables, thickness_g_cm2=.01)
         assert any(direct.secondary.y)
+        assert out.bin_edges and out.bin_edges[0] == 0.01
+        assert out.bin_edges[-4:] == spectrum.bin_edges
+        assert any(direct.secondary.y[:-3])
         np.testing.assert_allclose(al._fold(spectrum, matrix), direct.secondary.y, rtol=1e-10)
         np.testing.assert_allclose(out.y, direct.total.y, rtol=1e-10)
 
