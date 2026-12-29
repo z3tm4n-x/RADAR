@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from radar.core.constants import DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
+from radar.core.constants import LEGACY_SEP_PROTON_GRID_MEV
 from radar.core.types import AssessmentMode
 from radar.erb import mcilwain
 from radar.erb.irene import AE9_MEV, AP9_MEV, IreneMissionErbModel
@@ -142,7 +142,7 @@ def test_reject_short_mission_and_missing_ap8_upper_edge(reports: Path) -> None:
 
 def _add_sep(level: Row) -> None:
     """Use the existing synthetic mission fixture, changing source and peak convention."""
-    xs = matrix.refine_grid(DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV, level["level"])
+    xs = matrix.refine_grid(LEGACY_SEP_PROTON_GRID_MEV, level["level"])
     for rec in deepcopy(level["on_orbit_sources"]):
         raw = rec["product"]
         spectrum = raw["spectrum"]

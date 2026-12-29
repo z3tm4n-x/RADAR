@@ -11,6 +11,7 @@ from typing import Protocol
 from radar.core.constants import (
     SEP_COSRAD_FIRST_CENTER_MEV_PER_NUCLEON,
     SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON,
+    SEP_PROTON_UPPER_MEV,
 )
 from radar.core.products import (
     SpectrumProduct,
@@ -371,11 +372,13 @@ def _source_status_with_overrides(
     *,
     normative_dataset_refs: tuple[str, ...],
     energy_grid: tuple[float, ...],
+    required_upper: float,
     override_reasons: tuple[str, ...],
 ) -> tuple[SpectrumCompleteness, tuple[str, ...]]:
     completeness, reasons = _source_contract_status(
         dataset_refs=normative_dataset_refs,
         energy_grid=energy_grid,
+        required_upper=required_upper,
     )
     merged_reasons = tuple(dict.fromkeys((*reasons, *override_reasons)))
     if merged_reasons:
@@ -402,6 +405,7 @@ def _make_sep_proton_spectrum(
     completeness, incomplete_reasons = _source_status_with_overrides(
         normative_dataset_refs=normative_dataset_refs,
         energy_grid=energy_grid_mev,
+        required_upper=SEP_PROTON_UPPER_MEV,
         override_reasons=override_reasons,
     )
     return Spectrum1D(
@@ -458,6 +462,7 @@ def _make_sep_hze_spectrum(
     completeness, incomplete_reasons = _source_status_with_overrides(
         normative_dataset_refs=normative_dataset_refs,
         energy_grid=energy_grid_mev_per_nucleon,
+        required_upper=SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON,
         override_reasons=override_reasons,
     )
     return Spectrum1D(
@@ -589,8 +594,9 @@ def _source_contract_status(
     *,
     dataset_refs: tuple[str, ...],
     energy_grid: tuple[float, ...],
+    required_upper: float,
 ) -> tuple[SpectrumCompleteness, tuple[str, ...]]:
-    """Combine resource eligibility with the COSRAD-aligned SEP domain."""
+    """Keep proton and heavy-ion coverage requirements independent."""
 
     _, dataset_reasons = _dataset_contract_status(dataset_refs)
     reasons = list(dataset_reasons)
@@ -599,16 +605,16 @@ def _source_contract_status(
     if first_center > SEP_COSRAD_FIRST_CENTER_MEV_PER_NUCLEON:
         reasons.append(
             "SEP source energy domain incomplete: first center "
-            f"{first_center:.17g} MeV exceeds the COSRAD-aligned "
+            f"{first_center:.17g} MeV exceeds the required "
             f"{SEP_COSRAD_FIRST_CENTER_MEV_PER_NUCLEON:.17g} MeV center"
         )
 
     last_center = energy_grid[-1]
-    if last_center < SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON:
+    if last_center < required_upper:
         reasons.append(
             "SEP source energy domain incomplete: last center "
-            f"{last_center:.17g} MeV is below the COSRAD-aligned "
-            f"{SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON:.17g} MeV center"
+            f"{last_center:.17g} MeV is below the required "
+            f"{required_upper:.17g} MeV center"
         )
 
     if reasons:

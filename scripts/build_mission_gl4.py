@@ -11,7 +11,7 @@ import numpy as np
 from scipy.sparse import csr_matrix  # type: ignore[import-untyped]
 
 from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as GCR
-from radar.core.constants import DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV as SEP
+from radar.core.constants import LEGACY_SEP_PROTON_GRID_MEV as SEP
 from radar.core.types import AssessmentMode
 from radar.data.integrity import validate_normative_resource_integrity
 from radar.erb.irene import AP9_MEV

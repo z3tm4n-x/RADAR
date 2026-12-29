@@ -11,7 +11,7 @@ from time import perf_counter
 
 import numpy as np
 
-from radar.core.constants import DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV as SEP
+from radar.core.constants import LEGACY_SEP_PROTON_GRID_MEV as SEP
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.proton_al import log_bin_edges_from_centers
 from radar.shielding.resources import (

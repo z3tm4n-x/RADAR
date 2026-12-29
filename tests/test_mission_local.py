@@ -63,12 +63,14 @@ def test_local_recipe_uses_actual_epoch_and_checked_refinements() -> None:
     cfg = config()
     axes = local._axes(cfg)
     assert (len(axes["gcr2"]), len(axes["gcr4"])) == (449, 609)
-    assert len(axes["sep2"]) == 473 and len(axes["ap8"]) == 36
+    assert len(axes["sep2"]) == 761 and len(axes["ap8"]) == 36
     archived = local.mission_grids().sep_proton
     assert len(archived) == 165
     assert set(archived) <= set(axes["sep2"]) <= set(axes["sep4"])
     assert [e for e in archived if e <= 1000] == [e for e in axes["sep2"] if e <= 1000]
-    assert axes["sep2"][-1] == archived[-1]
+    assert axes["sep2"][-1] == axes["sep4"][-1] == 100_000.0
+    assert axes["sep2"][472] == archived[-1]
+    assert local.proton_windows(extended_sep=True)["sep"][-1] == 100_000.0
     other = replace(cfg, mission=replace(cfg.mission, launch_year=2025))
     assert local._axes(other)["gcr2"] != axes["gcr2"]
     assert resolve_mission(replace(cfg, mission_grid_v3=False), None) is None

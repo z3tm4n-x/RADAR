@@ -10,6 +10,7 @@ from numbers import Real
 from pathlib import Path
 from typing import Mapping
 
+from radar.core.constants import SEP_PROTON_EXIT_CENTERS_MEV, SEP_PROTON_UPPER_MEV
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import (
     derive_spectrum,
@@ -213,6 +214,9 @@ def log_bin_edges_from_centers(centers: tuple[float, ...]) -> tuple[float, ...]:
 
     edges[0] = exp(log_centers[0] - 0.5 * (log_centers[1] - log_centers[0]))
     edges[-1] = exp(log_centers[-1] + 0.5 * (log_centers[-1] - log_centers[-2]))
+    if centers == SEP_PROTON_EXIT_CENTERS_MEV:
+        # Avoid a few ulps of log/exp drift outside CATIMA at the declared edge.
+        edges[-1] = SEP_PROTON_UPPER_MEV
 
     return tuple(edges)
 

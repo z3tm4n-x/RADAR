@@ -15,6 +15,8 @@ from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as GCR,
     DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as SEP_HZE,
     DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV as SEP,
+    LEGACY_SEP_PROTON_GRID_MEV,
+    SEP_PROTON_EXIT_CENTERS_MEV,
 )
 from radar.core.profiles import MethodologyProfile
 from radar.core.project import CalculationConfig
@@ -53,11 +55,11 @@ def mission_grids(level: int = 2, *, refine_sep_tail: bool = False) -> MissionGr
             )
         return nodes
 
-    protons = refine(SEP)
+    protons = refine(SEP if refine_sep_tail else LEGACY_SEP_PROTON_GRID_MEV)
     if refine_sep_tail:
         # Equatorial access can open only in the last few GeV. Bisect the
         # high-energy intervals three more times, retaining all native nodes.
-        # The exit grid and both endpoints stay fixed. See matrix_410.md.
+        # Retain this resolution through 100 GeV. See matrix_410.md.
         for _ in range(3):
             protons = tuple(
                 x for a, b in zip(protons, protons[1:])
@@ -66,11 +68,13 @@ def mission_grids(level: int = 2, *, refine_sep_tail: bool = False) -> MissionGr
     return MissionGrids(refine(GCR), protons, refine(SEP_HZE))
 
 
-def proton_windows() -> dict[str, Grid]:
-    """Fixed exit edges in MeV. AP8 supplies native edges, not point samples."""
+def proton_windows(*, extended_sep: bool = False) -> dict[str, Grid]:
+    """Exit edges in MeV. Archived GL4 v1 uses the legacy SEP window."""
     return {
         "gcr": log_bin_edges_from_centers(GCR),
-        "sep": log_bin_edges_from_centers(SEP),
+        "sep": log_bin_edges_from_centers(
+            SEP_PROTON_EXIT_CENTERS_MEV if extended_sep else LEGACY_SEP_PROTON_GRID_MEV
+        ),
         "ap8": _PROTON_EDGES,
         "ap9": log_bin_edges_from_centers(AP9_MEV),
     }

@@ -19,7 +19,7 @@ from typing import Any
 from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
     DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
-    DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV,
+    LEGACY_SEP_PROTON_GRID_MEV as DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV,
 )
 from radar.core.display_units import seconds_for_mission_years
 from radar.core.products import SpectrumProduct

@@ -197,7 +197,7 @@ class LocalMissionGL4(MissionGL4):
     @classmethod
     def for_config(cls, config: CalculationConfig) -> LocalMissionGL4:
         axes = _axes(config)
-        windows = proton_windows()
+        windows = proton_windows(extended_sep=True)
         depths = tuple(float(d) for d in config.shielding.thicknesses_g_cm2)
         resources = {name: validate_normative_resource_integrity(name).sha256 for name in RESOURCES}
         if not LIB.is_file():
@@ -213,7 +213,11 @@ class LocalMissionGL4(MissionGL4):
         engine = Responses()
         # A monoenergetic response does not use any incident grid, only the
         # exact entrance energy, native tables, output edges and thickness.
-        spec = dict(recipe, inputs=None, depths=None, halves=1)
+        # Keep the v1 namespace for monoenergetic rows. PreparedRows hashes
+        # the actual emitted edges (through the last supported bin) and d;
+        # extending an empty high-energy window must not invalidate those rows.
+        # Whole matrices above still key on *all* new incident/exit edges.
+        spec = dict(recipe, inputs=None, outputs=proton_windows(), depths=None, halves=1)
         row_key = sha256(json.dumps(spec, sort_keys=True, allow_nan=False).encode())
         row_key.update(engine.packed_inputs())
         prepared = PreparedRows(prepared_directory(), row_key.digest())

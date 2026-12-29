@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from math import sqrt
 
 import pytest
@@ -192,20 +193,56 @@ def _shielded_spectrum(
     ).spectrum
 
 
-def test_production_sep_grids_cover_the_cosrad_source_domain() -> None:
+def test_production_sep_grids_extend_protons_only_beyond_cosrad() -> None:
     proton_grid = DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
     hze_grid = DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
 
-    assert len(proton_grid) == 83
+    assert len(proton_grid) == 101
     assert len(hze_grid) == 165
     assert proton_grid[0] == SEP_COSRAD_FIRST_CENTER_MEV_PER_NUCLEON
     assert hze_grid[0] == SEP_COSRAD_FIRST_CENTER_MEV_PER_NUCLEON
-    assert proton_grid[-1] == pytest.approx(
+    assert proton_grid[-1] == 100_000.0
+    assert proton_grid[82] == pytest.approx(
         SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON,
     )
     assert hze_grid[-1] == pytest.approx(
         SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON,
     )
+
+
+def test_legacy_endpoint_is_incomplete_for_protons_only() -> None:
+    old = (1.0, SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON)
+    spectra = _mission_products_by_symbol(proton_grid=old, hze_grid=old)
+    for symbol in ("p", "He", "Fe"):
+        reasons = spectra[symbol].spectrum.incomplete_reasons
+        assert any("below the required 100000" in r for r in reasons) == (symbol == "p")
+
+
+@pytest.mark.parametrize("thickness", [0.0, 0.01, 10.0])
+def test_high_energy_only_protons_are_not_lost_at_the_old_exit_window(
+    thickness: float,
+    domain_products: tuple[Mapping[str, SpectrumProduct], Mapping[str, SpectrumProduct]],
+    shielding_tables: ShieldingNormativeTables,
+) -> None:
+    # No proton in this synthetic tail reaches the TENDL domain.
+    incident = replace(
+        domain_products[0]["p"].spectrum,
+        x=(1., 13_000., 20_000., 100_000.),
+        y=(0., 0., 1., 1.),
+    )
+    result = calculate_sep_proton_shielding_spectrum(
+        spectrum=incident, tables=shielding_tables, thickness_g_cm2=thickness,
+    )
+    assert result.secondary.integral_conserved() == 0
+    assert result.total.integral_conserved() == pytest.approx(83_500., rel=1e-12)
+    if thickness == 0:
+        assert result.total.x == incident.x and result.total.y == incident.y
+    else:
+        assert result.total.bin_edges is not None
+        assert result.total.bin_edges[-1] == 100_000.
+        assert result.total.y[-1] > 0
+        assert result.total.completeness is SpectrumCompleteness.INCOMPLETE
+        assert any("Primary MT3" in r for r in result.total.incomplete_reasons)
 
 
 def test_truncated_sep_source_grids_are_explicitly_incomplete() -> None:

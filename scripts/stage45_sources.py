@@ -5,7 +5,7 @@ from __future__ import annotations
 from math import isclose, pi
 from pathlib import Path
 
-from radar.core.constants import DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
+from radar.core.constants import LEGACY_SEP_PROTON_GRID_MEV
 from radar.core.products import SpectrumProduct
 from radar.core.types import AssessmentMode, RadiationProductKind
 from radar.gcr.source_spectra import OST_GCR_SOURCE_VERSION
@@ -37,7 +37,7 @@ def _sep(record: Row, mode: AssessmentMode, level: int, operator: Row) -> Spectr
     if (
         tuple(t.name for t in steps) != names + ("geomagnetic_penetration",)
         or steps[0].version != VERSIONS["sep"]
-        or s.x != matrix.refine_grid(DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV, level)
+        or s.x != matrix.refine_grid(LEGACY_SEP_PROTON_GRID_MEV, level)
         or record["integral_unit"] != ("cm^-2 s^-1" if peak else "cm^-2")
         or not isclose(record["integral"], matrix._integral(product), rel_tol=2e-13)
     ):

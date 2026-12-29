@@ -11,7 +11,7 @@ from pathlib import Path
 
 from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as GCR_GRID,
-    DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV as SEP_GRID,
+    LEGACY_SEP_PROTON_GRID_MEV as SEP_GRID,
 )
 from radar.core.profiles import AE8_AP8_FIELDS_DOCUMENT
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D

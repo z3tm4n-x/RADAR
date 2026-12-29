@@ -5,7 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 
-from radar.core.constants import DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
+from radar.core.constants import (
+    LEGACY_SEP_PROTON_GRID_MEV,
+    SEP_PROTON_EXIT_CENTERS_MEV,
+    SEP_PROTON_UPPER_MEV,
+)
 from radar.core.products import SpectrumProduct
 from radar.core.spectra import ShieldingDescriptor, Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import derive_spectrum, mark_spectrum_incomplete
@@ -135,11 +139,12 @@ def calculate_sep_proton_shielding_spectrum(
     _validate_sep_proton_spectrum(spectrum)
 
     # Keep the refined incident knots out of the positive-shield reporting bins.
-    output_grid = (
-        DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV
-        if thickness_g_cm2 > 0.0 and tables.mission_gl4 is not None
-        else None
-    )
+    output_grid = None
+    if thickness_g_cm2 > 0.0:
+        if spectrum.x[-1] == SEP_PROTON_UPPER_MEV:
+            output_grid = SEP_PROTON_EXIT_CENTERS_MEV
+        elif tables.mission_gl4 is not None:
+            output_grid = LEGACY_SEP_PROTON_GRID_MEV
     primary = shield_proton_spectrum_primary_through_al(
         spectrum=spectrum,
         table=tables.proton_al_range,
@@ -168,6 +173,7 @@ def calculate_sep_proton_shielding_spectrum(
             kernel=tables.secondary_proton_kernel,
             thickness_g_cm2=thickness_g_cm2,
             depth_steps=secondary_depth_steps,
+            output_energy_centers_mev=output_grid,
         )
     else:
         secondary = _zero_spectrum_like(

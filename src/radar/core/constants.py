@@ -64,12 +64,8 @@ DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON = _geometrically_subdivide(
 )
 
 
-# Default computational grids for production SEP pipeline execution.  Appendix
-# B of OST 134-1044-2007 defines an analytical spectrum and does not introduce
-# the former 500/1000 MeV truncations.  The installed COSRAD 4 SFN/SFX/SFXM
-# files use logarithmic centres from 1 MeV/nucleon through 10**4.1
-# MeV/nucleon.  RADAR follows that observable COSRAD domain while retaining the
-# distinction between this computational grid and normative coefficients.
+# COSRAD's last printed point is a comparison anchor, not a proton cutoff.
+# Only protons were checked to 100 GeV (stage 4.10); do not extend HZE.
 #
 # Proton transport contains a comparatively expensive secondary-particle
 # quadrature, for which 0.05 decade is the coarsest grid that meets the stage-4
@@ -77,6 +73,7 @@ DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON = _geometrically_subdivide(
 # 0.025 decade to meet the same criterion for both He and Fe.
 SEP_COSRAD_FIRST_CENTER_MEV_PER_NUCLEON = 1.0
 SEP_COSRAD_LAST_CENTER_MEV_PER_NUCLEON = 10.0**4.1
+SEP_PROTON_UPPER_MEV = 100_000.0
 
 
 def _logarithmic_centers(
@@ -99,10 +96,22 @@ def _logarithmic_centers(
     )
 
 
-DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV = _logarithmic_centers(
+LEGACY_SEP_PROTON_GRID_MEV = _logarithmic_centers(
     first_exponent=0.0,
     last_exponent=4.1,
     exponent_step=0.05,
+)
+DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV = _logarithmic_centers(
+    first_exponent=0.0,
+    last_exponent=5.0,
+    exponent_step=0.05,
+)
+# 100 GeV is the final incident sample, but the right EDGE on exit.
+# Keep the old centres, adding 18 log intervals and a final half step.
+SEP_PROTON_EXIT_CENTERS_MEV = LEGACY_SEP_PROTON_GRID_MEV + tuple(
+    LEGACY_SEP_PROTON_GRID_MEV[-1]
+    * (SEP_PROTON_UPPER_MEV / LEGACY_SEP_PROTON_GRID_MEV[-1]) ** (i / 18.5)
+    for i in range(1, 19)
 )
 DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON = _logarithmic_centers(
     first_exponent=0.0,

@@ -1073,7 +1073,7 @@ def test_ost_sep_model_rejects_bad_hze_energy_grid() -> None:
 
 def _full_domain_ost_model() -> OstSepModel:
     return OstSepModel(
-        energy_grid_mev=(1.0, 10.0**4.1),
+        energy_grid_mev=(1.0, 100_000.0),
         hze_energy_grid_mev_per_nucleon=(1.0, 10.0**4.1),
         monthly_smoothed_wolf_numbers=(2.0 / (60.0 * 0.0135),) * 60,
     )
