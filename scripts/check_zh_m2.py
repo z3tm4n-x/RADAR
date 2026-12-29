@@ -109,9 +109,14 @@ def visible(grid: Vec, cutoff: Vec, weights: Vec) -> Vec:
 
 
 def trajectory(
-    orbit: OrbitConfig, nodes: Vec, steps: int, hours: int, kp: int = 3, *, months: int = MONTHS,
+    orbit: OrbitConfig, nodes: Vec, steps: int, hours: int, kp: int = 3, *, months: int | None = None,
+    uniform_only: bool = False,
 ) -> dict[str, Vec]:
     """D.1-10 via Cartesian coordinates and a bracketed Kepler solution."""
+    if months is None:
+        months = MONTHS
+    if months < 1:
+        raise ValueError("Expected a positive month count")
     a = R + 0.5 * (orbit.apogee_altitude_km + orbit.perigee_altitude_km)
     e = 1 - (R + orbit.perigee_altitude_km) / a
     inc = math.radians(orbit.inclination_deg)
@@ -127,9 +132,8 @@ def trajectory(
     y = a * math.sqrt(1 - e * e) * np.sin(ecc)
     radius = a * (1 - e * np.cos(ecc))
     table = reference_table()
-    results = {
-        k: np.zeros((months, len(nodes))) for k in ("uniform", "printed", "clock0", "clock12")
-    }
+    keys = ("uniform",) if uniform_only else ("uniform", "printed", "clock0", "clock12")
+    results = {k: np.zeros((months, len(nodes))) for k in keys}
     for m in range(months):
         j, dt = cells(period / steps, m * MONTH, (m + 1) * MONTH)
         t = j * (period / steps)
@@ -146,12 +150,16 @@ def trajectory(
         lon = np.angle(xy, deg=True) % 360
         rc = table((np.clip(lat, -85.0, 85.0), lon)) * ((R + 450) / radius[p]) ** 2
         wt = dt * shadow(radius[p], False) / MONTH
-        wp = dt * shadow(radius[p], True) / MONTH
+        if not uniform_only:
+            wp = dt * shadow(radius[p], True) / MONTH
         for first in range(0, hours, 4):
             h = np.arange(first, min(first + 4, hours), dtype=np.float64)[:, None] * (24.0 / hours)
             cut = threshold(rc, h, kp)
             results["uniform"][m] += visible(nodes, cut, wt / hours)
-            results["printed"][m] += visible(nodes, cut, wp / hours)
+            if not uniform_only:
+                results["printed"][m] += visible(nodes, cut, wp / hours)
+        if uniform_only:
+            continue
         # Hypothetical mean-solar clock. Not a calibrated magnetic local time.
         for shift in (0, 12):
             h = (shift + t / 3600.0 + lon / 15.0) % 24.0
