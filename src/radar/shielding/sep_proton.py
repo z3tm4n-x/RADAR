@@ -7,7 +7,6 @@ from math import isfinite
 
 from radar.core.constants import (
     LEGACY_SEP_PROTON_GRID_MEV,
-    SEP_PROTON_EXIT_CENTERS_MEV,
     SEP_PROTON_UPPER_MEV,
 )
 from radar.core.products import SpectrumProduct
@@ -22,6 +21,7 @@ from radar.shielding.proton_al_secondary import (
 from radar.shielding.proton_al_survival import (
     apply_proton_nonelastic_survival_to_primary_spectrum,
 )
+from radar.shielding.proton_windows import SEP_EXIT
 from radar.shielding.resources import ShieldingNormativeTables
 
 SEP_PROTON_AL_SHIELDING_MODEL = "sep_proton_al_shielding_primary_survival_secondary"
@@ -140,9 +140,10 @@ def calculate_sep_proton_shielding_spectrum(
 
     # Keep the refined incident knots out of the positive-shield reporting bins.
     output_grid = None
+    output_edges = None
     if thickness_g_cm2 > 0.0:
         if spectrum.x[-1] == SEP_PROTON_UPPER_MEV:
-            output_grid = SEP_PROTON_EXIT_CENTERS_MEV
+            output_grid, output_edges = SEP_EXIT.centers, SEP_EXIT.edges
         elif tables.mission_gl4 is not None:
             output_grid = LEGACY_SEP_PROTON_GRID_MEV
     primary = shield_proton_spectrum_primary_through_al(
@@ -150,6 +151,7 @@ def calculate_sep_proton_shielding_spectrum(
         table=tables.proton_al_range,
         thickness_g_cm2=thickness_g_cm2,
         output_energy_centers_mev=output_grid,
+        output_bin_edges_mev=output_edges,
     )
 
     if include_nonelastic_survival:
@@ -160,6 +162,7 @@ def calculate_sep_proton_shielding_spectrum(
             thickness_g_cm2=thickness_g_cm2,
             integration_steps=survival_integration_steps,
             output_energy_centers_mev=output_grid,
+            output_bin_edges_mev=output_edges,
         )
     else:
         primary_survived = primary
@@ -174,6 +177,7 @@ def calculate_sep_proton_shielding_spectrum(
             thickness_g_cm2=thickness_g_cm2,
             depth_steps=secondary_depth_steps,
             output_energy_centers_mev=output_grid,
+            output_bin_edges_mev=output_edges,
         )
     else:
         secondary = _zero_spectrum_like(

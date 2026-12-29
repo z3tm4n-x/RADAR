@@ -23,7 +23,7 @@ from radar.core.types import (
 from radar.core.units import Unit
 from radar.nuclear.tendl import assess_tendl_incident_energy_coverage
 from radar.shielding.proton_al import (
-    ProtonAlRangeEnergyTable, log_bin_edges_from_centers, validate_proton_output_energy_centers,
+    ProtonAlRangeEnergyTable, resolve_proton_output_bin_edges,
 )
 from radar.shielding.proton_bin_depth import (
     calculate_bin_depth_response, prepare_bin_depth_plan,
@@ -256,6 +256,7 @@ def calculate_secondary_panel_spectra(
     *, sources: tuple[Spectrum1D, ...], stopping_table: ProtonAlRangeEnergyTable,
     kernel: SecondaryProtonKernel, thickness_g_cm2: float,
     output_energy_centers_mev: tuple[float, ...],
+    output_bin_edges_mev: tuple[float, ...] | None = None,
     options: IncidentPanelQuadrature = IncidentPanelQuadrature(),
     depth_steps: int = 24, survival_integration_steps: int = 64,
     depth_quadrature: DepthCrossingQuadrature = DepthCrossingQuadrature(),
@@ -282,7 +283,8 @@ def calculate_secondary_panel_spectra(
         raise ValueError("Depth and survival integration steps must be positive integers.")
     if output_energy_centers_mev is None:
         raise ValueError("An explicit output-centre grid is required.")
-    validate_proton_output_energy_centers(output_energy_centers_mev)
+    output_edges = resolve_proton_output_bin_edges(output_energy_centers_mev, output_bin_edges_mev)
+    assert output_edges is not None
     qualification = {
         "source_grid_remapped": False, "implicit_time_factor_applied": False,
         "physical_accuracy_verified": False, "incident_quadrature_convergence_verified": False,
@@ -295,6 +297,7 @@ def calculate_secondary_panel_spectra(
             thickness_g_cm2=0.0, depth_steps=depth_steps,
             survival_integration_steps=survival_integration_steps,
             output_energy_centers_mev=output_energy_centers_mev,
+            output_bin_edges_mev=output_bin_edges_mev,
         ) for source in sources)
         return SecondaryPanelResult(spectra, {
             **qualification, "status": "zero_shield_identity", "response_evaluations": 0,
@@ -306,7 +309,6 @@ def calculate_secondary_panel_spectra(
         raise ValueError("Positive-shield panel integration requires a populated production kernel.")
     support = kernel.incident_energy_support
     assert support is not None
-    output_edges = log_bin_edges_from_centers(output_energy_centers_mev)
     original_union = tuple(sorted({energy for source in sources for energy in source.x}))
     incident_knots = _active_cell_incident_energy_knots(kernel=kernel, stopping_table=stopping_table)
     boundaries = _point_source_quadrature_boundaries(

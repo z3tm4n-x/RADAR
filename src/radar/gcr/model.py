@@ -745,7 +745,7 @@ def _state_for_wolves(wolf_current: float, wolf_lagged: float, wolf_min: float, 
 
 @dataclass(frozen=True)
 class OstGcrModel:
-    """Normative OST GCR model outside the magnetosphere."""
+    """OST GCR source. An explicit proton axis overrides the common grid only for H."""
 
     energy_grid_mev_per_nucleon: tuple[float, ...] = DEFAULT_GCR_ENERGY_GRID_MEV_PER_NUCLEON
     solar_state: OstGcrSolarState = field(
@@ -766,6 +766,7 @@ class OstGcrModel:
     document: str = OST_134_1044_2007_DOCUMENT
     version: str = OST_GCR_SOURCE_VERSION
     lag_boundary_grid: bool = False
+    proton_energy_grid_mev: tuple[float, ...] | None = None
 
     @property
     def metadata(self) -> SourceModelMetadata:
@@ -784,13 +785,17 @@ class OstGcrModel:
         if type(self.lag_boundary_grid) is not bool:
             raise ValueError("GCR lag_boundary_grid must be an explicit bool.")
         if self.lag_boundary_grid:
-            validate_event_grid_inputs(self.energy_grid_mev_per_nucleon, self.symbols)
+            validate_event_grid_inputs(
+                self.energy_grid_mev_per_nucleon, self.symbols,
+                proton_energy_grid_mev=self.proton_energy_grid_mev,
+            )
         else:
             # The registry can replace the base grid with an event-aware one.
             # Validate the request here, not a throwaway set of launch spectra.
             validate_ost_source_inputs(
                 self.energy_grid_mev_per_nucleon, self.symbols,
                 self.nek_wolf_number, self.akl_years_from_cycle_start,
+                proton_energy_grid_mev=self.proton_energy_grid_mev,
             )
 
     def _prepare_event_grid(self, solar_activity: MissionSolarActivity) -> OstEventGridPlan | None:
@@ -799,6 +804,7 @@ class OstGcrModel:
         return build_ost_event_grid_plan(
             base_grid=self.energy_grid_mev_per_nucleon, symbols=self.symbols,
             solar_activity=solar_activity,
+            proton_energy_grid_mev=self.proton_energy_grid_mev,
         )
 
     def _source_spectra_for_month(
@@ -853,6 +859,7 @@ class OstGcrModel:
         return _apply_ost_gcr_source_contract(
             calculate_ost_gcr_source_spectra_outside_magnetosphere(
                 energy_grid_mev_per_nucleon=self.energy_grid_mev_per_nucleon,
+                proton_energy_grid_mev=self.proton_energy_grid_mev,
                 solar_state=base_state,
                 nek_wolf_number=point.wolf_number,
                 akl_years_from_cycle_start=point.years_from_cycle_start,
@@ -882,6 +889,7 @@ class OstGcrModel:
         return _apply_ost_gcr_source_contract(
             calculate_ost_gcr_source_spectra_outside_magnetosphere(
                 energy_grid_mev_per_nucleon=self.energy_grid_mev_per_nucleon,
+                proton_energy_grid_mev=self.proton_energy_grid_mev,
                 solar_state=self.solar_state,
                 nek_wolf_number=self.nek_wolf_number,
                 akl_years_from_cycle_start=self.akl_years_from_cycle_start,

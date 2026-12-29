@@ -353,7 +353,7 @@ class SphereMissionGL4(MissionGL4):
         if not config.mission_grid_v3:
             raise ValueError("Для сферического отклика нужна сетка миссии v3.")
         axes = _axes(config)
-        windows = proton_windows(extended_sep=True)
+        windows = proton_windows(full_protons=True)
         depths = tuple(float(d) for d in config.shielding.thicknesses_g_cm2)
         orders = Orders()
         resources = {

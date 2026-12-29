@@ -6,6 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, TypedDict, cast
 
+from radar.core.constants import (
+    DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
+    GCR_PRODUCTION_LAST_CENTER_MEV_PER_NUCLEON,
+)
 from radar.core.log import LogLevel
 from radar.core.products import (
     SpectrumProduct,
@@ -525,15 +529,22 @@ def calculate_gcr_pipeline(
 
     Explicit caller centres take precedence. This changes only positive-shield
     proton output representation, never source samples or zero-shield identity.
-    Other models and the default OST path retain their historical output route.
+    For a complete proton axis the transport layer chooses physical exit
+    bounds. Only shorter custom grids and archived GL4 need legacy centres.
     """
 
     proton_output_grid = proton_output_energy_centers_mev
-    if proton_output_grid is None and (
-        isinstance(gcr_model, GostGcrModel)
-        or (isinstance(gcr_model, OstGcrModel) and gcr_model.lag_boundary_grid)
-    ):
-        proton_output_grid = gcr_model.energy_grid_mev_per_nucleon
+    if proton_output_grid is None:
+        if isinstance(gcr_model, GostGcrModel):
+            # The production GOST source appends 100 GeV explicitly.
+            if gcr_model.energy_grid_mev_per_nucleon[-1] < GCR_PRODUCTION_LAST_CENTER_MEV_PER_NUCLEON:
+                proton_output_grid = gcr_model.energy_grid_mev_per_nucleon
+        elif isinstance(gcr_model, OstGcrModel) and gcr_model.lag_boundary_grid:
+            if gcr_model.proton_energy_grid_mev is None:
+                proton_output_grid = (
+                    DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON
+                    if mission_gl4 is not None else gcr_model.energy_grid_mev_per_nucleon
+                )
     validate_proton_output_energy_centers(proton_output_grid)
     output_grid_kwargs: _GcrProtonGridKwargs = {}
     if proton_output_grid is not None:

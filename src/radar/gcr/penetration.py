@@ -11,11 +11,8 @@ from radar.core.display_units import seconds_for_mission_years
 
 from radar.core.products import SpectrumProduct
 from radar.core.project import CalculationConfig
-from radar.core.spectra import Spectrum1D, TransformationStep
-from radar.core.spectrum_ops import (
-    derive_spectrum,
-    integrate_differential_spectrum_finite_upper_bound,
-)
+from radar.core.spectra import Spectrum1D
+from radar.core.spectrum_ops import derive_spectrum
 from radar.core.types import Particle, SpectrumQuantity
 from radar.core.units import Unit
 from radar.geomagnetic.ost_penetration import (
@@ -34,7 +31,7 @@ from radar.gcr.charge import (
     monthly_values,
 )
 from radar.gcr.parameters import get_gost_gcr_ion_parameters
-from radar.gcr.products import GCR_FINITE_DOMAIN_INTEGRATION_STEP
+from radar.gcr.products import GCR_FINITE_DOMAIN_INTEGRATION_STEP, integrate_gcr_product
 from radar.physics.ost_rigidity import (
     ion_kinetic_energy_per_nucleon_to_rigidity_gv,
     proton_kinetic_energy_to_rigidity_gv,
@@ -162,11 +159,10 @@ def _integral_product_from_differential_product(
         differential_product=product,
         source_integral_product=source_integral_product,
     )
-    integral_values = integrate_differential_spectrum_finite_upper_bound(
-        energies=product.spectrum.x,
-        differential_values=product.spectrum.y,
+    integral_values, step = integrate_gcr_product(
+        product.spectrum,
         upper_energy_bound=upper_energy_bound,
-        context="GCR geomagnetic penetration",
+        after_penetration=True,
     )
     source_model = (
         source_integral_product.spectrum.model
@@ -184,15 +180,7 @@ def _integral_product_from_differential_product(
         y_unit=_integral_unit_for_quantity(integral_quantity),
         quantity=integral_quantity,
         model=f"{source_model}+derived_from_{product.spectrum.model}",
-        transformation=TransformationStep(
-            name="differential_to_integral_after_geomagnetic_penetration",
-            version="2",
-            parameters=(
-                ("integration", "local_power_law_finite_domain"),
-                ("upper_energy_bound", f"{upper_energy_bound:.17g}"),
-                ("upper_energy_bound_unit", product.spectrum.x_unit.value),
-            ),
-        ),
+        transformation=step,
     )
 
     return SpectrumProduct(

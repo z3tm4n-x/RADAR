@@ -37,6 +37,7 @@ from radar.shielding.proton_al_survival import (
     apply_proton_nonelastic_survival_to_primary_spectrum,
 )
 from radar.shielding.proton_si_let import proton_energy_spectrum_to_let_spectrum
+from radar.shielding.proton_windows import GCR_EXIT
 from radar.shielding.resources import ShieldingNormativeTables
 
 from radar.gcr.parameters import get_gost_gcr_ion_parameters
@@ -63,6 +64,7 @@ GCR_PROTON_SECONDARY_OMITTED_REASON = "secondary proton production was not inclu
 
 class _LowLevelProtonGridKwargs(TypedDict, total=False):
     output_energy_centers_mev: tuple[float, ...]
+    output_bin_edges_mev: tuple[float, ...]
 
 
 class _GcrProtonGridKwargs(TypedDict, total=False):
@@ -347,6 +349,11 @@ def calculate_gcr_proton_shielding_spectrum(
     output_grid_kwargs: _LowLevelProtonGridKwargs = {}
     if proton_output_energy_centers_mev is not None:
         output_grid_kwargs["output_energy_centers_mev"] = proton_output_energy_centers_mev
+    elif thickness_g_cm2 > 0.0 and spectrum.x[-1] == GCR_EXIT.edges[-1]:
+        output_grid_kwargs = {
+            "output_energy_centers_mev": GCR_EXIT.centers,
+            "output_bin_edges_mev": GCR_EXIT.edges,
+        }
     _validate_thickness(thickness_g_cm2, "GCR proton shielding thickness")
     _validate_gcr_proton_energy_spectrum(spectrum)
 

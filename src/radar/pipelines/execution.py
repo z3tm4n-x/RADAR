@@ -7,7 +7,6 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 from radar.core.constants import (
-    DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
     DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
     DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV,
 )
@@ -62,9 +61,9 @@ class MissionRun:
         if any(not self.gl4.has_depth(d) for d in config.shielding.thicknesses_g_cm2):
             raise ValueError("Mission GL4: доступны защиты 0.01, 0.1, 1, 3, 10 г/см².")
         # Explicit historical bundles retain their original SEP discretization.
-        dense_tail = self.gl4.inputs.get("sep2") != mission_grids().sep_proton
+        full_protons = self.gl4.inputs.get("sep2") != mission_grids().sep_proton
         sep, gcr, erb = mission_source_models(
-            config, replay=self.replay, refine_sep_tail=dense_tail,
+            config, replay=self.replay, full_protons=full_protons,
         )
         if sep.energy_grid_mev != self.gl4.inputs.get("sep2"):
             raise ValueError("Mission GL4 and SEP grids do not match.")
@@ -126,7 +125,6 @@ class MissionPipelines:
     def gcr(self) -> GcrPipelineResult:
         return calculate_gcr_pipeline(
             config=self.config, gcr_model=self.models.gcr_model,
-            proton_output_energy_centers_mev=DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
             hze_transport=self.transport, mission_gl4=self.gl4, _joint=self.joint,
         )
 

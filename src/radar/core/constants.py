@@ -34,9 +34,8 @@ def _geometrically_subdivide(
 # The successor GOST GCR draft states an upper model boundary of
 # 100 GeV/nucleon.  COSRAD 4 writes source spectra on a 0.1-decade grid through
 # 79.4 GeV/nucleon; its next bin centre would be the 100 GeV/nucleon boundary.
-# Keeping the final centre at 10**4.9 MeV/nucleon also keeps the logarithmic
-# upper bin edge below the 100 GeV proton-range limit.  Integral products close
-# the remaining finite interval explicitly at 100 GeV/nucleon.
+# Retain the old centres for heavy ions and archived reference runs. For
+# protons the last sample is an integration endpoint, not an exit-bin centre.
 GCR_PRODUCTION_FIRST_CENTER_MEV_PER_NUCLEON = 1.0
 GCR_REFERENCE_UPPER_BOUND_MEV_PER_NUCLEON = 100_000.0
 GCR_PRODUCTION_LAST_CENTER_MEV_PER_NUCLEON = 10.0**4.9
@@ -63,6 +62,21 @@ DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON = _geometrically_subdivide(
     intervals_per_segment=8,
 )
 
+
+DEFAULT_GCR_PROTON_PIPELINE_ENERGY_GRID_MEV = (
+    DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON[:-1]
+    + _geometrically_subdivide(
+        (GCR_PRODUCTION_LAST_CENTER_MEV_PER_NUCLEON, GCR_REFERENCE_UPPER_BOUND_MEV_PER_NUCLEON),
+        intervals_per_segment=8,
+    )
+)
+
+# Integral bands shared by proton transport and reporting. Counts are
+# accumulated up to these boundaries BEFORE forming exit-cell averages.
+PROTON_BAND_EDGES_MEV = (
+    1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0,
+    5000.0, 10000.0, 15000.0, 20000.0, 30000.0, 50000.0, 100000.0,
+)
 
 # COSRAD's last printed point is a comparison anchor, not a proton cutoff.
 # Only protons were checked to 100 GeV (stage 4.10); do not extend HZE.
@@ -105,13 +119,6 @@ DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV = _logarithmic_centers(
     first_exponent=0.0,
     last_exponent=5.0,
     exponent_step=0.05,
-)
-# 100 GeV is the final incident sample, but the right EDGE on exit.
-# Keep the old centres, adding 18 log intervals and a final half step.
-SEP_PROTON_EXIT_CENTERS_MEV = LEGACY_SEP_PROTON_GRID_MEV + tuple(
-    LEGACY_SEP_PROTON_GRID_MEV[-1]
-    * (SEP_PROTON_UPPER_MEV / LEGACY_SEP_PROTON_GRID_MEV[-1]) ** (i / 18.5)
-    for i in range(1, 19)
 )
 DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON = _logarithmic_centers(
     first_exponent=0.0,

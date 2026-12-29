@@ -13,10 +13,10 @@ from typing import TYPE_CHECKING
 
 from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as GCR,
+    DEFAULT_GCR_PROTON_PIPELINE_ENERGY_GRID_MEV as GCR_PROTON,
     DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as SEP_HZE,
     DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV as SEP,
     LEGACY_SEP_PROTON_GRID_MEV,
-    SEP_PROTON_EXIT_CENTERS_MEV,
 )
 from radar.core.profiles import MethodologyProfile
 from radar.core.project import CalculationConfig
@@ -27,6 +27,7 @@ from radar.gcr.model import OstGcrModel
 from radar.model_registry import source_model_instances_for_pipeline_config
 from radar.sep.model import OstSepModel
 from radar.shielding.proton_al import log_bin_edges_from_centers
+from radar.shielding.proton_windows import GCR_EXIT, SEP_EXIT
 
 if TYPE_CHECKING:
     from radar.erb.irene_replay import IreneBlockReplay
@@ -37,44 +38,45 @@ Grid = tuple[float, ...]
 @dataclass(frozen=True)
 class MissionGrids:
     gcr_base: Grid
+    gcr_proton: Grid
     sep_proton: Grid
     sep_hze: Grid
 
 
-def mission_grids(level: int = 2, *, refine_sep_tail: bool = False) -> MissionGrids:
-    """Keep archived 4.5 partitions reproducible; refine local SEP proton tails."""
+def mission_grids(level: int = 2, *, full_protons: bool = False) -> MissionGrids:
+    """Keep archived 4.5 partitions reproducible; use 100 GeV locally."""
     if type(level) is not int or level not in (2, 4):
         raise ValueError("Mission source refinement requires level 2 or 4.")
 
-    def refine(nodes: Grid) -> Grid:
+    def refine(nodes: Grid, *, proton: bool = False) -> Grid:
         # Repeated geometric bisection, not a new logspace: retain the exact
         # old nodes and the rounding of the first midpoints on both levels.
-        for _ in range(1 if level == 2 else 2):
-            nodes = tuple(x for a, b in zip(nodes, nodes[1:]) for x in (a, sqrt(a * b))) + (
-                nodes[-1],
-            )
+        # Both proton sources cross the same geomagnetic threshold. Retain
+        # their native nodes but resolve access above 1 GeV before transport.
+        bounds: tuple[float, ...] = (0.,) if level == 2 else (0., 0.)
+        if proton:
+            bounds += (1000.,) * 3
+        for lower in bounds:
+            nodes = tuple(
+                x for a, b in zip(nodes, nodes[1:])
+                for x in ((a, sqrt(a * b)) if a >= lower else (a,))
+            ) + (nodes[-1],)
         return nodes
 
-    protons = refine(SEP if refine_sep_tail else LEGACY_SEP_PROTON_GRID_MEV)
-    if refine_sep_tail:
-        # Equatorial access can open only in the last few GeV. Bisect the
-        # high-energy intervals three more times, retaining all native nodes.
-        # Retain this resolution through 100 GeV. See matrix_410.md.
-        for _ in range(3):
-            protons = tuple(
-                x for a, b in zip(protons, protons[1:])
-                for x in ((a, sqrt(a * b)) if a >= 1000.0 else (a,))
-            ) + (protons[-1],)
-    return MissionGrids(refine(GCR), protons, refine(SEP_HZE))
+    base = refine(GCR)
+    return MissionGrids(
+        gcr_base=base,
+        gcr_proton=refine(GCR_PROTON, proton=True) if full_protons else base,
+        sep_proton=refine(SEP, proton=True) if full_protons else refine(LEGACY_SEP_PROTON_GRID_MEV),
+        sep_hze=refine(SEP_HZE),
+    )
 
 
-def proton_windows(*, extended_sep: bool = False) -> dict[str, Grid]:
-    """Exit edges in MeV. Archived GL4 v1 uses the legacy SEP window."""
+def proton_windows(*, full_protons: bool = False) -> dict[str, Grid]:
+    """Exit edges in MeV. Archived GL4 v1 uses the legacy windows."""
     return {
-        "gcr": log_bin_edges_from_centers(GCR),
-        "sep": log_bin_edges_from_centers(
-            SEP_PROTON_EXIT_CENTERS_MEV if extended_sep else LEGACY_SEP_PROTON_GRID_MEV
-        ),
+        "gcr": GCR_EXIT.edges if full_protons else log_bin_edges_from_centers(GCR),
+        "sep": SEP_EXIT.edges if full_protons else log_bin_edges_from_centers(LEGACY_SEP_PROTON_GRID_MEV),
         "ap8": _PROTON_EDGES,
         "ap9": log_bin_edges_from_centers(AP9_MEV),
     }
@@ -82,7 +84,7 @@ def proton_windows(*, extended_sep: bool = False) -> dict[str, Grid]:
 
 def mission_source_models(
     config: CalculationConfig, *, level: int = 2, replay: IreneBlockReplay | None = None,
-    refine_sep_tail: bool | None = None,
+    full_protons: bool | None = None,
 ) -> tuple[OstSepModel, OstGcrModel, ErbModelProtocol]:
     """Use one fixed belt refinement for both source levels; never use a preview."""
     profile = config.methodology.profile
@@ -98,9 +100,9 @@ def mission_source_models(
     if replay is not None and profile is not MethodologyProfile.OST_WITH_IRENE_ERB:
         raise ValueError("Block replay requires the IRENE profile.")
 
-    grids = mission_grids(level, refine_sep_tail=(
-        config.mission_grid_v3 if refine_sep_tail is None else refine_sep_tail
-    ))
+    if full_protons is None:
+        full_protons = config.mission_grid_v3
+    grids = mission_grids(level, full_protons=full_protons)
     sep, gcr, erb = source_model_instances_for_pipeline_config(
         config,
         sep_energy_grid_mev=grids.sep_proton,
@@ -125,4 +127,7 @@ def mission_source_models(
         if not isinstance(erb, IreneMissionErbModel):
             raise ValueError("Expected the full-mission IRENE model.")
         erb = replace(erb, scale=1 if config.irene_fast else 2, replay=replay)
-    return sep, replace(gcr, lag_boundary_grid=True), erb
+    return sep, replace(
+        gcr, lag_boundary_grid=True,
+        proton_energy_grid_mev=grids.gcr_proton if full_protons else None,
+    ), erb

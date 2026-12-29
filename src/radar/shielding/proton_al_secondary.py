@@ -30,7 +30,7 @@ from radar.shielding.proton_al import (
     ProtonAlRangeEnergyTable,
     _interpolate_zero_outside,
     log_bin_edges_from_centers,
-    validate_proton_output_energy_centers,
+    resolve_proton_output_bin_edges,
 )
 from radar.shielding.proton_al_survival import (
     AL27_MOLAR_MASS_G_MOL,
@@ -2616,12 +2616,12 @@ def _calculate_secondary_with_incident_quadrature(
     options: IncidentEnergyQuadrature,
     depth_options: DepthCrossingQuadrature,
     model: str | None,
-    output_energy_centers_mev: tuple[float, ...] | None = None,
+    output_energy_centers_mev: tuple[float, ...] | None,
+    output_edges: tuple[float, ...],
 ) -> Spectrum1D:
     """Integrate a point source with a shared global response-work budget."""
 
     output_centers = incident_spectrum.x if output_energy_centers_mev is None else output_energy_centers_mev
-    output_edges = log_bin_edges_from_centers(output_centers)
     zero = tuple(0.0 for _ in output_centers)
     support = kernel.incident_energy_support
     assert support is not None
@@ -3138,6 +3138,7 @@ def calculate_secondary_proton_spectrum_through_al(
     depth_quadrature: DepthCrossingQuadrature = DepthCrossingQuadrature(),
     model: str | None = None,
     output_energy_centers_mev: tuple[float, ...] | None = None,
+    output_bin_edges_mev: tuple[float, ...] | None = None,
 ) -> Spectrum1D:
     """Return diagnostic single-generation secondary-proton transport in Al.
 
@@ -3158,7 +3159,8 @@ def calculate_secondary_proton_spectrum_through_al(
     establish general numerical convergence or the absent transport physics.
 
     ``output_energy_centers_mev`` selects a separate output-bin grid only for
-    positive thickness. All source samples, source integration and quadrature
+    positive thickness. Optional ``output_bin_edges_mev`` define its exact edges.
+    All source samples, source integration and quadrature
     choices are retained. None preserves the existing output grid; zero
     thickness returns zeros on the exact original source grid and metadata.
     """
@@ -3187,7 +3189,7 @@ def calculate_secondary_proton_spectrum_through_al(
         msg = "Secondary-proton Al kernel supports SEP, GCR and ERB spectra only."
         raise ValueError(msg)
 
-    validate_proton_output_energy_centers(output_energy_centers_mev)
+    requested_edges = resolve_proton_output_bin_edges(output_energy_centers_mev, output_bin_edges_mev)
 
     if thickness_g_cm2 == 0.0:
         return derive_spectrum(
@@ -3232,6 +3234,7 @@ def calculate_secondary_proton_spectrum_through_al(
             depth_options=depth_quadrature,
             model=model,
             output_energy_centers_mev=output_energy_centers_mev,
+            output_edges=requested_edges or log_bin_edges_from_centers(incident_spectrum.x),
         )
 
     if incident_spectrum.ordinate_basis is SpectrumOrdinateBasis.BIN_AVERAGE:
@@ -3242,8 +3245,7 @@ def calculate_secondary_proton_spectrum_through_al(
         input_edges = log_bin_edges_from_centers(incident_spectrum.x)
         incident_bin_operator = "point_sample_center_times_derived_log_bin_width"
     output_centers = incident_spectrum.x if output_energy_centers_mev is None else output_energy_centers_mev
-    output_edges = (input_edges if output_energy_centers_mev is None
-                    else log_bin_edges_from_centers(output_centers))
+    output_edges = requested_edges or input_edges
     depth_partition = _prepare_exit_depth_partition(
         output_edges_mev=output_edges,
         thickness_g_cm2=thickness_g_cm2,

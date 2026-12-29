@@ -6,6 +6,7 @@ from collections.abc import Sequence
 import json
 from math import fsum, isclose, isfinite
 
+from radar.core.constants import PROTON_BAND_EDGES_MEV
 from radar.core.spectra import Spectrum1D
 from radar.core.types import (
     AssessmentMode,
@@ -19,9 +20,7 @@ from radar.output_tables import OutputTable, OutputTableKind, TableCell
 from radar.shielding.primary_balance import source_count
 
 _NAMES = {"sep": "СКЛ", "gcr": "ГКЛ", "erb": "ЕРПЗ"}
-# Presentation only. Keep the low-energy end and the equatorial cutoff visible.
-_BREAKS = (0.03, 0.1, 0.3, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000,
-           10000, 15000, 20000, 30000, 50000)
+_BREAKS = (0.03, 0.1, 0.3, *PROTON_BAND_EDGES_MEV)
 
 
 def _number(value: TableCell) -> float:
@@ -114,6 +113,12 @@ def compact_proton_tsv(tables: Sequence[OutputTable], *, source: str, mode: str)
     # Never dilute a partial first or last group over a wider interval.
     edges = sorted(endpoints | {x for x in _BREAKS if min(endpoints) < x < max(endpoints)})
     bands = list(zip(edges, edges[1:]))
+    split_bins = any(
+        s.bin_edges is not None and any(
+            s.bin_edges[0] < edge < s.bin_edges[-1] and edge not in s.bin_edges for edge in edges
+        )
+        for s in spectra.values()
+    )
     header = ["От, МэВ", "До, МэВ"]
     rows = [[_fmt(a), _fmt(b)] for a, b in bands]
     total = ["Интеграл", suffix]
@@ -144,6 +149,9 @@ def compact_proton_tsv(tables: Sequence[OutputTable], *, source: str, mode: str)
             compact.append(row)
     lines.extend("\t".join(row) for row in (header, *compact, total))
     lines.append("Интеграл по представленным данным до округления. — нет данных.")
+    if split_bins:
+        lines.append("Границы групп пересекают исходные интервалы. Внутри них принято "
+                     "постоянное значение; положение отсечения по таким группам не определяется.")
     if upper_bound:
         lines.append("Вне данных TENDL первичные протоны учтены без ядерного ослабления; "
                      "вклад вторичных на этом участке неизвестен.")

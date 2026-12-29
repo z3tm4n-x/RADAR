@@ -26,7 +26,16 @@ historical domain or density checks as v4 acceptance evidence.
   printed centre 79,400 MeV/nucleon.  The next centre is the 100,000
   MeV/nucleon model boundary.
 
-RADAR therefore uses the unrounded COSRAD-compatible final centre
+**Step 4.10, protons:** the unrounded COSRAD centre is an interior sample,
+not the endpoint. The 89-point OST proton base axis includes 100,000 MeV.
+The mission grid adds high-energy resolution and the H-specific lag brackets.
+The endpoint comes from the source model, not an extrapolation. Differential
+and integral GCR proton products on this full domain, before and after magnetic
+access, use the same piecewise-linear measure as primary transport.
+Positive Al thickness uses 100,000 MeV as the final edge, including for the
+GOST main model. See [the two-density check on 24 orbits](matrix_410.md#protons-100).
+
+**Heavy ions and historical OST grids** use the unrounded COSRAD-compatible final centre
 `10**4.9 = 79,432.82347242821 MeV/nucleon`.  The 81-point production grid
 starts at 1 MeV/nucleon and retains the control centres 1, 3, 10, 30, 100,
 300, 1,000, 3,000, 10,000 and 30,000 MeV/nucleon, with eight geometric
@@ -35,7 +44,7 @@ the 100 GeV/nucleon reference boundary and the proton aluminium table limit.
 This density is a numerical integration setting, not a change to any
 normative spectral coefficient.
 
-GCR integral products are integrated only to the declared finite boundary
+On these shorter grids, GCR integral products are integrated only to the declared finite boundary
 100,000 MeV/nucleon.  The final interval from the last COSRAD-compatible
 centre to that boundary uses the local slope of the final two calculated
 samples.  The former generic power-law continuation to infinity is not used.

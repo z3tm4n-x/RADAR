@@ -53,6 +53,7 @@ def test_combines_point_and_bin_averages_without_truncating_their_domains() -> N
         [_table(thicker), _table(AL), _table(ORBIT)], source="sep", mode="cumulative"
     )
     assert "INCOMPLETE" in tsv and "см⁻²·МэВ⁻¹" in tsv
+    assert "пересекают исходные интервалы" in tsv
     assert tsv.splitlines()[1:6] == [
         "От, МэВ\tДо, МэВ\tНа орбите\tAl 0,1 г/см²\tAl 10 г/см²",
         "0,5\t1\t—\t0\t2",

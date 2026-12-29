@@ -22,6 +22,8 @@ from radar.pipelines.sep_source_products import (
 from radar.shielding import mission_local as local
 from radar.shielding import proton_al_secondary as inner
 from radar.shielding.mission_native import LIB, Responses
+from radar.shielding.mission_grids import mission_grids, proton_windows
+from radar.sep.model import OstSepModel
 from radar.shielding.resources import (
     load_normative_proton_al_range_table,
     load_normative_secondary_proton_kernel,
@@ -62,20 +64,24 @@ def test_joint_source_traces_and_all_ion_statistics_match_separate_calls() -> No
 def test_local_recipe_uses_actual_epoch_and_checked_refinements() -> None:
     cfg = config()
     axes = local._axes(cfg)
-    assert (len(axes["gcr2"]), len(axes["gcr4"])) == (449, 609)
+    assert set(axes["gcr2"]) <= set(axes["gcr4"])
+    assert set(mission_grids().gcr_base) <= set(axes["gcr2"])
+    assert axes["gcr2"][-1] == axes["gcr4"][-1] == 100_000.0
     assert len(axes["sep2"]) == 761 and len(axes["ap8"]) == 36
-    archived = local.mission_grids().sep_proton
+    archived = mission_grids().sep_proton
     assert len(archived) == 165
     assert set(archived) <= set(axes["sep2"]) <= set(axes["sep4"])
     assert [e for e in archived if e <= 1000] == [e for e in axes["sep2"] if e <= 1000]
     assert axes["sep2"][-1] == axes["sep4"][-1] == 100_000.0
     assert axes["sep2"][472] == archived[-1]
-    assert local.proton_windows(extended_sep=True)["sep"][-1] == 100_000.0
+    windows = proton_windows(full_protons=True)
+    assert windows["sep"][-1] == windows["gcr"][-1] == 100_000.0
     other = replace(cfg, mission=replace(cfg.mission, launch_year=2025))
     assert local._axes(other)["gcr2"] != axes["gcr2"]
     assert resolve_mission(replace(cfg, mission_grid_v3=False), None) is None
     ae8 = build_pipeline_source_models(cfg)
     ae9 = build_pipeline_source_models(config(irene=True))
+    assert isinstance(ae8.sep_model, OstSepModel) and isinstance(ae9.sep_model, OstSepModel)
     assert ae8.sep_model.energy_grid_mev == ae9.sep_model.energy_grid_mev == axes["sep2"]
     assert isinstance(ae8.erb_model, McIlwainAe8Ap8ErbModel)
     assert (ae8.erb_model.anomaly_samples, ae8.erb_model.node_samples) == (384, 288)

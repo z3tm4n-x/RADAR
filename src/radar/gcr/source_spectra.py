@@ -807,9 +807,16 @@ def calculate_gost_gcr_source_spectra_outside_magnetosphere(
 
 def validate_ost_source_inputs(
     grid: tuple[float, ...], symbols: tuple[str, ...], nek_wolf: float, akl_years: float,
+    *, proton_energy_grid_mev: tuple[float, ...] | None = None,
 ) -> tuple[GcrIonParameters, ...]:
     """Validate a source request without evaluating V.1 or building spectra."""
     _validate_energy_grid(grid)
+    if proton_energy_grid_mev is not None:
+        if not isinstance(proton_energy_grid_mev, tuple) or any(
+            isinstance(e, bool) for e in proton_energy_grid_mev
+        ):
+            raise ValueError("GCR proton energies must be an immutable tuple of numbers.")
+        _validate_energy_grid(proton_energy_grid_mev)
     _validate_non_negative_finite(value=nek_wolf, name="GCR NEK Wolf number")
     _validate_non_negative_finite(value=akl_years, name="GCR AKL time from solar-cycle start")
     if not symbols:
@@ -822,6 +829,7 @@ def validate_ost_source_inputs(
 def calculate_ost_gcr_source_spectra_outside_magnetosphere(
     *,
     energy_grid_mev_per_nucleon: tuple[float, ...],
+    proton_energy_grid_mev: tuple[float, ...] | None = None,
     solar_state: OstGcrSolarState,
     nek_wolf_number: float,
     akl_years_from_cycle_start: float,
@@ -838,27 +846,33 @@ def calculate_ost_gcr_source_spectra_outside_magnetosphere(
 
     selected = validate_ost_source_inputs(
         energy_grid_mev_per_nucleon, symbols, nek_wolf_number, akl_years_from_cycle_start,
+        proton_energy_grid_mev=proton_energy_grid_mev,
     )
 
     akl_parameters_by_symbol = get_ost_akl_parameters()
     ions: list[GcrIonSourceSpectra] = []
 
     for parameters in selected:
+        grid = (
+            proton_energy_grid_mev
+            if parameters.symbol == "H" and proton_energy_grid_mev is not None
+            else energy_grid_mev_per_nucleon
+        )
         main_values = _ost_main_values(
-            energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
+            energy_grid_mev_per_nucleon=grid,
             parameters=parameters,
             solar_state=solar_state,
             solar_state_for_energy=solar_state_for_energy,
         )
         nek_values = _nek_values(
-            energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
+            energy_grid_mev_per_nucleon=grid,
             z=parameters.z,
             wolf_number=nek_wolf_number,
         )
         ions.append(
             _build_ion_source_spectra(
                 model=OST_GCR_SOURCE_SPECTRA_MODEL,
-                energy_grid_mev_per_nucleon=energy_grid_mev_per_nucleon,
+                energy_grid_mev_per_nucleon=grid,
                 parameters=parameters,
                 main_values=main_values,
                 nek_values=nek_values,

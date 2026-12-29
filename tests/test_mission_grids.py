@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as GCR
+from radar.core.constants import PROTON_BAND_EDGES_MEV
 from radar.core.profiles import MethodologyProfile
 from radar.core.spectra import Spectrum1D, TransformationStep
 from radar.core.types import (
@@ -33,6 +34,7 @@ from radar.shielding.catima_dataset import CatimaHzeDataset
 from radar.shielding.hze_policy import CatimaHzeTransportOptions
 from radar.shielding.mission_gl4 import MissionGL4
 from radar.shielding.mission_grids import mission_grids, mission_source_models, proton_windows
+from radar.shielding.primary_balance import source_count
 from radar.shielding.resources import (
     ShieldingNormativeTables,
     load_normative_shielding_tables,
@@ -134,6 +136,41 @@ def test_only_the_two_control_levels_are_admitted(value: int) -> None:
 @pytest.fixture(scope="module")
 def proton_tables() -> ShieldingNormativeTables:
     return load_normative_shielding_tables(include_hze=False)
+
+
+@pytest.mark.parametrize("source", [RadiationSource.GCR, RadiationSource.SEP])
+@pytest.mark.parametrize("level", [2, 4])
+def test_equatorial_proton_cutoff_is_not_spread_across_ten_gev(
+    source: RadiationSource, level: int, proton_tables: ShieldingNormativeTables,
+) -> None:
+    """A synthetic turn-on separates interpolation, CSDA and output grouping."""
+    grids = mission_grids(level, full_protons=True)
+    galactic = source is RadiationSource.GCR
+    grid = grids.gcr_proton if galactic else grids.sep_proton
+    run = calculate_gcr_proton_shielding_spectrum if galactic else calculate_sep_proton_shielding_spectrum
+    quantity = (SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX if galactic
+                else SpectrumQuantity.PEAK_DIFFERENTIAL_FLUX)
+    incident = Spectrum1D(
+        x=grid, y=tuple(float(e > 10_400.) for e in grid), x_unit=Unit.MEV,
+        y_unit=Unit.DIFFERENTIAL_FLUX, quantity=quantity, particle=Particle.PROTON,
+        source=source, model="test", location=SpectrumLocation.ON_ORBIT,
+        assessment_mode=AssessmentMode.PEAK,
+    )
+    al = proton_tables.proton_al_range
+    highest_entry = al.energy_at_range(al.range_at_energy(10_000.) + 10.)
+    assert source_count(incident, 1., highest_entry) == 0.
+    # No TENDL data here. Check energy loss and the output representation,
+    # independently of the already tested secondary reaction operator.
+    result = run(
+        spectrum=incident, tables=proton_tables, thickness_g_cm2=10.,
+        include_secondary_protons=False,
+    )
+    assert result.total.bin_edges is not None
+    assert set(PROTON_BAND_EDGES_MEV) <= set(result.total.bin_edges)
+    assert result.total.bin_edges[-1] == grid[-1] == 100_000.
+    assert source_count(result.total, 5000., 10_000.) == 0.
+    assert source_count(result.total, 10_000., 15_000.) > 0.
+    assert result.total.integral_conserved() == pytest.approx(incident.integral_conserved(), rel=1e-12)
 
 
 @pytest.mark.parametrize("enabled", [False, True])

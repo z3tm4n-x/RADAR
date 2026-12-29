@@ -457,6 +457,7 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
     integration_steps: int = 64,
     model: str | None = None,
     output_energy_centers_mev: tuple[float, ...] | None = None,
+    output_bin_edges_mev: tuple[float, ...] | None = None,
     reconstruct_bins: bool = False,
 ) -> Spectrum1D:
     """Return primary proton CSDA spectrum with nonelastic survival applied.
@@ -471,6 +472,7 @@ def apply_proton_nonelastic_survival_to_primary_spectrum(
         thickness_g_cm2=thickness_g_cm2,
         model=f"{spectrum.model}+{PROTON_AL_PRIMARY_CSDA_MODEL}",
         output_energy_centers_mev=output_energy_centers_mev,
+        output_bin_edges_mev=output_bin_edges_mev,
         reconstruct_bins=reconstruct_bins,
     )
 

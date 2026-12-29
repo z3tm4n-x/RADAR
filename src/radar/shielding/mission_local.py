@@ -42,9 +42,9 @@ def _axes(config: CalculationConfig) -> dict[str, Grid]:
     solar = build_calculation_solar_activity(config)
     axes = {"ap8": _PROTON_EDGES, "ap9": AP9_MEV}
     for level in (2, 4):
-        grids = mission_grids(level, refine_sep_tail=True)
+        grids = mission_grids(level, full_protons=True)
         plan = build_ost_event_grid_plan(
-            base_grid=grids.gcr_base, symbols=("H",), solar_activity=solar,
+            base_grid=grids.gcr_proton, symbols=("H",), solar_activity=solar,
         )
         axes[f"gcr{level}"] = plan.ions[0].energy_grid_mev_per_nucleon
         axes[f"sep{level}"] = grids.sep_proton
@@ -197,7 +197,7 @@ class LocalMissionGL4(MissionGL4):
     @classmethod
     def for_config(cls, config: CalculationConfig) -> LocalMissionGL4:
         axes = _axes(config)
-        windows = proton_windows(extended_sep=True)
+        windows = proton_windows(full_protons=True)
         depths = tuple(float(d) for d in config.shielding.thicknesses_g_cm2)
         resources = {name: validate_normative_resource_integrity(name).sha256 for name in RESOURCES}
         if not LIB.is_file():

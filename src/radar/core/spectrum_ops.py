@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import replace
 from math import exp, expm1, isfinite, log, log1p
@@ -178,8 +179,11 @@ def integrate_linear_point_samples(
         msg = "Integration interval is outside the source spectrum support."
         raise ValueError(msg)
 
+    # CSDA asks for many narrow intervals on the same ordered source axis.
+    first = bisect_right(spectrum.x, lo_mev) - 1
+    stop = bisect_left(spectrum.x, hi_mev)
     total = 0.0
-    for index in range(len(spectrum.x) - 1):
+    for index in range(first, stop):
         sample_lo = spectrum.x[index]
         sample_hi = spectrum.x[index + 1]
         segment_lo = max(lo_mev, sample_lo)

@@ -411,7 +411,14 @@ def test_gost_main_boundary_is_not_an_exit_cutoff(mode: AssessmentMode) -> None:
     for product in result.shielded_products:
         spectrum = product.spectrum
         if spectrum.particle is Particle.PROTON:
-            assert spectrum.x == model.energy_grid_mev_per_nucleon
+            # The 10 MeV discontinuity belongs to the source, not to the
+            # output centres. The new exit window covers both sides and
+            # retains the final 79.43–100 GeV part of the incident spectrum.
+            assert spectrum.bin_edges is not None
+            assert 10.0 in spectrum.bin_edges and 10.0 not in spectrum.x
+            assert spectrum.bin_edges[-1] == 100_000.0
+            assert spectrum.x[-1] > model.energy_grid_mev_per_nucleon[-1]
+            assert spectrum.y[-1] > 0
         assert any(y > 0 for x, y in zip(spectrum.x, spectrum.y, strict=True) if x < 10)
 
 

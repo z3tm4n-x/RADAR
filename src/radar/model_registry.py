@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from radar.core.constants import (
     DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
+    DEFAULT_GCR_PROTON_PIPELINE_ENERGY_GRID_MEV,
     DEFAULT_SEP_HZE_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON,
     DEFAULT_SEP_PROTON_PIPELINE_ENERGY_GRID_MEV,
 )
@@ -423,13 +424,17 @@ def source_model_instances_for_pipeline_config(
 ) -> tuple[Any, Any, Any]:
     """Return source model instances configured for production pipeline execution."""
 
-    return source_model_instances_for_config(
+    sep, gcr, erb = source_model_instances_for_config(
         config,
         gost_wolf_series=gost_wolf_series,
         sep_energy_grid_mev=sep_energy_grid_mev,
         sep_hze_energy_grid_mev_per_nucleon=sep_hze_energy_grid_mev_per_nucleon,
         gcr_energy_grid_mev_per_nucleon=gcr_energy_grid_mev_per_nucleon,
     )
+    if (isinstance(gcr, OstGcrModel)
+            and gcr_energy_grid_mev_per_nucleon == DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON):
+        gcr = replace(gcr, proton_energy_grid_mev=DEFAULT_GCR_PROTON_PIPELINE_ENERGY_GRID_MEV)
+    return sep, gcr, erb
 
 
 def source_model_classes_for_profile(

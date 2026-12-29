@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from math import isfinite
 from typing import Final
 
+from radar.core.constants import GCR_REFERENCE_UPPER_BOUND_MEV_PER_NUCLEON
 from radar.core.products import SpectrumProduct
 from radar.core.spectra import Spectrum1D, TransformationStep
 from radar.core.spectrum_ops import (
@@ -18,6 +19,7 @@ from radar.core.types import (
     RadiationProductKind,
     RadiationSource,
     SpectrumCompleteness,
+    SpectrumOrdinateBasis,
     SpectrumQuantity,
     TemporalBasis,
 )
@@ -274,10 +276,58 @@ def _product_spectrum(
     )
 
 
+def integrate_gcr_product(
+    spectrum: Spectrum1D,
+    *,
+    upper_energy_bound: float,
+    after_penetration: bool = False,
+) -> tuple[tuple[float, ...], TransformationStep]:
+    """Use the same finite-domain rule before and after geomagnetic access."""
+    x, y = spectrum.x, spectrum.y
+    if (
+        spectrum.particle is Particle.PROTON
+        and spectrum.x_unit is Unit.MEV
+        and x[-1] == upper_energy_bound == GCR_REFERENCE_UPPER_BOUND_MEV_PER_NUCLEON
+    ):
+        if spectrum.ordinate_basis is not SpectrumOrdinateBasis.POINT_SAMPLE or x[0] <= 0.0:
+            raise ValueError("GCR proton integration requires point samples at positive energies.")
+        # A sampled 100 GeV endpoint closes the support. Sum the same linear
+        # segments as transport, once from the right, with no terminal tail.
+        integrals = [0.0] * len(x)
+        for i in range(len(x) - 2, -1, -1):
+            integrals[i] = integrals[i + 1] + 0.5 * (y[i] + y[i + 1]) * (x[i + 1] - x[i])
+        values = tuple(integrals)
+        rule = "piecewise_linear_finite_domain"
+        version = "3" if after_penetration else "2"
+    else:
+        values = integrate_differential_spectrum_finite_upper_bound(
+            energies=x,
+            differential_values=y,
+            upper_energy_bound=upper_energy_bound,
+            context="GCR geomagnetic penetration" if after_penetration else "GCR",
+        )
+        rule = "local_power_law_finite_domain"
+        version = "2" if after_penetration else "1"
+
+    return values, TransformationStep(
+        name=(
+            "differential_to_integral_after_geomagnetic_penetration"
+            if after_penetration
+            else GCR_FINITE_DOMAIN_INTEGRATION_STEP
+        ),
+        version=version,
+        parameters=(
+            ("integration", rule),
+            ("upper_energy_bound", f"{upper_energy_bound:.17g}"),
+            ("upper_energy_bound_unit", spectrum.x_unit.value),
+        ),
+    )
+
+
 def _integral_product_spectrum(
     *,
     reference: Spectrum1D,
-    differential_values: tuple[float, ...],
+    differential: Spectrum1D,
     y_unit: Unit,
     quantity: SpectrumQuantity,
     model_component: str,
@@ -287,14 +337,10 @@ def _integral_product_spectrum(
     upper_energy_bound: float,
     time_bin_count: int,
 ) -> Spectrum1D:
-    differential_product = _product_spectrum(
+    values, step = integrate_gcr_product(differential, upper_energy_bound=upper_energy_bound)
+    integral = _product_spectrum(
         reference=reference,
-        values=integrate_differential_spectrum_finite_upper_bound(
-            energies=reference.x,
-            differential_values=differential_values,
-            upper_energy_bound=upper_energy_bound,
-            context="GCR",
-        ),
+        values=values,
         y_unit=y_unit,
         quantity=quantity,
         model_component=model_component,
@@ -303,18 +349,7 @@ def _integral_product_spectrum(
         mission_duration_s=mission_duration_s,
         time_bin_count=time_bin_count,
     )
-    return derive_spectrum(
-        differential_product,
-        transformation=TransformationStep(
-            name=GCR_FINITE_DOMAIN_INTEGRATION_STEP,
-            version="1",
-            parameters=(
-                ("integration", "local_power_law_finite_domain"),
-                ("upper_energy_bound", f"{upper_energy_bound:.17g}"),
-                ("upper_energy_bound_unit", reference.x_unit.value),
-            ),
-        ),
-    )
+    return derive_spectrum(integral, transformation=step)
 
 
 def calculate_gcr_mission_products(
@@ -387,7 +422,7 @@ def products_from_rates(
     )
     mean_integral_flux_spectrum = _integral_product_spectrum(
         reference=reference,
-        differential_values=mean_flux_values,
+        differential=mean_flux_spectrum,
         y_unit=Unit.INTEGRAL_FLUX,
         quantity=SpectrumQuantity.MEAN_INTEGRAL_FLUX,
         model_component="mean_integral_flux",
@@ -410,7 +445,7 @@ def products_from_rates(
     )
     maximum_integral_flux_spectrum = _integral_product_spectrum(
         reference=reference,
-        differential_values=maximum_flux_values,
+        differential=maximum_flux_spectrum,
         y_unit=Unit.INTEGRAL_FLUX,
         quantity=SpectrumQuantity.MAXIMUM_INTEGRAL_FLUX,
         model_component="maximum_integral_flux",
@@ -433,7 +468,7 @@ def products_from_rates(
     )
     mission_integral_fluence_spectrum = _integral_product_spectrum(
         reference=reference,
-        differential_values=mission_fluence_values,
+        differential=mission_fluence_spectrum,
         y_unit=Unit.INTEGRAL_FLUENCE,
         quantity=SpectrumQuantity.INTEGRAL_FLUENCE,
         model_component="mission_integral_fluence",
