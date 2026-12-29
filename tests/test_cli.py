@@ -479,6 +479,24 @@ def test_main_run_reports_missing_input_file(tmp_path, capsys) -> None:
     assert str(input_path) in captured.err
 
 
+@pytest.mark.parametrize("flags, expected", [
+    ([], ()),
+    (["--let-threshold", "1.53", "--let-threshold", "30"], (1.53, 30.0)),
+])
+def test_run_passes_exact_let_thresholds(tmp_path, monkeypatch, flags, expected):
+    source = tmp_path / "input.json"
+    saved = save_project_file(source, _calculation_config())
+    calls = []
+
+    def run(path, *, let_thresholds, **kwargs):
+        calls.append((path, let_thresholds))
+        return saved
+
+    monkeypatch.setattr("radar.__main__.calculate_project_file", run)
+    assert main(["run", str(source), *flags]) == 0
+    assert calls == [(source, expected)]
+
+
 @pytest.mark.parametrize("with_coverage", [True, False])
 def test_show_spectral_coverage_reads_saved_facts_without_modifying_file(
     tmp_path, capsys, with_coverage,

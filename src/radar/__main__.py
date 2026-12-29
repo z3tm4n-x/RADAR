@@ -495,8 +495,6 @@ def _run_calculation_command(args: argparse.Namespace) -> int:
 
 
 def _run_project(args: argparse.Namespace) -> int:
-
-    cuts = {"let_thresholds": tuple(args.let_threshold)} if args.let_threshold else {}
     if (args.catima_hze_bundle is None) != (args.catima_hze_sha256 is None):
         raise ValueError(
             "Укажите одновременно --catima-hze-bundle и --catima-hze-sha256."
@@ -518,13 +516,10 @@ def _run_project(args: argparse.Namespace) -> int:
         args.output = args.input.with_name(args.input.stem + ".result.json")
     if args.output.exists() and not args.overwrite:
         raise ValueError("Файл результата уже существует. Укажите новый --output или --overwrite.")
+    mission = None
     if args.irene_fast is not None:
         if args.mission_gl4 is not None or args.sphere_secondaries or args.catima_hze_bundle is not None:
             raise ValueError("Смену точности IRENE нельзя совмещать с заменой расчётных таблиц.")
-        project_file = calculate_project_file(
-            args.input, output_path=args.output, irene_fast=args.irene_fast, replace_existing=args.overwrite,
-            **cuts,
-        )
     elif args.mission_gl4 is not None or args.sphere_secondaries:
         replay = None
         if args.irene_blocks is not None:
@@ -538,25 +533,14 @@ def _run_project(args: argparse.Namespace) -> int:
         else:
             response = MissionGL4.load(args.mission_gl4, args.mission_gl4_sha256)
         mission = MissionRun(response, replay)
-        catima = None if args.catima_hze_bundle is None else CatimaHzeTransportOptions.from_bundle(
-            args.catima_hze_bundle, expected_sha256=args.catima_hze_sha256,
-        )
-        project_file = calculate_project_file(
-            args.input, output_path=args.output, hze_transport=catima, mission=mission,
-            replace_existing=args.overwrite, **cuts,
-        )
-    elif args.catima_hze_bundle is not None:
-        catima_hze = CatimaHzeTransportOptions.from_bundle(
-            args.catima_hze_bundle, expected_sha256=args.catima_hze_sha256,
-        )
-        project_file = calculate_project_file(
-            args.input, output_path=args.output, hze_transport=catima_hze,
-            replace_existing=args.overwrite, **cuts,
-        )
-    else:
-        project_file = calculate_project_file(
-            args.input, output_path=args.output, replace_existing=args.overwrite, **cuts,
-        )
+    catima = None if args.catima_hze_bundle is None else CatimaHzeTransportOptions.from_bundle(
+        args.catima_hze_bundle, expected_sha256=args.catima_hze_sha256,
+    )
+    project_file = calculate_project_file(
+        args.input, output_path=args.output, hze_transport=catima, mission=mission,
+        irene_fast=args.irene_fast, let_thresholds=tuple(args.let_threshold or ()),
+        replace_existing=args.overwrite,
+    )
     output_path = args.output or args.input
 
     print(f"Расчёт проекта RADAR сохранён: {output_path}")
