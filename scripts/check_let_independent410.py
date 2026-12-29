@@ -23,12 +23,10 @@ THRESHOLDS = (1., 10.)
 NODES, WEIGHTS = np.polynomial.legendre.leggauss(6)
 
 
-def preimages(rows, guard, depths, edges, *, min_exit=None):
-    """Split the energy axis at every LET crossing, then map it back through Al."""
+def al_preimages(rows, guard, depths, exit_points):
+    """Invert the Al path at exit energies by quadrature and bisection."""
     al = [r for r in rows if r.material_z == 13]
-    si = [r for r in rows if r.material_z == 14]
     energy = np.array([r.energy_mev_per_nucleon for r in al])
-    let = np.array([r.stopping_electronic_mev_cm2_g for r in si]) * 1e-3
 
     def total(r):
         return fsum((r.stopping_electronic_mev_cm2_g, r.stopping_nuclear_mev_cm2_g,
@@ -61,6 +59,15 @@ def preimages(rows, guard, depths, edges, *, min_exit=None):
             a, b = np.where(below, mid, a), np.where(below, b, mid)
         return np.where(target == ranges[-1], energy[-1], (a + b) / 2).reshape(len(depths), -1)
 
+    require(np.all((exit_points >= energy[0]) & (exit_points <= energy[-1])), "Al domain")
+    return incident(exit_points)
+
+
+def preimages(rows, guard, depths, edges, *, min_exit=None):
+    """Split the energy axis at every LET crossing, then map it back through Al."""
+    si = [r for r in rows if r.material_z == 14]
+    energy = np.array([r.energy_mev_per_nucleon for r in si])
+    let = np.array([r.stopping_electronic_mev_cm2_g for r in si]) * 1e-3
     require(edges[0] <= let.min() and let.max() < edges[-1], "LET domain")
     cuts = [energy[0], energy[-1]]
     for threshold in edges[1:-1]:
@@ -76,11 +83,12 @@ def preimages(rows, guard, depths, edges, *, min_exit=None):
         bounds = np.r_[min_exit, bounds[bounds > min_exit]]
     mid = (bounds[1:] + bounds[:-1]) / 2
     bins = np.searchsorted(edges, np.interp(mid, energy, let), side="right") - 1
-    return {d: (pts, bins) for d, pts in zip(depths, incident(bounds), strict=True)}
+    roots = al_preimages(rows, guard, depths, bounds)
+    return {d: (pts, bins) for d, pts in zip(depths, roots, strict=True)}
 
 
 def channel_counts(x, y, spans, size):
-    """Integrate on the union of incident knots and inverse images of LET edges."""
+    """Integrate on the union of incident knots and inverse images of channel edges."""
     bounds, bins = spans
     lo, hi = max(x[0], bounds[0]), min(x[-1], bounds[-1])
     if hi <= lo:
@@ -105,7 +113,7 @@ def check_channels(expected, actual, stats, case):
         return
     change = np.abs(expected - actual)
     l1 = float(fsum(change) / fsum(expected))
-    require(l1 <= 1e-10, f"LET distribution: {case}: {l1}")
+    require(l1 <= 1e-10, f"Channel distribution: {case}: {l1}")
     stats["max_l1"] = max(l1, stats["max_l1"])
     mask = expected > 0
     rel = float(np.max(change[mask] / np.maximum(expected, actual)[mask]))

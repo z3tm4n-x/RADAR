@@ -6,7 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
+from radar.core.spectra import Spectrum1D
+from radar.core.types import Particle, RadiationProductKind, SpectrumCompleteness, SpectrumQuantity
+from radar.core.units import Unit
 from radar.erb import irene, mcilwain
+from radar.erb.model import AE8_AP8_MAP_DATASET_REFS, ERB_WOLF_DATASET_REF, _erb_spectrum
 from scripts.compare_spectra410 import store_csv
 from scripts.run_stage410 import digest, load, receipt
 from scripts.stage410_plan import CALIBRATION, ORBITS
@@ -41,6 +45,53 @@ def validate_grid(record, species, kind, binned):
     elif record.get("edges") is not None or not np.array_equal(x, points):
         raise ValueError("Expected IRENE point energies")
     return y
+
+
+def belt_input(record, species, kind, binned) -> Spectrum1D:
+    """Rebuild the five-year 4.10.1 input for diagnostic transport, never for export."""
+    validate_grid(record, species, kind, binned)
+    particle = Particle(species)
+    if binned:
+        model = mcilwain.McIlwainAe8Ap8ErbModel
+        docs = (model.document, mcilwain.AE8_AP8_FIELDS_DOCUMENT)
+        data = (*AE8_AP8_MAP_DATASET_REFS[particle], ERB_WOLF_DATASET_REF)
+        params = tuple((k, v) for k, v in record["support"].items() if k.startswith("radbelt_"))
+    else:
+        model = irene.IreneMissionErbModel
+        docs = (model.document,)
+        name = "AP9" if particle is Particle.PROTON else "AE9"
+        data = (
+            f"{name}V15_runtime_tables.mat",
+            "igrfDB.h5",
+            "fastPhi_net.mat",
+            "fast_hmin_net.mat",
+        )
+        params = (
+            ("source_energy_interpolation", "piecewise_linear"),
+            irene._transport_parameter(particle),
+        )
+    return _erb_spectrum(
+        energies_mev=tuple(record["x"]),
+        values=tuple(record["y"]),
+        bin_edges=tuple(record["edges"]) if binned else None,
+        quantity=(
+            SpectrumQuantity.MAXIMUM_DIFFERENTIAL_FLUX
+            if kind == "maximum_flux"
+            else SpectrumQuantity.DIFFERENTIAL_FLUENCE
+        ),
+        y_unit=Unit(record["unit"]),
+        particle=particle,
+        product_kind=RadiationProductKind(kind),
+        mission_seconds=SECONDS,
+        model=f"{model.model}:{species}:{kind}",
+        version=model.version,
+        document_refs=docs,
+        dataset_refs=data,
+        transformation_name="ae8_ap8_orbit_spectrum" if binned else "irene_orbit_spectrum",
+        sampling_parameters=params,
+        completeness=SpectrumCompleteness.INCOMPLETE,
+        incomplete_reasons=("4.10 orbital replay only; source limitations still apply.",),
+    )
 
 
 def check_envelope(x, knots, peak, fluence):
