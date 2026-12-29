@@ -34,7 +34,9 @@ def test_parent_grid_reproduces_native_cells_and_turn_boundaries(name):
         assert dt.sum() == pytest.approx(duration, abs=1e-8)
 
 
-def test_independent_peaks_do_not_add_duration_and_replay_is_exact(monkeypatch, tmp_path):
+def test_independent_peaks_do_not_add_duration_and_replay_is_exact(monkeypatch, tmp_path_factory):
+    # Leave room for the full cache key under long Windows sandbox temp paths.
+    tmp_path = tmp_path_factory.mktemp("peak")
     cfg, epoch, _ = sample._setup("GEO")
     duration = 90000.0
     monkeypatch.setattr(sample, "_setup", lambda _: (cfg, epoch, duration))
