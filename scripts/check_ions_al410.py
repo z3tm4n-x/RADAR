@@ -155,15 +155,31 @@ def audit(root, output):
     store_csv(output, rows)
 
 
-def current(output, depths=AL_DEPTHS):
-    """Run only the two ion sources and CATIMA energy operators, once per orbit."""
+def orbital_ions(name):
+    """The same SEP and GCR inputs for the energy and Si LET audits."""
     from radar.pipelines.execution import JointSources, build_pipeline_source_models
     from radar.pipelines.gcr import apply_ost_geomagnetic_penetration_to_gcr_products
     from radar.pipelines.sep import apply_sep_penetration
+    from scripts.stage410_plan import Case
+
+    cfg = Case(name, "8", "peak").expected()
+    joint = JointSources(cfg, build_pipeline_source_models(cfg))
+    return {
+        "sep": apply_sep_penetration(
+            penetration=joint.access.sep, products=joint.sep.products
+        ).products,
+        "gcr": apply_ost_geomagnetic_penetration_to_gcr_products(
+            config=cfg, products=joint.gcr.products, _joint_access=joint.access
+        ).products,
+    }
+
+
+def current(output, depths=AL_DEPTHS):
+    """Run only the two ion sources and CATIMA energy operators, once per orbit."""
     from radar.shielding.hze_policy import load_default_catima
     from radar.shielding.catima_hze import transport_catima_primary
     from radar.version import __version__
-    from scripts.stage410_plan import Case, ORBITS
+    from scripts.stage410_plan import ORBITS
 
     inverse = dict(paths(depths))
     pairs = load_default_catima().dataset.tables_by_z
@@ -174,17 +190,7 @@ def current(output, depths=AL_DEPTHS):
     }
     rows = []
     for name in ORBITS:
-        cfg = Case(name, "8", "peak").expected()
-        joint = JointSources(cfg, build_pipeline_source_models(cfg))
-        products = {
-            "sep": apply_sep_penetration(
-                penetration=joint.access.sep, products=joint.sep.products
-            ).products,
-            "gcr": apply_ost_geomagnetic_penetration_to_gcr_products(
-                config=cfg, products=joint.gcr.products, _joint_access=joint.access
-            ).products,
-        }
-        for src, items in products.items():
+        for src, items in orbital_ions(name).items():
             for mode in ("peak", "cumulative"):
                 stats = channel_stats()
                 worst = 0.0
