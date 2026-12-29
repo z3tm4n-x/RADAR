@@ -12,8 +12,11 @@ import pytest
 
 from radar.core.constants import DEFAULT_GCR_PIPELINE_ENERGY_GRID_MEV_PER_NUCLEON as OUT
 from radar.shielding.proton_al import log_bin_edges_from_centers
+from radar.shielding.resources import PROTON_AL_RANGE_RESOURCE
+from radar.validation import source_grid_matrix as matrix
 from scripts import check_secondary_depth_mission45 as depth
 from scripts import check_secondary_gl4_mission45 as gl4
+from scripts import check_secondary_mission45 as centre
 from scripts import secondary_depth_bisection as halves
 from scripts import stage4_secondary_batch_operator as batch
 from scripts.stage4_secondary_batch_operator import Row
@@ -118,11 +121,32 @@ def test_depth_baseline_pinned_and_only_single_gl4_selected(tmp_path: Path) -> N
         depth._baseline(path, pin, {"survival_steps": 128})
 
 
+@pytest.fixture
+def historical_pins() -> dict[str, str]:
+    # The mocked transport represents the 0.09 MeV run, not today's 0.01 MeV table.
+    return {
+        "src/radar/data/normative/" + name: (
+            centre.CATIMA_AL if name == PROTON_AL_RANGE_RESOURCE else sha256(name.encode()).hexdigest()
+        )
+        for name in centre.RESOURCES
+    }
+
+
+def test_historical_depth_report_rejects_current_stopping_table(tmp_path: Path) -> None:
+    pins = matrix._pins()
+    assert pins["src/radar/data/normative/" + PROTON_AL_RANGE_RESOURCE] != centre.CATIMA_AL
+    with pytest.raises(ValueError, match="Changed stopping table"):
+        depth._inputs(tmp_path, "a" * 64, tmp_path, "b" * 64, pins)
+
+
 @pytest.mark.parametrize("bisect", [False, True])
-def test_report_uses_one_depth_refinement_only(tmp_path: Path, bisect: bool) -> None:
+def test_report_uses_one_depth_refinement_only(
+    tmp_path: Path, bisect: bool, historical_pins: dict[str, str],
+) -> None:
     job = _job()
     sources = [dict(r, x=(1.0, 50.0), y=(1.0, 2.0)) for r in job["rows"]]
     with (
+        patch.object(matrix, "_pins", return_value=historical_pins),
         patch.object(depth, "_baseline", return_value=deepcopy(job["rows"])),
         patch("radar.validation.proton_grid_sources._read_report", return_value={}),
         patch("scripts.check_secondary_mission45._extract", return_value=sources),
@@ -131,6 +155,7 @@ def test_report_uses_one_depth_refinement_only(tmp_path: Path, bisect: bool) -> 
         report = depth.build_report(tmp_path, "a" * 64, tmp_path, "b" * 64, 1, bisect_panels=bisect)
     run.assert_called_once()
     kwargs = run.call_args.kwargs
+    assert report["tables_sha256"][PROTON_AL_RANGE_RESOURCE] == centre.CATIMA_AL
     assert kwargs["depth_steps"] == report["depth_steps"] == (24 if bisect else 48)
     assert report["subdivisions"] == 1 and report["baseline_depth_steps"] == 24
     assert report["depth_panel_subdivisions"] == (2 if bisect else 1)
