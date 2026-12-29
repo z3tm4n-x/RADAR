@@ -21,7 +21,7 @@ from scripts.check_belt_orbit410 import (
 from scripts.check_stage45_identity import _metadata, _zero
 from scripts.compare_spectra410 import store_csv
 from scripts.run_stage410 import digest
-from scripts.stage410_plan import DEPTHS, ORBITS
+from scripts.stage410_plan import AL_DEPTHS, ORBITS
 
 
 def integrate(source, cuts):
@@ -92,7 +92,7 @@ def compare(name, binned, source, ref, tables):
         ]
         for s in inputs:
             _zero(s, tables)
-        for depth in sorted((*DEPTHS, 0.5)):
+        for depth in AL_DEPTHS:
             curves, metrics = [], []
             for s in inputs:
                 out = calculate_erb_electron_shielding_spectrum(

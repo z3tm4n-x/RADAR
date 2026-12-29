@@ -19,7 +19,7 @@ from scripts.check_let_independent410 import (
 )
 from scripts.compare_spectra410 import store_csv
 from scripts.run_stage410 import digest, load, receipt
-from scripts.stage410_plan import CASES
+from scripts.stage410_plan import AL_DEPTHS, CASES
 
 ZERO = {84, 85, 86, 87, 88, 89, 91}
 IONS = {"sep": {2, *range(6, 29)}, "gcr": set(range(2, 93))}
@@ -155,7 +155,7 @@ def audit(root, output):
     store_csv(output, rows)
 
 
-def current(output, depths=(0.01, 0.1, 0.5, 1.0, 3.0, 10.0)):
+def current(output, depths=AL_DEPTHS):
     """Run only the two ion sources and CATIMA energy operators, once per orbit."""
     from radar.pipelines.execution import JointSources, build_pipeline_source_models
     from radar.pipelines.gcr import apply_ost_geomagnetic_penetration_to_gcr_products

@@ -108,6 +108,9 @@ def test_main_init_creates_project_file(tmp_path, capsys) -> None:
     assert restored.calculation_config.mission.launch_year == 2028
     assert restored.calculation_config.mission.lifetime_years == 7
     assert restored.calculation_config.kp == 3
+    assert restored.calculation_config.shielding.thicknesses_g_cm2 == (
+        0.01, 0.1, 0.3, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 7.0, 10.0,
+    )
     assert restored.calculation_config.orbit.perigee_altitude_km == 35786.0
     assert "Файл проекта RADAR создан" in captured.out
 

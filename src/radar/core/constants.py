@@ -135,6 +135,8 @@ DEFAULT_SHIELD_THICKNESSES_G_CM2 = (
     1.5,
     2.0,
     3.0,
+    5.0,
+    7.0,
     10.0,
 )
 

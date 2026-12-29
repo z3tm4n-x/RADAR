@@ -16,9 +16,8 @@ from scripts.check_proton_union410 import solar_protons, transport, verify
 from scripts.check_stage45_identity import _metadata, _zero, gcr, sep, trapped
 from scripts.compare_spectra410 import store_csv
 from scripts.run_stage410 import digest, load
-from scripts.stage410_plan import Case, DEPTHS, ORBITS
+from scripts.stage410_plan import AL_DEPTHS as AL, Case, ORBITS
 
-AL = tuple(sorted((*DEPTHS, 0.5)))
 OPERATORS = {"sep": sep, "gcr": gcr, "ap8": trapped, "ap9": trapped}
 
 

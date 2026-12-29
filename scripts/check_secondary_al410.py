@@ -19,11 +19,10 @@ from radar.shielding.resources import (
     load_normative_secondary_proton_kernel,
 )
 from scripts.compare_spectra410 import store_csv
-from scripts.stage410_plan import ORBITS
+from scripts.stage410_plan import AL_DEPTHS, ORBITS
 
 TARGET = 6.02214076e23 * 1e-24 / 26.9815385  # nuclei per g times cm² per barn
 SOURCES = ("sep", "gcr", "ap8", "ap9")
-DEPTHS = (0.01, 0.1, 0.5, 1.0, 3.0, 10.0)
 
 
 def sigma(table, e):
@@ -207,7 +206,7 @@ if __name__ == "__main__":
         rows.extend((orbit, mode, result[mode]) for mode in ("peak", "cumulative"))
     transfer = Transfer()
     report = []
-    for depth in DEPTHS:
+    for depth in AL_DEPTHS:
         batch = list(evaluate(transfer, rows, depth, args.order))
         print(
             depth,

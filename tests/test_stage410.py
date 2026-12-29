@@ -7,7 +7,7 @@ from radar.erb.irbem import map_track
 from radar.report_io import write_new_json_report
 from scripts import run_stage410 as runner
 from scripts.stage410_checks import check_coverage, track_stats
-from scripts.stage410_plan import BASE, CASES, DEPTHS, EXTRA, ORBITS, plan
+from scripts.stage410_plan import AL_DEPTHS, BASE, CASES, DEPTHS, EXTRA, ORBITS, plan
 
 
 def test_registered_design_matches_real_cli():
@@ -23,6 +23,11 @@ def test_registered_design_matches_real_cli():
     assert CASES["IN1999_9_peak"].expected().irene_fast_group == 2
     assert CASES["ME2000_9_peak"].expected().irene_fast_group == 4
     assert ORBITS["HE90"][:3] == ORBITS["HE270"][:3]
+
+
+def test_extended_transport_keeps_registered_orbits_and_depths_unchanged():
+    assert AL_DEPTHS == (0.01, 0.1, 0.5, 1.0, 3.0, 5.0, 7.0, 10.0)
+    assert all(c.depths == (0.01, 0.1, 1.0, 3.0, 10.0) for c in BASE)
 
 
 def test_track_counts_exclude_missing_and_split_exact_boundary():
