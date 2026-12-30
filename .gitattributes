@@ -41,3 +41,14 @@ src/radar/data/normative/** -text
 docs/validation/*.json -text
 docs/validation/archive/*.json -text
 src/radar/data/pstar_silicon_1_2.txt -text
+
+# git archive / GitHub source downloads: keep the installable core and its C source.
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.github export-ignore
+/tests export-ignore
+/docs export-ignore
+/scripts/* export-ignore
+/scripts/stage45_response.c -export-ignore
+/src/radar/validation export-ignore
+/src/radar/shielding/stopping_tables.py export-ignore
